@@ -2457,6 +2457,11 @@ PATH="$T/m7clock:$PATH" WIKIS_DIR="$M7B" FAKE_SLEEP=2 "$W" compile global --back
 check "a pair in one second, one of them past its time, both finish" m7_runs $((n + 2))
 m7r="$(tail -n 2 "$BGR" | awk -F , -v a="$M7A" -v b="$M7B" '$9 == a { x = $7 } $9 == b { y = $7 } END { print x " " y }')"
 [ "$m7r" = "timeout ok" ] && ok "the one past its time is a timeout, and the other is ok" || bad "the one past its time is a timeout, and the other is ok" "$(tail -n 2 "$BGR")"
+# The stand-in that can't be stopped outlives its run: it wakes after its four seconds and logs
+# every note then waiting in its collection as compiled. Wait for it to go, or it takes the note
+# of a check below, whose run then finds 0 of 0 (CI on Linux, 2026-11-28).
+i=0
+while [ "$i" -lt 100 ] && pgrep -f "$T/bin/m7-agent" >/dev/null 2>&1; do sleep 0.2; i=$((i + 1)); done
 # The log is made new: a link already at its name is not written through, and another name is taken.
 m7_compile "$M7A" PATH="$T/m7clock:$PATH" M7_PLANT="$T/m7victim" M7_PLANT_DIR="$M7L"
 check "a link planted at the log's name is not written through" test ! -e "$T/m7victim"
