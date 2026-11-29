@@ -111,8 +111,9 @@ SHARED="global"
 
 # Collections. ~/wikis is the default. More can be listed in the collections file,
 # one per line: a name, a folder, and the rules that pick it for a repository, such
-# as a work collection beside a personal one:
-#   work  ~/wikis-work  *gitlab.com:acme/*,~/dev/work/*
+# as a work collection beside a personal one, separated by tabs, so a folder may hold a space:
+#   work<TAB>~/My Wikis<TAB>*gitlab.com:acme/*,~/dev/work/*
+# A line with no tab, as setup wrote before 2026-11-28, is read split at spaces.
 # A rule starting with / or ~ matches the repository's folder; any other rule matches
 # its remote URL. Globs; the first collection with a matching rule wins. WIKIS_DIR,
 # when set, overrides all of it, and --collection NAME picks one by name.
@@ -121,15 +122,60 @@ COLLECTIONS_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/llm-wiki/collections"
 DEFAULT_WIKIS="${LLM_WIKI_DEFAULT_DIR:-$HOME/wikis}"
 
 # collections: "name<TAB>folder<TAB>rules" per collection, the default first.
+# The file is read by collections_read, and hooks/reminders.py reads it the same way: change
+# them together.
 collections() {
   printf 'default\t%s\t\n' "$DEFAULT_WIKIS"
   [ -f "$COLLECTIONS_FILE" ] || return 0
-  awk 'NF >= 2 && $1 !~ /^#/ { print $1 "\t" $2 "\t" $3 }' "$COLLECTIONS_FILE" \
+  collections_read "$COLLECTIONS_FILE" \
     | while IFS="$(printf '\t')" read -r n f r; do
         # shellcheck disable=SC2088
         case "$f" in "~/"*) f="$HOME/${f:2}" ;; esac
         printf '%s\t%s\t%s\n' "$n" "$f" "$r"
       done
+}
+
+# collections_read <file>: "name<TAB>folder<TAB>rules" for each line of a collections file,
+# as written, ~ not opened out. By byte. A \r at a line's end, as a file saved on Windows has,
+# is dropped, and so are comment and blank lines. Spaces and tabs at a line's start and end are
+# indentation, as they were to the old reader.
+# - A line that still holds a tab is split at tabs, a run of them counting as one, so a folder may
+#   hold a space. Spaces round the name and the folder go, and a field after the rules is one more
+#   rule. But when the text before its first tab holds a space, it is an old line with a stray tab,
+#   such as one aligned by hand: it is split at spaces and tabs alike, as the old reader split it.
+#   Setup writes no name with a space, so no line it writes is read that way.
+# - A line with no tab is split at spaces, as setup wrote it before, and every field from the
+#   third on is a rule, so "a, b" reads as a,b.
+# - In the rules, a word that starts with # begins a comment, which runs to the line's end: in a
+#   tab line, a field that starts with one. A # inside a rule is the rule's own, as in
+#   ~/My Work #2/*, and setup refuses a rule that starts with one, so what it writes reads back as typed.
+# - Spaces round a comma go, and so do empty rules: a rule keeps a space inside it, as ~/My Work/* does.
+# - A line with no name or no folder, such as a folder of spaces, is left out, and so is one that
+#   holds a control character other than its tabs. awk can't see past a NUL byte, so tr makes
+#   each one another control character first.
+collections_read() {
+  LC_ALL=C tr '\000' '\001' < "$1" | LC_ALL=C awk '
+    function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
+    { sub(/\r$/, ""); t = $0; gsub(/\t/, "", t); if (t ~ /[[:cntrl:]]/) next; line = trim($0) }
+    line ~ /^#/ || line == "" { next }
+    {
+      rules = ""; tabs = 0
+      if (index(line, "\t")) { n = split(line, f, /\t+/); tabs = !index(trim(f[1]), " ") }
+      if (tabs) {
+        name = trim(f[1]); dir = trim(f[2])
+        for (i = 3; i <= n; i++) { r = trim(f[i]); if (r ~ /^#/) break; rules = rules "," r }
+      } else {
+        # No tab, or an old line with a stray one: split at spaces and tabs alike.
+        n = split(line, f, /[ \t]+/)
+        if (n < 2) next
+        name = f[1]; dir = f[2]
+        for (i = 3; i <= n; i++) { if (f[i] ~ /^#/) break; rules = rules "," f[i] }
+      }
+      gsub(/[ ]*,[ ]*/, ",", rules); gsub(/,,+/, ",", rules)
+      sub(/^,/, "", rules); sub(/,$/, "", rules); rules = trim(rules)
+      if (name == "" || dir == "") next
+      print name "\t" dir "\t" rules
+    }'
 }
 
 # global_files_ok: whether a session start may write the agents' global files (rules,
@@ -2216,7 +2262,10 @@ EOF2
   ( ext_tick ) >/dev/null 2>&1 || true
   echo
   echo "===== Waiting to be compiled"
-  for d in "$wiki" $(for line in $extras; do printf '%s ' "$WIKIS_DIR/$line"; done) $(grep '^- [^:]*: ' "$wiki/links.md" 2>/dev/null | sed 's/^[^:]*: *//; s/ |.*//; s#^~/#'"$HOME"'/#' || true); do
+  # One folder a line, read from fd 3 so nothing in the loop can take the list: a collection's
+  # folder may hold a space, and words split at it left its shared wiki's notes out.
+  while IFS= read -r d <&3; do
+    [ -n "$d" ] || continue
     is_wiki "$d" || continue
     if [ -n "$(unlisted "$d")" ]; then echo "$(tilde "$d"): unknown, can't read $(tilde "$(unlisted "$d")"). If this runs in an agent's sandbox, allow $(tilde "$WIKIS_DIR") there."; continue; fi
     n="$(pending_files "$d" | wc -l | tr -d ' ')"
@@ -2235,7 +2284,10 @@ EOF2
         echo "Background compile is on, but $(compile_agent | awk '{ print $1 }') can't be run from this shell, so it didn't start. Tell the user once: this tool's sandbox may be refusing it."
       fi
     fi
-  done
+  done 3<<EOF2
+$(printf '%s\n' "$wiki"; for line in $extras; do printf '%s\n' "$WIKIS_DIR/$line"; done
+  LC_ALL=C grep '^- [^:]*: ' "$wiki/links.md" 2>/dev/null | LC_ALL=C sed 's/^[^:]*: *//; s/[[:space:]][[:space:]]*|.*//; s/[[:space:]]*$//; s#^~/#'"$HOME"'/#' || true)
+EOF2
   # Feedback on llm-wiki, when the user turned it on. A wiki not yet upgraded has no
   # rules/feedback.md, so the template's copy stands in.
   if [ "$(feedback_mode)" != off ]; then
@@ -9007,6 +9059,16 @@ cmd_claude() {
 text_plus_line() {
   if [ -e "$1" ]; then cat -- "$1" || return 1; fi
   if [ -s "$1" ]; then printf '\n'; fi
+  printf '%s\n' "$2"
+}
+
+# text_plus_row <file> <line>: the file's text with the line added as its last line, after a line
+# break only when the text doesn't end with one. A file that isn't there yet, or a link to one, is no text.
+text_plus_row() {
+  if [ -e "$1" ]; then
+    cat -- "$1" || return 1
+    if [ -n "$(tail -c 1 -- "$1")" ]; then printf '\n'; fi
+  fi
   printf '%s\n' "$2"
 }
 
@@ -15945,26 +16007,87 @@ EOF2
 
 # setup collections: add a collection, such as one for work beside a personal one.
 setup_collections() {
-  local name dir rules here_url
+  local name dir rules here_url line out full n f r
   section "Collections"
+  # A file that can't be read would end the list below with no word, and a line added to it
+  # could repeat a name already there.
+  if [ -e "$COLLECTIONS_FILE" ] && [ ! -r "$COLLECTIONS_FILE" ]; then
+    die "$(tilde "$COLLECTIONS_FILE") can't be read, so no collection can be added to it. Do: make it readable, such as with chmod u+r $(tilde "$COLLECTIONS_FILE"), then run this again"
+  fi
   "$REPO/wiki.sh" collections 2>/dev/null | sed 's/^/  /'
   ui_detail "A second collection keeps wikis apart, such as work and personal, each with its own git remote and shared wiki."
   ui_detail "Repositories go to the collection whose rules match their remote URL or their folder; the rest stay in $(tilde "$DEFAULT_WIKIS")."
   ask_yn "Add a collection?" n || return 0
   ask "Its name, one word" "work"; name="$ANSWER"
-  case "$name" in '' | default | *[!A-Za-z0-9_-]*) die "a collection name is one word of letters, digits, - and _, and not \"default\"" ;; esac
-  collections | cut -f 1 | grep -qxF "$name" && die "there's already a collection called $name"
+  case "$name" in '' | default | -* | *[!A-Za-z0-9_-]*) die "a collection name is one word of letters, digits, - and _, not starting with -, and not \"default\"" ;; esac
+  collections | cut -f 1 | grep -qxF -- "$name" && die "there's already a collection called $name"
   # The default is shown with ~ on purpose, and expanded below.
   # shellcheck disable=SC2088
   ask "Its folder" "~/wikis-$name"; dir="$ANSWER"
+  # Spaces round it go, as the reader drops them: a folder of spaces is no folder.
+  while [ "${dir# }" != "$dir" ]; do dir="${dir# }"; done
+  while [ "${dir% }" != "$dir" ]; do dir="${dir% }"; done
+  # No folder is a change of mind, not a mistake: the step ends, and setup with it, quietly.
+  if [ -z "$dir" ] || [ "$dir" = - ]; then
+    ui_item warn "No folder given, so no collection was added. Run: $(typed "$WIKI_CMD setup collections") to add one."
+    return 0
+  fi
+  # A folder as typed with ~/ stays so, as the file has always held it. Any other that isn't
+  # absolute is taken from here. Only ~/ is opened out: ~alice/wikis would be a folder named ~alice.
+  # shellcheck disable=SC2088
+  case "$dir" in
+    "~" | "~/"* | /*) ;;
+    "~"*) die "only ~/ stands for the home folder in the collections file, so $dir can't be used. Run: $WIKI_CMD setup collections again, and give a folder such as ~/wikis-$name or a full path" ;;
+    *) dir="$PWD/${dir#./}" ;;
+  esac
+  has_cntrl "$dir" && die "a folder with a tab, a line break or another control character can't go in the collections file. Run: $WIKI_CMD setup collections again, and give a folder without one"
+  # One slash between parts, none at the end, and no . or .. part: a folder not made yet can't be
+  # opened to see where it leads, and ~/wikis-work/.. would be the home folder once it is.
+  while :; do case "$dir" in *//*) dir="${dir%%//*}/${dir#*//}" ;; *) break ;; esac; done
+  while [ "$dir" != / ] && [ "${dir%/}" != "$dir" ]; do dir="${dir%/}"; done
+  case "/$dir/" in
+    */./* | */../*) die "a folder with a . or .. in its path can't go in the collections file. Run: $WIKI_CMD setup collections again, and give the folder plainly, such as ~/wikis-$name" ;;
+  esac
+  # shellcheck disable=SC2088
+  case "$dir" in "~") full="$HOME" ;; "~/"*) full="$HOME/${dir:2}" ;; *) full="$dir" ;; esac
+  # The collection's files go in its folder itself, so not the home folder or the root.
+  if [ "$full" = "$HOME" ] || [ "$(ext_real "$full")" = "$(ext_real "$HOME")" ]; then
+    die "a collection's files go in its folder itself, so it can't be the home folder. Run: $WIKI_CMD setup collections again, and give a folder inside it, such as ~/wikis-$name"
+  fi
+  if [ "$full" = / ] || [ "$(ext_real "$full")" = / ]; then
+    die "a collection's files go in its folder itself, so it can't be /. Run: $WIKI_CMD setup collections again, and give a folder such as ~/wikis-$name"
+  fi
+  # One folder is one collection.
+  while IFS="$TAB" read -r n f r; do
+    [ -n "$f" ] || continue
+    while :; do case "$f" in *//*) f="${f%%//*}/${f#*//}" ;; *) break ;; esac; done
+    while [ "$f" != / ] && [ "${f%/}" != "$f" ]; do f="${f%/}"; done
+    if [ "$f" = "$full" ] || [ "$(ext_real "$f")" = "$(ext_real "$full")" ]; then
+      die "$(tilde "$full") is already the folder of the collection $n. Run: $WIKI_CMD setup collections again, and give another folder"
+    fi
+  done <<EOF2
+$(collections)
+EOF2
   here_url="$(git config --get remote.origin.url 2>/dev/null || true)"
   ui_detail "Rules, separated by commas. A rule starting with ~ or / matches a repository's folder, such as ~/dev/work/*."
   ui_detail "Any other rule matches its remote URL, such as *gitlab.com:acme/* or *github.com/acme/*.${here_url:+ The remote here is $here_url.}"
-  ask "Rules" ""; rules="$(printf '%s' "$ANSWER" | tr -d ' ')"
+  ask "Rules" ""; rules="$ANSWER"
+  has_cntrl "$rules" && die "a rule with a tab, a line break or another control character can't go in the collections file. Run: $WIKI_CMD setup collections again, and give rules without one"
+  # Only the spaces round a comma go, and empty rules: ~/My Work/* keeps its space.
+  rules="$(printf '%s' "$rules" | LC_ALL=C sed -e 's/ *, */,/g' -e 's/,,*/,/g' -e 's/^ *,*//' -e 's/,* *$//')"
   [ -n "$rules" ] || die "a collection needs at least one rule, or nothing would ever go to it"
+  # The reader takes a rule that starts with # for a comment, so what is written wouldn't read back.
+  case ",$rules" in *,'#'*) die "a rule can't start with #: the collections file reads that as a comment. Run: $WIKI_CMD setup collections again, and give rules that don't" ;; esac
   mkdir -p "$(dirname "$COLLECTIONS_FILE")"
-  [ -f "$COLLECTIONS_FILE" ] || printf '# Wiki collections besides %s: name, folder, rules. See: %s collections\n' "$(tilde "$DEFAULT_WIKIS")" "$WIKI_CMD" > "$COLLECTIONS_FILE"
-  printf '%s %s %s\n' "$name" "$dir" "$rules" >> "$COLLECTIONS_FILE"
+  # Separated by tabs. A file already there keeps its lines as they are, and gets this one at its end.
+  line="$(printf '%s\t%s\t%s' "$name" "$dir" "$rules")"
+  if [ -e "$COLLECTIONS_FILE" ]; then
+    out="$(write_file "$COLLECTIONS_FILE" text_plus_row "$COLLECTIONS_FILE" "$line")" || die "$out"
+  else
+    out="$(write_file "$COLLECTIONS_FILE" printf '%s\n%s\n' \
+      "$(printf '# Wiki collections besides %s, one a line: name, folder, rules, separated by tabs. See: %s collections' "$(tilde "$DEFAULT_WIKIS")" "$WIKI_CMD")" \
+      "$line")" || die "$out"
+  fi
   ui_item ok "added to $(tilde "$COLLECTIONS_FILE")."
   # shellcheck disable=SC2088
   case "$dir" in "~/"*) dir="$HOME/${dir:2}" ;; esac

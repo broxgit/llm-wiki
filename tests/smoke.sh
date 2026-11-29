@@ -2457,6 +2457,11 @@ PATH="$T/m7clock:$PATH" WIKIS_DIR="$M7B" FAKE_SLEEP=2 "$W" compile global --back
 check "a pair in one second, one of them past its time, both finish" m7_runs $((n + 2))
 m7r="$(tail -n 2 "$BGR" | awk -F , -v a="$M7A" -v b="$M7B" '$9 == a { x = $7 } $9 == b { y = $7 } END { print x " " y }')"
 [ "$m7r" = "timeout ok" ] && ok "the one past its time is a timeout, and the other is ok" || bad "the one past its time is a timeout, and the other is ok" "$(tail -n 2 "$BGR")"
+# The stand-in that can't be stopped outlives its run: it wakes after its four seconds and logs
+# every note then waiting in its collection as compiled. Wait for it to go, or it takes the note
+# of a check below, whose run then finds 0 of 0 (CI on Linux, 2026-11-28).
+i=0
+while [ "$i" -lt 100 ] && pgrep -f "$T/bin/m7-agent" >/dev/null 2>&1; do sleep 0.2; i=$((i + 1)); done
 # The log is made new: a link already at its name is not written through, and another name is taken.
 m7_compile "$M7A" PATH="$T/m7clock:$PATH" M7_PLANT="$T/m7victim" M7_PLANT_DIR="$M7L"
 check "a link planted at the log's name is not written through" test ! -e "$T/m7victim"
@@ -6689,6 +6694,184 @@ fi
 { printf 'pickme %s\n' "$T/pickme"; i=0; while [ "$i" -lt 3000 ]; do printf 'c%s %s/c%s\n' "$i" "$T" "$i"; i=$((i + 1)); done; } > "$HOME/.config/llm-wiki/collections"
 check "--collection finds a collection listed before many others" test "$(env -u WIKIS_DIR "$W" --collection pickme __collection 2>&1)" = "$T/pickme"
 rm -f "$HOME/.config/llm-wiki/collections"
+
+# The collections file holds any folder (code review M22, L35, L54): setup writes it with tabs,
+# and a line with no tab is read split at spaces, as setup wrote it before.
+CF="$HOME/.config/llm-wiki/collections"
+CFT="$(printf '\t')"
+# The block's commands note their use in the tips file, and start may leave an offer: both are
+# put back as they were at its end, so no later check sees them.
+CF_TIPS="$HOME/.config/llm-wiki/tips"
+rm -f "$T/cf-tips.keep"; [ ! -f "$CF_TIPS" ] || cp -p "$CF_TIPS" "$T/cf-tips.keep"
+CF_OFFER="$HOME/.local/state/llm-wiki/offers/acme-api"
+CF_OFFER_WAS=""; [ ! -e "$CF_OFFER" ] || CF_OFFER_WAS=1
+# cf_setup <answers>: setup collections at a terminal, from the folder $T, with those answers typed.
+cf_setup() { printf '%b' "$1" | (cd "$T" && tty_run env -u WIKIS_DIR "$W" setup collections) 2>&1; }
+out="$(cf_setup 'y\nspaced\n~/My Wikis\n*acme-spaced*, ~/My Work/*\n')"
+case "$out" in *"added to ~/.config/llm-wiki/collections."*) ok "setup collections adds a collection whose folder has a space" ;; *) bad "setup collections adds a collection whose folder has a space" "$out" ;; esac
+check "and writes its line with tabs, the folder and the rules as typed" grep -qxF "spaced$CFT~/My Wikis$CFT*acme-spaced*,~/My Work/*" "$CF"
+check "and the file's first line says the fields are separated by tabs" bash -c "head -n 1 '$CF' | grep -q '^# .*separated by tabs'"
+expect "collections shows that folder and the rules as typed" "spaced     ~/My Wikis  matches: *acme-spaced*,~/My Work/*" env -u WIKIS_DIR "$W" collections
+check "setup made the collection in that folder" test -f "$HOME/My Wikis/WIKIS.md" -a -d "$HOME/My Wikis/global"
+# The commands after the reader, with a repository the folder rule with a space matches.
+CFR="$HOME/My Work/acme-api"
+mkdir -p "$CFR"; git -C "$CFR" init -q; git -C "$CFR" commit -q --allow-empty -m one
+expect "a folder rule with a space takes a repository under it" "$HOME/My Wikis" nw "$CFR" __collection
+git -C "$HOME/My Wikis" init -q; git init -q --bare "$T/cf-remote.git"
+git -C "$HOME/My Wikis" remote add origin "$T/cf-remote.git"
+git -C "$HOME/My Wikis" add -A; git -C "$HOME/My Wikis" commit -q -m init; git -C "$HOME/My Wikis" push -q -u origin HEAD 2>/dev/null
+expect "new makes the wiki in the collection with a space" "created: ~/My Wikis/acme-api" nw "$CFR" new acme-api
+# shellcheck disable=SC2088
+expect "which names it" "~/My Wikis/acme-api" nw "$CFR" which
+expect "start loads it" "wiki: ~/My Wikis/acme-api, for the repository acme-api" nw "$CFR" start
+expect "capture saves a note in it" "in ~/My Wikis/acme-api" bash -c "cd '$CFR' && printf 'Spaced finding: quokka.\n' | env -u WIKIS_DIR '$W' capture acme-api spaced-note"
+expect "status lists it" "acme-api" nw "$CFR" status
+expect "status in the default counts the note waiting in it" "collection spaced at ~/My Wikis, 1 note(s) waiting" nw "$T" status --collection default
+expect "list lists it" "acme-api" nw "$CFR" list
+expect "find finds the note" "Spaced finding: quokka." nw "$CFR" find quokka
+expect "sync pushes it" "synced: pushed ~/My Wikis" nw "$CFR" sync acme-api -m "acme-api: a note"
+check "and the commit reached the remote" bash -c "git -C '$T/cf-remote.git' log --oneline | grep -q 'acme-api: a note'"
+# The shared wiki of a collection whose folder has a space: start lists its waiting notes, as the
+# words of its path split at the space once left them out.
+printf 'Shared finding.\n' | (cd "$CFR" && env -u WIKIS_DIR "$W" capture global spaced-shared >/dev/null 2>&1)
+# shellcheck disable=SC2088
+expect "start lists the notes waiting in that collection's shared wiki" "~/My Wikis/global: 1 note(s)" nw "$CFR" start
+# A links.md line with a tab before the bar, after a line with a byte that isn't UTF-8, read in a
+# UTF-8 locale: sed there stopped at that byte, and a tab before the bar was taken for the path.
+cp "$HOME/My Wikis/acme-api/links.md" "$T/cf-links.keep"
+printf '# Linked wikis\n\n- other: ~/cf-nowhere-linked | caf\351\n- global: ~/My Wikis/global\t| shared\n' > "$HOME/My Wikis/acme-api/links.md"
+# shellcheck disable=SC2088
+expect "and does with a tab before the bar, after a line that isn't UTF-8" "~/My Wikis/global: 1 note(s)" bash -c "cd '$CFR' && LC_ALL=en_US.UTF-8 env -u WIKIS_DIR '$W' start"
+mv "$T/cf-links.keep" "$HOME/My Wikis/acme-api/links.md"
+check "the hooks' reader finds that collection's folder" bash -c "cd '$T' && env -u WIKIS_DIR python3 -I -c 'import sys; sys.dont_write_bytecode = True; sys.path.insert(0, \"$REPO/hooks\"); import reminders; sys.exit(0 if \"$HOME/My Wikis\" in reminders.collections() else 1)'"
+cp "$CF" "$T/cf-before"
+out="$(cf_setup 'y\nnofolder\n-\n')"
+case "$out" in *"No folder given, so no collection was added."*) ok "a folder of - ends the step, saying no collection was added" ;; *) bad "a folder of - ends the step, saying no collection was added" "$out" ;; esac
+check "and adds no line" cmp -s "$T/cf-before" "$CF"
+check "and setup doesn't fail" bash -c "printf 'y\nnofolder\n-\n' | (cd '$T' && python3 -I '$TTYRUN' env -u WIKIS_DIR '$W' setup collections) >/dev/null 2>&1"
+cf_setup 'y\nblank\n   \n' >/dev/null
+check "a folder of spaces adds no line either" cmp -s "$T/cf-before" "$CF"
+out="$(cf_setup 'y\ntabbed\n~/a\tb\n')"
+case "$out" in *"error: a folder with a tab"*"Run: "*) ok "a folder with a tab is refused, with what to do" ;; *) bad "a folder with a tab is refused, with what to do" "$out" ;; esac
+check "and adds no line" cmp -s "$T/cf-before" "$CF"
+out="$(cf_setup 'y\ntabrule\n~/tabrule\na\tb\n')"
+case "$out" in *"error: a rule with a tab"*"Run: "*) ok "a rule with a tab is refused, with what to do" ;; *) bad "a rule with a tab is refused, with what to do" "$out" ;; esac
+check "and adds no line" cmp -s "$T/cf-before" "$CF"
+out="$(cf_setup 'y\n-e\n')"
+case "$out" in *"error: a collection name is one word"*"not starting with -"*) ok "a name starting with - is refused" ;; *) bad "a name starting with - is refused" "$out" ;; esac
+check "and adds no line" cmp -s "$T/cf-before" "$CF"
+# Folders whose files would land in the home folder or the root, a ~ that isn't ~/, and a folder
+# that is already a collection's: each refused in one line, and nothing added or made.
+# shellcheck disable=SC2088
+for a in '~/' '~' '/' "$HOME/" '~//'; do
+  out="$(cf_setup "y\\nhomey\\n$a\\n")"
+  case "$out" in *"error: a collection's files go in its folder itself, so it can't be "*"Run: "*) ok "the folder $a is refused, with what to do" ;; *) bad "the folder $a is refused, with what to do" "$out" ;; esac
+done
+check "and none of them is added, nor a collection made in the home folder" bash -c "cmp -s '$T/cf-before' '$CF' && test ! -e '$HOME/WIKIS.md'"
+out="$(cf_setup 'y\nalice\n~alice/wikis\n')"
+case "$out" in *"error: only ~/ stands for the home folder"*"Run: "*) ok "a folder starting ~alice is refused, with what to do" ;; *) bad "a folder starting ~alice is refused, with what to do" "$out" ;; esac
+out="$(cf_setup 'y\ndup\n~/wikis\n')"
+case "$out" in *"error: ~/wikis is already the folder of the collection default."*) ok "the default collection's folder is refused" ;; *) bad "the default collection's folder is refused" "$out" ;; esac
+out="$(cf_setup 'y\ndup\n~/My Wikis/\n')"
+case "$out" in *"error: ~/My Wikis is already the folder of the collection spaced."*) ok "and so is a listed one's, with a / at its end" ;; *) bad "and so is a listed one's, with a / at its end" "$out" ;; esac
+out="$(cf_setup 'y\ndup\n~//My Wikis\n')"
+case "$out" in *"error: ~/My Wikis is already the folder of the collection spaced."*) ok "and with two slashes in a row" ;; *) bad "and with two slashes in a row" "$out" ;; esac
+check "and none adds a line" cmp -s "$T/cf-before" "$CF"
+# A . or .. part: a folder not made yet can't be opened to see where it leads, and ~/x/.. is home.
+# shellcheck disable=SC2088
+for a in '~/cf-dotdot/..' '~/wikis/sub/..' '~/./wikis' '/tmp/../x'; do
+  out="$(cf_setup "y\\ndots\\n$a\\n")"
+  case "$out" in *"error: a folder with a . or .. in its path can't go in the collections file. Run: "*) ok "the folder $a is refused, with what to do" ;; *) bad "the folder $a is refused, with what to do" "$out" ;; esac
+done
+check "and none adds a line, or makes a collection in the home folder" bash -c "cmp -s '$T/cf-before' '$CF' && test ! -e '$HOME/WIKIS.md' -a ! -e '$HOME/cf-dotdot'"
+for a in '#x' 'a, #b'; do
+  out="$(cf_setup "y\\nhashrule\\n~/cf-hashrule\\n$a\\n")"
+  case "$out" in *"error: a rule can't start with #"*"Run: "*) ok "the rules $a are refused: one would read as a comment" ;; *) bad "the rules $a are refused: one would read as a comment" "$out" ;; esac
+done
+check "and add no line" cmp -s "$T/cf-before" "$CF"
+if [ "$(id -u)" != 0 ]; then
+  chmod 000 "$CF"
+  out="$(cf_setup 'y\n')"
+  chmod 644 "$CF"
+  case "$out" in *"error: ~/.config/llm-wiki/collections can't be read, so no collection can be added to it. Do: "*) ok "a collections file that can't be read: setup says so, and what to do" ;; *) bad "a collections file that can't be read: setup says so, and what to do" "$out" ;; esac
+else
+  skipped "a collections file that can't be read (root can read anything)"
+fi
+mkdir -p "$T/cf-rel"
+cf_setup 'y\nrel\ncf-rel/w\n,, a ,,b,\n' >/dev/null
+cf_setup 'y\nrel2\n./cf-rel/w2\n*nomatch-rel2*\n' >/dev/null
+check "a relative folder typed with ./ is written from where setup ran" grep -qxF "rel2$CFT$T/cf-rel/w2$CFT*nomatch-rel2*" "$CF"
+# What setup writes reads back as typed: a # inside a rule, and a rule with a space.
+cf_setup 'y\nround\n~/cf-round\n~/My Work #2/*, *a*#b, ~/sp ace/*\n' >/dev/null
+expect "rules with a # inside and a space read back as they were typed" "round      ~/cf-round  matches: ~/My Work #2/*,*a*#b,~/sp ace/*" env -u WIKIS_DIR "$W" collections
+check "a relative folder is written from where setup ran, and empty rules are dropped" grep -qxF "rel$CFT$T/cf-rel/w${CFT}a,b" "$CF"
+check "the lines already there are kept as they were" bash -c "head -c \"\$(wc -c < '$T/cf-before')\" '$CF' | cmp -s - '$T/cf-before'"
+# A file whose last line has no line end gets one before the new line.
+printf '# mine\nold %s/cf-old *nomatch-old*' "$T" > "$CF"
+cf_setup 'y\nafter\n~/cf-after\n*nomatch-after*\n' >/dev/null
+printf '# mine\nold %s/cf-old *nomatch-old*\nafter\t~/cf-after\t*nomatch-after*\n' "$T" > "$T/cf-want"
+check "a file with no line end at its end gets one before the new line, and ends with one" cmp -s "$T/cf-want" "$CF"
+# A collections file that is a link stays a link, and the file it names gets the line.
+rm -f "$CF"; mkdir -p "$T/cf-dots"; printf '# kept elsewhere\n' > "$T/cf-dots/collections"; ln -s "$T/cf-dots/collections" "$CF"
+out="$(cf_setup 'y\nlinked\n~/cf-linked\n*nomatch-linked*\n')"
+check "a collections file that is a link is still a link after setup" test -L "$CF"
+check "and the file it names holds the new line" grep -qxF "linked$CFT~/cf-linked$CFT*nomatch-linked*" "$T/cf-dots/collections"
+# A link to a file in a folder that isn't there: the write is refused, saying so, and nothing is added.
+rm -f "$CF"; ln -s "$T/cf-nowhere/collections" "$CF"
+out="$(cf_setup 'y\nnowhere\n~/cf-nowhere-w\n*nomatch-nowhere*\n')"
+case "$out" in *"wasn't changed: it is a link to"*"whose folder isn't there"*) ok "a link to a folder that isn't there: setup says it wasn't changed, and why" ;; *) bad "a link to a folder that isn't there: setup says it wasn't changed, and why" "$out" ;; esac
+case "$out" in *"added to"*) bad "and says nothing was added" "$out" ;; *) ok "and doesn't say it added the collection" ;; esac
+check "and makes neither the file nor the collection" test ! -e "$T/cf-nowhere" -a ! -e "$HOME/cf-nowhere-w"
+rm -f "$CF"
+# An old file, written with spaces, reads as before; a rule after a comma and a space is kept.
+printf '# old\nwork ~/w a, b\n' > "$CF"
+expect "an old line with a space after a comma keeps both rules" "work       ~/w  matches: a,b" env -u WIKIS_DIR "$W" collections
+# The lines an old reader read rightly read byte for byte as it read them.
+printf '# c\n  # indented\n\nwork ~/wikis-work *gitlab.com:acme/*,~/dev/work/*\nhome /abs/home\nx ~/y a,b\ntabbed\t~/t\tr\naligned\t\t~/al\t\t*al*\nalone\n\tlead ~/lead *acme*\ntrail ~/trail *acme*\t\ncmt ~/cmt *acme* # work repos\nstray1 ~/wikis-work *acme*\t# work repos\nstray2 ~/wikis-work2\t*acme*\n' > "$T/cf-old"
+CF_OLD="$(awk 'NF >= 2 && $1 !~ /^#/ { print $1 "\t" $2 "\t" $3 }' "$T/cf-old")"
+CF_NEW="$(bash -c "$(sed -n '/^collections_read() {/,/^}/p' "$W"); collections_read '$T/cf-old'")"
+[ "$CF_OLD" = "$CF_NEW" ] && ok "an old file's ordinary lines read byte for byte as the old reader read them" || bad "an old file's ordinary lines read byte for byte as the old reader read them" "$(printf 'old:\n%s\nnew:\n%s' "$CF_OLD" "$CF_NEW")"
+# One file with every kind of line, read by wiki.sh and by the hooks: the same lines and folders.
+printf '# c\n  # indented\n\nold ~/wikis-old *acme*\nspaced ~/w a, b,c\nspc2 ~/w2 a b\nnofolder\ntab\t~/My Wikis\t*acme*, ~/My Work/*\ncrlf ~/c r\r\ntabcr\t~/T W\tx\r\nmulti\t\t~/m\t\ta\tb\nblank\t   \tr\n my work \t~/x\t,,a,,b,\nicloud\t~/Library/Mobile Documents/x\t\nabs\t/abs/f d\t\n\tindented\t~/ind\tr\n\tlead ~/lead *acme*\ntrail ~/trail *acme*\t\ncmt ~/cmt *acme* # work repos\ntcmt\t~/tcmt\t*a* # note\ntcmt2\t~/tcmt2\t*a*\t# note\nhash ~/hash *k*#kept\nnul ~/n\000ul r\nctl\t~/c\001tl\tr\ndel ~/d\177el r\nstray1 ~/wikis-work *acme*\t# work repos\nstray2 ~/wikis-work2\t*acme*\nrt\t~/rt\t~/My Work #2/*,*a*#b,~/sp ace/*\namb\t~/amb *acme*\n' > "$T/cf-all"
+CF_SH="$(bash -c "$(sed -n '/^collections_read() {/,/^}/p' "$W"); collections_read '$T/cf-all'")"
+CF_PY="$(python3 -I -c 'import sys; sys.dont_write_bytecode = True; sys.path.insert(0, sys.argv[1]); import reminders
+for t in reminders.collection_lines(sys.argv[2]): print("\t".join(t))' "$REPO/hooks" "$T/cf-all")"
+[ -n "$CF_SH" ] && [ "$CF_SH" = "$CF_PY" ] && ok "wiki.sh and the hooks read every kind of line the same" || bad "wiki.sh and the hooks read every kind of line the same" "$(printf 'wiki.sh:\n%s\nhooks:\n%s' "$CF_SH" "$CF_PY")"
+cp "$T/cf-all" "$CF"
+CF_SHF="$(bash -c "DEFAULT_WIKIS='$HOME/wikis'; COLLECTIONS_FILE='$CF'; $(sed -n '/^collections() {/,/^}/p; /^collections_read() {/,/^}/p' "$W"); collections | cut -f 2")"
+CF_PYF="$(cd "$T" && env -u WIKIS_DIR -u LLM_WIKI_DEFAULT_DIR python3 -I -c 'import sys; sys.dont_write_bytecode = True; sys.path.insert(0, sys.argv[1]); import reminders
+print("\n".join(reminders.collections()))' "$REPO/hooks")"
+[ "$CF_SHF" = "$CF_PYF" ] && ok "and give the same folders" || bad "and give the same folders" "$(printf 'wiki.sh:\n%s\nhooks:\n%s' "$CF_SHF" "$CF_PYF")"
+# What each odd line gives.
+cfline() { printf '%s\n' "$CF_SH" | grep -qxF "$(printf "$1")"; }
+check "a tab line keeps a folder with a space, and the rules round a comma" cfline 'tab\t~/My Wikis\t*acme*,~/My Work/*'
+check "a line saved on Windows loses the carriage return at its end" cfline 'crlf\t~/c\tr'
+check "and so does a tab line" cfline 'tabcr\t~/T W\tx'
+check "a run of tabs counts as one, and a field after the rules is one more rule" cfline 'multi\t~/m\ta,b'
+check "rules split by a space in an old line are both kept" cfline 'spc2\t~/w2\ta,b'
+check "a line whose text before its first tab holds a space is an old one, split at spaces and tabs" cfline 'my\twork\t~/x,a,b'
+check "so a stray tab before an old line's comment is no folder" cfline 'stray1\t~/wikis-work\t*acme*'
+check "nor one before its rules" cfline 'stray2\t~/wikis-work2\t*acme*'
+check "a tab line's rules keep a # inside them" cfline 'rt\t~/rt\t~/My Work #2/*,*a*#b,~/sp ace/*'
+check "and a tab line whose folder field holds a space keeps it whole, as it is ambiguous" cfline 'amb\t~/amb *acme*\t'
+lacks "a line whose folder is only spaces is left out" "blank" printf '%s\n' "$CF_SH"
+check "a tab at a line's start is indentation, as the old reader had it" cfline 'indented\t~/ind\tr'
+lacks "and one with no folder" "nofolder" printf '%s\n' "$CF_SH"
+check "a line split at spaces with a tab at its start is read" cfline 'lead\t~/lead\t*acme*'
+check "and one with a tab at its end" cfline 'trail\t~/trail\t*acme*'
+check "a comment after an old line's rules is no rule" cfline 'cmt\t~/cmt\t*acme*'
+check "a # after a space inside a tab line's rules field is part of the rule" cfline 'tcmt\t~/tcmt\t*a* # note'
+check "and a field of its own that starts with # is a comment" cfline 'tcmt2\t~/tcmt2\t*a*'
+check "a # inside a rule is kept" cfline 'hash\t~/hash\t*k*#kept'
+lacks "a line with a NUL byte is left out" "nul" printf '%s\n' "$CF_SH"
+lacks "and one with another control character" "ctl" printf '%s\n' "$CF_SH"
+lacks "and one with a DEL" "del" printf '%s\n' "$CF_SH"
+rm -f "$CF" "$T/cf-before" "$T/cf-old" "$T/cf-all" "$T/cf-want"
+if [ -f "$T/cf-tips.keep" ]; then mv "$T/cf-tips.keep" "$CF_TIPS"; else rm -f "$CF_TIPS"; fi
+[ -n "$CF_OFFER_WAS" ] || rm -rf "$CF_OFFER"
+rm -rf "$T/cf-dots" "$T/cf-rel" "$T/cf-remote.git" "$HOME/My Wikis" "$HOME/My Work" "$HOME/cf-linked" "$HOME/cf-after" "$HOME/cf-round"
+unset CF CFT CFR CF_OLD CF_NEW CF_SH CF_PY CF_SHF CF_PYF CF_TIPS CF_OFFER CF_OFFER_WAS a
+unset -f cf_setup cfline
 fi
 
 if section "Bash 3.2 safety"; then

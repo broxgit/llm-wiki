@@ -364,6 +364,52 @@ def deny_reason(hits):
             + "\nIf the call already follows this, make the same call again. If it doesn't, change it first.")
 
 
+def collection_lines(path):
+    """[(name, folder, rules)] for each line of a collections file, as wiki.sh's collections_read
+    gives them: change the two together. A \\r at a line's end is dropped, and so are comment and
+    blank lines, and a line holding a control character other than its tabs, a NUL among them.
+    Spaces and tabs at a line's ends are indentation. A line that still holds a tab is split at
+    tabs, a run of them counting as one, unless the text before its first tab holds a space: that
+    is an old line with a stray tab, split at spaces and tabs alike, as a line with no tab is.
+    Every field from the third on is a rule; one starting with # begins a comment, and a # inside a
+    rule is kept. Spaces round a comma go, and empty rules. A line with no name or no folder is
+    left out. By byte: text that isn't UTF-8 is kept."""
+    out = []
+    text = open(path, "rb").read().decode("utf-8", "surrogateescape")
+    for line in text.split("\n"):
+        if line.endswith("\r"):
+            line = line[:-1]
+        if any((ord(c) < 32 and c != "\t") or c == "\x7f" for c in line):
+            continue
+        line = line.strip(" \t")
+        if line.startswith("#") or not line:
+            continue
+        rest = []
+        fields = re.split(r"\t+", line) if "\t" in line else []
+        if fields and " " not in fields[0].strip(" \t"):
+            name, folder = fields[0].strip(" \t"), (fields[1].strip(" \t") if len(fields) > 1 else "")
+            for r in fields[2:]:
+                r = r.strip(" \t")
+                if r.startswith("#"):
+                    break
+                rest.append(r)
+        else:
+            # No tab, or an old line with a stray one: split at spaces and tabs alike.
+            fields = [f for f in re.split(r"[ \t]+", line) if f]
+            if len(fields) < 2:
+                continue
+            name, folder = fields[0], fields[1]
+            for r in fields[2:]:
+                if r.startswith("#"):
+                    break
+                rest.append(r)
+        rules = ",".join(r.strip(" ") for r in ",".join(rest).split(","))
+        rules = ",".join(r for r in rules.split(",") if r).strip(" \t")
+        if name and folder:
+            out.append((name, folder, rules))
+    return out
+
+
 def collections():
     """The folders holding wikis, as wiki.sh lists them: WIKIS_DIR when set, the default
     collection, then those in the collections file (name, folder, rules per line)."""
@@ -374,11 +420,8 @@ def collections():
     folders.append(os.environ.get("LLM_WIKI_DEFAULT_DIR") or os.path.join(home, "wikis"))
     cfg = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.join(home, ".config"), "llm-wiki", "collections")
     try:
-        for line in open(cfg, encoding="utf-8").read().splitlines():
-            fields = line.split()
-            if len(fields) >= 2 and not fields[0].startswith("#"):
-                f = fields[1]
-                folders.append(os.path.join(home, f[2:]) if f.startswith("~/") else f)
+        for _, f, _ in collection_lines(cfg):
+            folders.append(os.path.join(home, f[2:]) if f.startswith("~/") else f)
     except OSError:
         pass
     out = []
