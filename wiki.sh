@@ -884,8 +884,9 @@ file_mode() { stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1" 2>/dev/null || tru
 # permissions, or gets the mode given; a new one gets what the umask gives. With --backup, the
 # file as it was is copied to <file the links lead to><suffix> (or <suffix>-2, -3 when that is
 # taken) just before it is replaced, so a write that is refused leaves none. The command fails
-# when it can't read the file; with --json its exit 3 says the text isn't a JSON object, and 127
-# that python3 isn't there.
+# when it can't read the file; with --json its exit 3 says the text isn't a JSON object, 4 that a
+# part of it is of the wrong kind (its first line of output names the part), and 127 that python3
+# isn't there.
 #
 # The temporary file is new and private from the start: its name, which carries this shell's
 # process id, is cleared first, so a link left there is never written through, and it is made
@@ -893,7 +894,7 @@ file_mode() { stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1" 2>/dev/null || tru
 # On any failure the temporary file is removed, one line says which file and why, and it fails,
 # so a caller can carry on: nothing was changed.
 write_file() {
-  local mode="" json="" bak="" f real tmp bk="" i c=0 ok="" made=""
+  local mode="" json="" bak="" f real tmp bk="" i c=0 ok="" made="" part=""
   while :; do
     case "$1" in
       --mode) mode="$2"; shift 2 ;;
@@ -917,11 +918,16 @@ write_file() {
   # The command's errors go where they always went. The shell's own go nowhere: a line says it.
   # Exit 3 is a --json command's own word that the text isn't a JSON object, and 127 that
   # python3, which it runs, isn't on the PATH. Anything else is a file that couldn't be read.
+  # Exit 4 is its word that a part of the object isn't the kind it changes, and the first line it
+  # printed names that part.
   { "$@" > "$tmp" 2>&3; } 3>&2 2>/dev/null || c=$?
   if [ "$c" != 0 ]; then
+    [ -z "$json" ] || [ "$c" != 4 ] || part="$(head -n 1 "$tmp" 2>/dev/null)" || true
     rm -f "$tmp" 2>/dev/null || true
     if [ -n "$json" ] && [ "$c" = 3 ]; then
       printf "%s wasn't changed: its text isn't a JSON object. Do: fix it, or move it aside, then run this again\n" "$(tilde "$f")"
+    elif [ -n "$json" ] && [ "$c" = 4 ] && [ -n "$part" ]; then
+      printf "%s wasn't changed: in its text, %s. Do: fix that, or move the file aside, then run this again\n" "$(tilde "$f")" "$part"
     elif [ -n "$json" ] && [ "$c" = 127 ]; then
       printf "%s wasn't changed: it is written with python3, which isn't on the PATH. Do: install python3, then run this again\n" "$(tilde "$f")"
     else
@@ -14782,43 +14788,153 @@ link_dir() {
   return 0
 }
 
-# link [--yes]: make `wiki` a command in every new terminal.
+# link_place: the path `wiki link` makes the command at: the `wiki` the PATH finds first, which
+# it would replace, or else wiki in a writable folder on the PATH, or else ~/.local/bin/wiki.
+link_place() {
+  local cur dir
+  cur="$(command -v wiki 2>/dev/null || true)"
+  # An alias or a function has no path, and isn't in the way of a file.
+  case "$cur" in /*) printf '%s' "$cur"; return 0 ;; esac
+  dir="$(link_dir)"
+  printf '%s/wiki' "${dir:-$HOME/.local/bin}"
+}
+
+# The second line of each file llm-wiki puts where a `wiki` link may lead, which link_ours reads
+# to tell its own from another tool's: wiki.sh's, unchanged since its first version, and the
+# plugin's command's, as the session hook writes it. The hook has written two: the first, from
+# when it began writing the command (b54d2a2) until it looked up the installed version (6bd7352),
+# and the one it writes now.
+WIKI_SH_MARK="# wiki.sh: set up and look after LLM wikis built from this template."
+PLUGIN_CMD_MARK="# The llm-wiki plugin's terminal command, written by the plugin's session hook."
+PLUGIN_CMD_MARK_OLD="# The llm-wiki plugin's terminal command. Its session hook rewrites this file when the plugin updates."
+
+# link_ours <path>: the path is a link llm-wiki made, so `wiki link` may replace it. It is this
+# copy's own plugin_cmd, or else:
+# - when the link leads to a file, the file decides, whatever the link is called or however it
+#   gets there (relative, a chain, a data folder anywhere): ours when its second line is one of
+#   the marks above, a clone's wiki.sh or the plugin's command. A folder, or a file that can't
+#   be read, isn't ours.
+# - when it leads nowhere, as after a clone or a plugin version was deleted, the name decides:
+#   a wiki.sh, or the plugin's command under ~/.claude/plugins with llm-wiki in the folder's
+#   name, the test uninstall's un_links makes. There is nothing left to read, and nothing of
+#   anyone's to lose.
+link_ours() {
+  local t l2=""
+  [ -L "$1" ] || return 1
+  t="$(readlink "$1" 2>/dev/null)" || return 1
+  if [ "$t" = "$(plugin_cmd)" ] || [ "$1" -ef "$(plugin_cmd)" ]; then return 0; fi
+  if [ -e "$1" ]; then
+    [ -f "$1" ] || return 1
+    l2="$(sed -n 2p "$1" 2>/dev/null)" || return 1
+    case "$l2" in "$WIKI_SH_MARK" | "$PLUGIN_CMD_MARK" | "$PLUGIN_CMD_MARK_OLD") return 0 ;; esac
+    return 1
+  fi
+  case "$t" in
+    wiki.sh | */wiki.sh | "$HOME/.claude/plugins/"*llm-wiki*/bin/wiki) return 0 ;;
+  esac
+  return 1
+}
+
+# link_refusal <path>: nothing when `wiki link` may put the command at the path: nothing is
+# there, or llm-wiki's own link is. Otherwise the line that says what is there and that it is
+# left alone, and fails.
+# shellcheck disable=SC2088
+link_refusal() {
+  local p="$1" what t
+  { [ -e "$p" ] || [ -L "$p" ]; } || return 0
+  ! link_ours "$p" || return 0
+  # The target and the path are said without their control characters: a link's text can hold
+  # a line break or an escape, which would make two lines or move the terminal's cursor.
+  if [ -L "$p" ]; then
+    t="$(shown "$(tilde "$(readlink "$p" 2>/dev/null || true)")")"
+    if [ -d "$p" ]; then what="a link to the folder $t"
+    elif [ -e "$p" ]; then what="a link to $t"
+    else what="a link to $t, which isn't there"
+    fi
+  elif [ -d "$p" ]; then what="a folder"
+  else what="a file"
+  fi
+  printf "%s is %s. It isn't llm-wiki's, so it was left alone. Do: run the plugin's command as %s, or move that one aside and run this again" \
+    "$(shown "$(tilde "$p")")" "$what" "$(shown "$(tilde "$(plugin_cmd)")")"
+  return 1
+}
+
+# link_offpath: link_place is ~/.local/bin/wiki because the PATH has no wiki and no writable
+# folder for one, so that folder isn't on the PATH. Asked before the link is made.
+link_offpath() {
+  case "$(command -v wiki 2>/dev/null || true)" in /*) return 1 ;; esac
+  [ -z "$(link_dir)" ]
+}
+
+# link_profile: the shell profile `wiki link` can add ~/.local/bin to, or nothing.
+link_profile() {
+  case "${SHELL##*/}" in
+    zsh) printf '%s' "$HOME/.zshrc" ;;
+    bash) printf '%s' "$HOME/.bash_profile" ;;
+  esac
+}
+
+# link [--yes]: make `wiki` a command in every new terminal. When the folder isn't on the PATH,
+# --yes adds it to the shell profile; without it, it asks at a terminal. A `wiki` that isn't
+# llm-wiki's is left alone, and it fails. --no is setup's alone (setup_link), which the command
+# line doesn't take: setup asks the PATH question itself and passes the answer, --yes or --no,
+# so no question is asked where its output is captured. Each step's failure is checked here,
+# since setup runs this where set -e is off. A profile that can't be written fails it, after the
+# link is made, with the line to add.
 # The messages name ~/.local/bin literally, as people type it.
 # shellcheck disable=SC2088
 cmd_link() {
-  local cmd cur dir profile line
+  local cmd p why off profile line
   from_plugin || die "link is for the plugin's wiki command. From a clone: ln -s $(tilde "$REPO")/wiki.sh ~/.local/bin/wiki"
   cmd="$(plugin_cmd)"
   [ -x "$cmd" ] || die "the plugin hasn't written its wiki command yet. Start a Claude Code session once, then rerun this."
   if wiki_linked; then echo "wiki: already a command"; return 0; fi
-  cur="$(command -v wiki 2>/dev/null || true)"
-  # An older link of ours, such as one into a clone, can be replaced. Anything else is someone else's.
-  if [ -n "$cur" ] && ! [ -L "$cur" ]; then
-    die "$(tilde "$cur") is already a command called wiki and isn't a link, so it's left alone. Run the plugin's as $(tilde "$cmd")"
-  fi
-  dir="${cur%/*}"
-  [ -n "$cur" ] || dir="$(link_dir)"
-  if [ -n "$dir" ]; then
-    ln -sf "$cmd" "$dir/wiki"
-    echo "wiki: linked $(tilde "$dir/wiki")"
+  p="$(link_place)"
+  why="$(link_refusal "$p")" || die "$why"
+  off=""
+  ! link_offpath || off=1
+  # -n: a link there is replaced, never followed into the folder it may lead to.
+  mkdir -p "${p%/*}" 2>/dev/null && ln -sfn "$cmd" "$p" 2>/dev/null || die "couldn't link $(tilde "$p"). Do: check that $(tilde "${p%/*}") can be written, then run this again"
+  if [ -z "$off" ]; then
+    echo "wiki: linked $(tilde "$p")"
     return 0
   fi
-  # No writable folder on the PATH: use ~/.local/bin and add it to the PATH.
-  mkdir -p "$HOME/.local/bin"
-  ln -sf "$cmd" "$HOME/.local/bin/wiki"
+  # No writable folder on the PATH: the link is in ~/.local/bin, which goes on the PATH.
   line='export PATH="$HOME/.local/bin:$PATH"'
-  case "${SHELL##*/}" in
-    zsh) profile="$HOME/.zshrc" ;;
-    bash) profile="$HOME/.bash_profile" ;;
-    *) profile="" ;;
-  esac
-  if [ -n "$profile" ] && { [ "${1:-}" = --yes ] || { [ -t 0 ] && ask_yn "~/.local/bin isn't on your PATH. Add it in $(tilde "$profile")?" y; }; }; then
-    ensure_line "$profile" "$line"
+  profile="$(link_profile)"
+  if [ -n "$profile" ] && case "${1:-}" in --yes) true ;; --no) false ;; *) [ -t 0 ] && ask_yn "~/.local/bin isn't on your PATH. Add it in $(tilde "$profile")?" y ;; esac; then
+    if ! ensure_line "$profile" "$line" 2>/dev/null; then
+      echo "wiki: linked ~/.local/bin/wiki, but $(tilde "$profile") couldn't be written, so it isn't on your PATH yet. Do: add this line to your shell profile, then open a new terminal:"
+      echo "  $line"
+      return 1
+    fi
     echo "wiki: linked ~/.local/bin/wiki and added it to your PATH in $(tilde "$profile"). Open a new terminal to use it."
   else
     echo "wiki: linked ~/.local/bin/wiki, which isn't on your PATH yet. Add this line to your shell profile, then open a new terminal:"
     echo "  $line"
     [ -t 0 ] || [ -z "$profile" ] || echo "Or run: $(tilde "$cmd") link --yes"
+  fi
+}
+
+# setup_link: setup's step for `wiki link`. A `wiki` that isn't llm-wiki's is one line, and the
+# PATH question is asked here, at the terminal, before the link step runs. Neither ends setup.
+# shellcheck disable=SC2088
+setup_link() {
+  local p why profile a=--no out nl=$'\n'
+  p="$(link_place)"
+  if ! why="$(link_refusal "$p")"; then ui_item warn "$why"; return 0; fi
+  profile="$(link_profile)"
+  if link_offpath && [ -n "$profile" ]; then
+    if ask_yn "~/.local/bin isn't on your PATH. Add it in $(tilde "$profile")?" y; then a=--yes; fi
+  fi
+  # Its error, if it has one, is shown as an item, so it is taken plain. A failure's first line is
+  # the item, and any line after it, such as the line to add to a profile, stays under it.
+  if out="$(STYLE_ERR=no; cmd_link "$a" 2>&1)"; then
+    printf '%s\n' "$out" | sed 's/^/  /'
+  else
+    out="${out#error: }"
+    ui_item warn "${out%%"$nl"*}"
+    case "$out" in *"$nl"*) printf '%s\n' "${out#*"$nl"}" | sed 's/^/  /' ;; esac
   fi
 }
 
@@ -14832,18 +14948,60 @@ print("unknown" if m is None else ("on" if m.get("autoUpdate") is True else "off
 PY
 }
 
-# autoupdate_on <marketplace>: set autoUpdate in ~/.claude/settings.json, keeping a backup.
-autoupdate_on() {
-  local f="$HOME/.claude/settings.json"
-  cp "$f" "$f.bak" || return 1
-  python3 - "$f" "$1" <<'PY'
-import json, sys
+# The suffix of the backup a run keeps of each settings file it changes, with the date, the time
+# and the process id, so two runs never share one. setup sets it once, before any step, so the
+# far side of a pipe or a command substitution sees it too. The run's first change to a file
+# makes the backup; a later one finds it there and makes none, so it holds the file as the run
+# found it. A writer called outside setup makes its own.
+SETTINGS_BAK=""
+settings_stamp() { [ -n "$SETTINGS_BAK" ] || SETTINGS_BAK=".bak-$(date +%Y%m%d-%H%M%S)-$$"; }
+
+# settings_write <file> <command...>: write_file --json for a settings file setup changes: a link
+# stays a link, and the file is left as it was when the command refuses it. The backup of this
+# run goes beside the file the links lead to, the first time only.
+settings_write() {
+  local f="$1" real bak
+  shift
+  settings_stamp
+  bak="$SETTINGS_BAK"
+  real="$(capture_real "$f" 2>/dev/null)" || real="$f"
+  if [ -e "$real$bak" ] || [ -L "$real$bak" ]; then
+    write_file --json "$f" "$@"
+  else
+    write_file --json --backup "$bak" "$f" "$@"
+  fi
+}
+
+# autoupdate_on <marketplace>: set autoUpdate in ~/.claude/settings.json, with this run's
+# backup beside it (settings_write).
+autoupdate_on() { settings_write "$HOME/.claude/settings.json" autoupdate_json "$1"; }
+
+# autoupdate_json <marketplace>: ~/.claude/settings.json's new text, with autoUpdate on for the
+# marketplace. Text that isn't a JSON object: exit 3. No entry for the marketplace, or one that
+# isn't an object: exit 4, with the part named. A file that can't be read: exit 1. Nothing else
+# said. The file is read as UTF-8, and the text written as UTF-8, in any locale.
+autoupdate_json() {
+  command -v python3 >/dev/null 2>&1 || return 127
+  python3 - "$HOME/.claude/settings.json" "$1" <<'PY'
+import json, os, sys
 path, name = sys.argv[1], sys.argv[2]
-s = json.load(open(path))
-s["extraKnownMarketplaces"][name]["autoUpdate"] = True
-with open(path, "w") as f:
-    json.dump(s, f, indent=2)
-    f.write("\n")
+try:
+    b = open(path, "rb").read() if os.path.exists(path) else b""
+except OSError:
+    sys.exit(1)
+try:
+    t = b.decode("utf-8")
+    s = json.loads(t) if t.strip() else {}
+except Exception:
+    sys.exit(3)
+if not isinstance(s, dict):
+    sys.exit(3)
+m = s.get("extraKnownMarketplaces")
+if not isinstance(m, dict) or not isinstance(m.get(name), dict):
+    print("extraKnownMarketplaces has no entry for %s that is an object" % name)
+    sys.exit(4)
+m[name]["autoUpdate"] = True
+sys.stdout.buffer.write((json.dumps(s, indent=2) + "\n").encode("utf-8"))
 PY
 }
 
@@ -14905,28 +15063,51 @@ perm_unreadable() { [ -f "$HOME/.claude/settings.json" ] && ! can_read "$HOME/.c
 # perm_add: add the missing rules, keeping everything else. A backup goes beside it.
 perm_add() { perm_missing | claude_allow; }
 
-# claude_allow: add the allow rules on stdin to ~/.claude/settings.json, keeping
-# everything else. A backup goes beside it.
+# claude_allow: add the allow rules on stdin to ~/.claude/settings.json, keeping everything
+# else, with this run's backup beside it (settings_write). A file that isn't there is made, with
+# no backup.
 claude_allow() {
-  local f="$HOME/.claude/settings.json"
-  mkdir -p "$HOME/.claude"
-  [ -f "$f" ] || printf '{}\n' > "$f"
-  cp "$f" "$f.bak" || return 1
+  mkdir -p "$HOME/.claude" 2>/dev/null || true
+  settings_write "$HOME/.claude/settings.json" claude_allow_json
+}
+
+# claude_allow_json: ~/.claude/settings.json's new text, with the rules on stdin added. No file,
+# or an empty one, is {}. Text that isn't a JSON object: exit 3. A "permissions" that isn't an
+# object, or an "allow" that isn't a list: exit 4, with the part named. A file that can't be
+# read: exit 1. Nothing else said. The file and the rules are read as UTF-8, and the text
+# written as UTF-8, in any locale: a rule can hold a home folder such as /Users/rené.
+claude_allow_json() {
+  command -v python3 >/dev/null 2>&1 || return 127
   python3 -c '
-import json, sys
+import json, os, sys
 path = sys.argv[1]
-s = json.load(open(path))
-allow = s.setdefault("permissions", {}).setdefault("allow", [])
-for r in sys.stdin.read().splitlines():
+try:
+    b = open(path, "rb").read() if os.path.exists(path) else b""
+except OSError:
+    sys.exit(1)
+try:
+    t = b.decode("utf-8")
+    s = json.loads(t) if t.strip() else {}
+except Exception:
+    sys.exit(3)
+if not isinstance(s, dict):
+    sys.exit(3)
+p = s.setdefault("permissions", {})
+if not isinstance(p, dict):
+    print("permissions is not an object")
+    sys.exit(4)
+allow = p.setdefault("allow", [])
+if not isinstance(allow, list):
+    print("permissions.allow is not a list")
+    sys.exit(4)
+for r in sys.stdin.buffer.read().decode("utf-8", "surrogateescape").splitlines():
     if r and r not in allow:
         allow.append(r)
-with open(path, "w") as out:
-    json.dump(s, out, indent=2)
-    out.write("\n")' "$f"
+sys.stdout.buffer.write((json.dumps(s, indent=2) + "\n").encode("utf-8"))' "$HOME/.claude/settings.json"
 }
 
 setup_permissions() {
-  local n
+  local n out had=""
   [ -d "$HOME/.claude" ] || return 0
   command -v python3 >/dev/null 2>&1 || return 0
   if perm_unreadable; then
@@ -14947,7 +15128,15 @@ setup_permissions() {
   echo "  $WIKI_CMD $(printf '%s' "$PERM_SUBCOMMANDS" | sed 's/ /, /g')"
   ui_detail "$PERM_REACH"
   if ask_yn "Add $n allow rule(s) to ~/.claude/settings.json?" y; then
-    if perm_add; then ui_item ok "added (backup beside it). New sessions use them."; else ui_item warn "couldn't change ~/.claude/settings.json."; fi
+    [ ! -e "$HOME/.claude/settings.json" ] || had=" (backup beside it)"
+    if out="$(perm_add)"; then
+      ui_item ok "added$had. New sessions use them."
+    else
+      [ -n "$out" ] || out="couldn't change ~/.claude/settings.json."
+      ui_item warn "$out"
+      # Not marked: once the file is put right, setup --new offers the rules again.
+      return 0
+    fi
   fi
   setup_mark claude.permissions
 }
@@ -14957,7 +15146,9 @@ plugin_pending() {
   local k
   from_plugin || return 1
   k="$(plugin_key)"
-  { ! wiki_linked && ! [ "$HOME/.local/bin/wiki" -ef "$(plugin_cmd)" ]; } || [ "$(autoupdate_state "${k#*@}")" = off ] || old_claude_line
+  # The link is something to ask about only when setup_plugin would ask: the plugin's command is
+  # written, and no wiki command that isn't llm-wiki's is in the way, which stays where it is.
+  { ! wiki_linked && ! [ "$HOME/.local/bin/wiki" -ef "$(plugin_cmd)" ] && [ -x "$(plugin_cmd)" ] && link_refusal "$(link_place)" >/dev/null; } || [ "$(autoupdate_state "${k#*@}")" = off ] || old_claude_line
 }
 
 # Lines in CLAUDE.md from before the plugin. The plugin's hook does their job.
@@ -14974,16 +15165,27 @@ setup_plugin() {
     ui_item ok "wiki is a command in every terminal."
   elif [ "$HOME/.local/bin/wiki" -ef "$(plugin_cmd)" ]; then
     ui_item ok "wiki is linked in ~/.local/bin. Open a new terminal to type it as plain wiki."
+  elif ! [ -x "$(plugin_cmd)" ]; then
+    # Nothing to link yet, so nothing to ask: the session hook writes the command.
+    ui_item warn "The plugin hasn't written its wiki command yet, so it can't be linked. Do: start a Claude Code session once, then run: $WIKI_CMD setup plugin"
+  elif ! out="$(link_refusal "$(link_place)")"; then
+    # Another command called wiki is in the way, and stays: nothing to ask.
+    ui_item warn "$out"
   else
     ui_detail "The wiki command isn't on your PATH yet, so for now you run it as $(tilde "$(plugin_cmd)")."
-    if ask_yn "Make it plain wiki?" y; then cmd_link | sed 's/^/  /'; fi
+    if ask_yn "Make it plain wiki?" y; then setup_link; fi
   fi
   case "$(autoupdate_state "$mkt")" in
     on) ui_item ok "Auto-update is on, so fixes arrive on their own." ;;
     off)
       ui_detail "Auto-update is off for the $mkt marketplace, so you'd get no fixes. Claude Code starts other marketplaces with it off."
       if ask_yn "Turn it on?" y; then
-        if autoupdate_on "$mkt"; then ui_item ok "turned on, in ~/.claude/settings.json (backup beside it)"; else ui_item warn "couldn't change ~/.claude/settings.json. Use /plugin in a terminal session instead."; fi
+        if out="$(autoupdate_on "$mkt")"; then
+          ui_item ok "turned on, in ~/.claude/settings.json (backup beside it)"
+        else
+          [ -n "$out" ] || out="couldn't change ~/.claude/settings.json. Use /plugin in a terminal session instead."
+          ui_item warn "$out"
+        fi
       fi
       ;;
     *) ui_item warn "Couldn't tell whether auto-update is on. Check with /plugin in a terminal Claude Code session." ;;
@@ -15807,25 +16009,47 @@ for g in sys.stdin.read().splitlines():
 
 agy_grants_add() { agy_grants_missing | agy_grant; }
 
-# agy_grant: add the grants on stdin to Antigravity's live list, with a dated backup.
-agy_grant() {
-  cp "$AGY_CONFIG" "$AGY_CONFIG.bak-$(date +%Y%m%d-%H%M%S)" || return 1
+# agy_grant: add the grants on stdin to Antigravity's live list, with this run's dated backup
+# beside it (settings_write).
+agy_grant() { settings_write "$AGY_CONFIG" agy_grant_json; }
+
+# agy_grant_json: Antigravity's config's new text, with the grants on stdin added. Text that
+# isn't a JSON object: exit 3. No userSettings.globalPermissionGrants.allow list: exit 4, with
+# the part named. A file that can't be read: exit 1. Nothing else said. The file and the grants
+# are read as UTF-8, and the text written as UTF-8, in any locale.
+agy_grant_json() {
+  command -v python3 >/dev/null 2>&1 || return 127
   python3 -c '
-import json, sys
+import json, os, sys
 path = sys.argv[1]
-s = json.load(open(path))
-allow = s["userSettings"]["globalPermissionGrants"]["allow"]
-for g in sys.stdin.read().splitlines():
+try:
+    b = open(path, "rb").read() if os.path.exists(path) else b""
+except OSError:
+    sys.exit(1)
+try:
+    t = b.decode("utf-8")
+    s = json.loads(t) if t.strip() else {}
+except Exception:
+    sys.exit(3)
+if not isinstance(s, dict):
+    sys.exit(3)
+allow = None
+try:
+    allow = s["userSettings"]["globalPermissionGrants"]["allow"]
+except Exception:
+    pass
+if not isinstance(allow, list):
+    print("userSettings.globalPermissionGrants.allow is not a list")
+    sys.exit(4)
+for g in sys.stdin.buffer.read().decode("utf-8", "surrogateescape").splitlines():
     if g and g not in allow:
         allow.append(g)
-with open(path, "w") as out:
-    json.dump(s, out, indent=2)
-    out.write("\n")' "$AGY_CONFIG"
+sys.stdout.buffer.write((json.dumps(s, indent=2) + "\n").encode("utf-8"))' "$AGY_CONFIG"
 }
 
 # setup_agy_grants: the grants half of the Antigravity step.
 setup_agy_grants() {
-  local missing n
+  local missing n out
   if ! missing="$(agy_grants_missing)"; then
     [ "$SETUP_MODE" = new ] || ui_item warn "Antigravity's grant list isn't where llm-wiki expects it ($(tilde "$AGY_CONFIG"), userSettings.globalPermissionGrants), so nothing was changed. Approve wiki commands when Gemini asks, with Always allow."
     return 0
@@ -15838,7 +16062,14 @@ setup_agy_grants() {
   # The grant of the wiki command covers capture and sync, so it reaches as far as Claude Code's rules.
   if printf '%s\n' "$missing" | grep -q '^command('; then ui_detail "$PERM_REACH"; fi
   if ask_yn "Add them to Antigravity's grants?" y; then
-    if agy_grants_add; then ui_item ok "added (backup beside $(tilde "$AGY_CONFIG")). Quit and reopen Antigravity, or it may save its old list over this."; else ui_item warn "couldn't change $(tilde "$AGY_CONFIG")."; fi
+    if out="$(agy_grants_add)"; then
+      ui_item ok "added (backup beside $(tilde "$AGY_CONFIG")). Quit and reopen Antigravity, or it may save its old list over this."
+    else
+      [ -n "$out" ] || out="couldn't change $(tilde "$AGY_CONFIG")."
+      ui_item warn "$out"
+      # Not marked: once the file is put right, setup --new offers the grants again.
+      return 0
+    fi
   fi
   setup_mark antigravity.grants
 }
@@ -17348,6 +17579,8 @@ EOF
     export WIKIS_DIR LLM_WIKI_CMD="$WIKI_CMD"
     exec "$REPO/wiki.sh" setup
   fi
+  # One backup name for the run, before any step runs in a pipe.
+  settings_stamp
   # It only lists, so it has no brackets to keep and no questions to walk through.
   if [ "$what" = tools ]; then setup_tools; return 0; fi
   if [ "$SETUP_MODE" = new ] && [ -d "$WIKIS_DIR" ] && [ "$(claude_state)" = current ] && ! plugin_pending; then
