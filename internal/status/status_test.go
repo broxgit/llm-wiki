@@ -34,6 +34,10 @@ func wiki(t *testing.T, root, name, version string) string {
 	return dir
 }
 
+// heldAt is the time in the held lock collection writes. The clock is read once: read again
+// for the row TestRun wants, it can be a second on (CI, 2026-11-27).
+var heldAt = time.Now().UTC().Format("2006-01-02T15:04:05Z")
+
 // collection makes a wiki for each thing a row can show.
 func collection(t *testing.T) string {
 	t.Helper()
@@ -44,7 +48,7 @@ func collection(t *testing.T) string {
 	wiki(t, root, "ahead", "29")
 	wiki(t, root, "nover", "")
 	d := wiki(t, root, "locked", "28")
-	write(t, d+"/.compile-lock", "held s-1 "+time.Now().UTC().Format("2006-01-02T15:04:05Z")+"\nmore\n")
+	write(t, d+"/.compile-lock", "held s-1 "+heldAt+"\nmore\n")
 	d = wiki(t, root, "stale", "28")
 	write(t, d+"/.compile-lock", "held s-2 2020-01-01T00:00:00Z\nby: session|/p|2020-01-01T00:00:00Z|-|0|\n")
 	d = wiki(t, root, "freelock", "28")
@@ -101,7 +105,7 @@ func TestRun(t *testing.T) {
 		"ahead":  "ahead                      v29       0        free  <- ahead of your template v28",
 		// A handbook with no version line is not a wiki's: the folder is in no row.
 		"nover":     "",
-		"locked":    "locked                     v28       0        held s-1 " + time.Now().UTC().Format("2006-01-02T15:04:05Z"),
+		"locked":    "locked                     v28       0        held s-1 " + heldAt,
 		"stale":     "stale                      v28       0        stale",
 		"freelock":  "freelock                   v28       0        free",
 		"due":       "due                        v028      5        free  <- compile due",
