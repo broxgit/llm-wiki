@@ -4,6 +4,13 @@ What's new in llm-wiki outside the handbook, written for the person using it. Ha
 
 Format: one `## YYYY-MM-DD: title` section per entry, newest first. The date is the day the entry is written, in UTC, and several entries can share a day. Each title is different. Under it, one line starting `- ` for each change a user would notice, four at most, and nothing else. Leave out what they wouldn't notice: the pull request has that. Add a `- Do:` line only when there is something for them to do. `wiki update` prints these as they are, so a long entry is a long update.
 
+## 2026-11-29: wiki link leaves other commands alone, and settings are written safely
+
+- `wiki link` replaces a `wiki` only when it is llm-wiki's own link. Another one, such as Homebrew's, is left alone, with one line that says what it is.
+- In `wiki setup`, the question about adding `~/.local/bin` to your PATH now shows before you answer it.
+- A `~/.claude/settings.json` or Antigravity config that isn't valid JSON is left as it is, with one line, not an error. A linked one stays a link.
+- The backup setup keeps of those files is named with the date and time, and holds the file as it was before that run.
+
 ## 2026-11-28: A collection's folder may hold a space
 
 - `wiki setup collections` takes a folder with a space in it, such as `~/My Wikis`, and writes the collections file with tabs between the fields.

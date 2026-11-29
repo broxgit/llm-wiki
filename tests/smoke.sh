@@ -1136,6 +1136,93 @@ out="$("$P/wiki.sh" status 2>&1)"
 set_version "$WIKIS_DIR/demo/AGENTS.md" "$TV"
 rm "$HOME/.claude/plugins/installed_plugins.json"
 case "$out" in *"Claude Code has def456 installed"*"Do: quit and reopen"*) ok "an old copy after an update says to restart Claude" ;; *) bad "an old copy after an update says to restart Claude" "$out" ;; esac
+# wiki link replaces a link called wiki only when it is llm-wiki's own (code review L40, L42):
+# Homebrew, for one, installs its commands as links.
+LKS="$T/lk"
+# The plugins' data folder is put back as it was at the end.
+lk_had_data=""
+[ ! -e "$HOME/.claude/plugins/data" ] || lk_had_data=1
+lk_had_lbin=""
+[ ! -e "$HOME/.local/bin" ] || lk_had_lbin=1
+mkdir -p "$LKS/shim" "$LKS/on" "$LKS/other" "$LKS/oldclone" "$LKS/adir" "$LKS/foreign" "$LKS/dirclone/wiki.sh" "$LKS/py" "$HOME/.claude/plugins/data/other-tool/bin"
+printf '#!/bin/sh\nexit 0\n' > "$LKS/shim/wiki"; printf '#!/bin/sh\necho other\n' > "$LKS/other/wiki"
+# A real older clone's script, another tool's wiki.sh, and another plugin's bin/wiki.
+cp "$W" "$LKS/oldclone/wiki.sh"
+printf '#!/bin/sh\n# wiki.sh: some other wiki tool\n' > "$LKS/foreign/wiki.sh"
+printf '#!/bin/sh\necho other plugin\n' > "$HOME/.claude/plugins/data/other-tool/bin/wiki"
+chmod +x "$LKS/shim/wiki" "$LKS/other/wiki" "$LKS/oldclone/wiki.sh" "$LKS/foreign/wiki.sh" "$HOME/.claude/plugins/data/other-tool/bin/wiki"
+# The PATH these use is the system's folders, with python3 added wherever this runner keeps it.
+ln -s "$(command -v python3)" "$LKS/py/python3"
+lk_base="/usr/bin:/bin:/usr/sbin:/sbin:$LKS/py"
+lk() { env LLM_WIKI_SHIM="$LKS/shim/wiki" SHELL=/bin/sh "$@" </dev/null 2>&1; }
+ln -s "$LKS/other/wiki" "$LKS/on/wiki"
+out="$(lk env PATH="$LKS/on:$lk_base" "$P/wiki.sh" link)" && code=0 || code=$?
+[ "$code" = 1 ] && case "$out" in *"$LKS/on/wiki is a link to $LKS/other/wiki. It isn't llm-wiki's, so it was left alone. Do: run the plugin's command as $LKS/shim/wiki"*) true ;; *) false ;; esac && ok "a wiki on the PATH that is a link to another command: wiki link leaves it, says so and fails" || bad "a wiki on the PATH that is a link to another command: wiki link leaves it, says so and fails" "exit $code: $out"
+check "and the link is as it was" test "$(readlink "$LKS/on/wiki")" = "$LKS/other/wiki"
+rm "$LKS/on/wiki"
+ln -s "$LKS/oldclone/wiki.sh" "$LKS/on/wiki"
+out="$(lk env PATH="$LKS/on:$lk_base" "$P/wiki.sh" link)" && code=0 || code=$?
+[ "$code" = 0 ] && [ "$LKS/on/wiki" -ef "$LKS/shim/wiki" ] && ok "a link to an older clone's wiki.sh is llm-wiki's, and is replaced" || bad "a link to an older clone's wiki.sh is llm-wiki's, and is replaced" "exit $code: $out"
+rm "$LKS/on/wiki"
+# Named like ours, but not ours: another tool's wiki.sh, a folder called wiki.sh, another plugin's bin/wiki.
+# The folder isn't a command, so the PATH doesn't find it: it is tried where link puts the command.
+mkdir -p "$HOME/.local/bin"
+for lt in "$LKS/foreign/wiki.sh" "$LKS/dirclone/wiki.sh" "$HOME/.claude/plugins/data/other-tool/bin/wiki"; do
+  ln -s "$lt" "$HOME/.local/bin/wiki"
+  out="$(lk env PATH="$HOME/.local/bin:$lk_base" "$P/wiki.sh" link)" && code=0 || code=$?
+  [ "$code" = 1 ] && [ "$(readlink "$HOME/.local/bin/wiki")" = "$lt" ] && case "$out" in *"It isn't llm-wiki's, so it was left alone."*) true ;; *) false ;; esac && ok "a link to ${lt#"$T"/} isn't llm-wiki's, and is left alone" || bad "a link to ${lt#"$T"/} isn't llm-wiki's, and is left alone" "exit $code: $out"
+  rm "$HOME/.local/bin/wiki"
+done
+check "and nothing was made inside the folder called wiki.sh" test -z "$(ls -A "$LKS/dirclone/wiki.sh")"
+# Another plugin's command would be offered allow rules in later sections: it goes now.
+rm -rf "$HOME/.claude/plugins/data/other-tool"
+# A link's text is said without its control characters: a line break and an escape.
+ln -s "$(printf '%s/odd\nline\033[31mred' "$LKS")" "$LKS/on/wiki"
+ln -s "$LKS/other/wiki" "$(printf '%s/odd\nline\033[31mred' "$LKS")"
+out="$(lk env PATH="$LKS/on:$lk_base" "$P/wiki.sh" link)" && code=0 || code=$?
+[ "$code" = 1 ] && case "$out" in *"$(printf '\033')"*) false ;; *"is a link to $LKS/oddline[31mred. It isn't llm-wiki's"*) true ;; *) false ;; esac && [ "$(printf '%s\n' "$out" | wc -l | tr -d ' ')" = 1 ] && ok "a link whose text holds a line break and an escape is named in one line, without them" || bad "a link whose text holds a line break and an escape is named in one line, without them" "exit $code: $out"
+rm -f "$LKS/on/wiki" "$(printf '%s/odd\nline\033[31mred' "$LKS")"
+# ~/.local/bin, off the PATH: what wiki link falls back to.
+mkdir -p "$HOME/.local/bin"
+printf 'mine\n' > "$HOME/.local/bin/wiki"
+out="$(lk env PATH="$lk_base" "$P/wiki.sh" link)" && code=0 || code=$?
+# shellcheck disable=SC2088
+[ "$code" = 1 ] && [ "$(cat "$HOME/.local/bin/wiki")" = mine ] && case "$out" in *"~/.local/bin/wiki is a file. It isn't llm-wiki's, so it was left alone."*) true ;; *) false ;; esac && ok "a plain file at ~/.local/bin/wiki, off the PATH, is left alone, and link fails" || bad "a plain file at ~/.local/bin/wiki, off the PATH, is left alone, and link fails" "exit $code: $out"
+rm "$HOME/.local/bin/wiki"
+ln -s "$LKS/gone/wiki" "$HOME/.local/bin/wiki"
+out="$(lk env PATH="$lk_base" "$P/wiki.sh" link)" && code=0 || code=$?
+[ "$code" = 1 ] && [ "$(readlink "$HOME/.local/bin/wiki")" = "$LKS/gone/wiki" ] && case "$out" in *"is a link to $LKS/gone/wiki, which isn't there. It isn't llm-wiki's, so it was left alone."*) true ;; *) false ;; esac && ok "and so is a dangling link to something else there" || bad "and so is a dangling link to something else there" "exit $code: $out"
+rm "$HOME/.local/bin/wiki"
+ln -s "$LKS/adir" "$HOME/.local/bin/wiki"
+out="$(lk env PATH="$HOME/.local/bin:$lk_base" "$P/wiki.sh" link)" && code=0 || code=$?
+[ "$code" = 1 ] && [ -z "$(ls -A "$LKS/adir")" ] && case "$out" in *"is a link to the folder $LKS/adir. It isn't llm-wiki's"*) true ;; *) false ;; esac && ok "a wiki that is a link to a folder is left alone, with nothing made inside the folder" || bad "a wiki that is a link to a folder is left alone, with nothing made inside the folder" "exit $code: $out $(ls -A "$LKS/adir")"
+rm "$HOME/.local/bin/wiki"
+ln -s "$LKS/gone/clone/wiki.sh" "$HOME/.local/bin/wiki"
+out="$(lk env PATH="$HOME/.local/bin:$lk_base" "$P/wiki.sh" link)" && code=0 || code=$?
+[ "$code" = 0 ] && [ "$HOME/.local/bin/wiki" -ef "$LKS/shim/wiki" ] && ok "a dangling link to a deleted clone's wiki.sh is replaced" || bad "a dangling link to a deleted clone's wiki.sh is replaced" "exit $code: $out"
+rm -f "$HOME/.local/bin/wiki"
+# A link that leads to a file is judged by the file, not by its name or how it gets there.
+check "the plugin command's mark is the line the session hook writes" grep -qxF "$(sed -n 's/^PLUGIN_CMD_MARK="\(.*\)"$/\1/p' "$W")" "$REPO/hooks/session-start.sh"
+mkdir -p "$HOME/.claude/plugins/data/llm-wiki-old/bin" "$HOME/.claude/plugins/data/llm-wiki-x/bin" "$LKS/custom/bin" "$LKS/hop"
+printf "#!/bin/sh\n# The llm-wiki plugin's terminal command. Its session hook rewrites this file when the plugin updates.\n" > "$HOME/.claude/plugins/data/llm-wiki-old/bin/wiki"
+printf "#!/bin/sh\n# The llm-wiki plugin's terminal command, written by the plugin's session hook.\n" > "$LKS/custom/bin/wiki"
+printf '#!/bin/sh\necho not llm-wiki\n' > "$HOME/.claude/plugins/data/llm-wiki-x/bin/wiki"
+chmod +x "$HOME/.claude/plugins/data/llm-wiki-old/bin/wiki" "$LKS/custom/bin/wiki" "$HOME/.claude/plugins/data/llm-wiki-x/bin/wiki"
+ln -s "$LKS/oldclone/wiki.sh" "$LKS/hop/wiki"
+for lt in "../../.claude/plugins/data/llm-wiki-old/bin/wiki" "$LKS/custom/bin/wiki" "$LKS/hop/wiki"; do
+  ln -s "$lt" "$HOME/.local/bin/wiki"
+  out="$(lk env PATH="$HOME/.local/bin:$lk_base" "$P/wiki.sh" link)" && code=0 || code=$?
+  [ "$code" = 0 ] && [ "$HOME/.local/bin/wiki" -ef "$LKS/shim/wiki" ] && ok "a link to ${lt#"$T"/} leads to llm-wiki's own, and is replaced" || bad "a link to ${lt#"$T"/} leads to llm-wiki's own, and is replaced" "exit $code: $out"
+  rm -f "$HOME/.local/bin/wiki"
+done
+ln -s "$HOME/.claude/plugins/data/llm-wiki-x/bin/wiki" "$HOME/.local/bin/wiki"
+out="$(lk env PATH="$HOME/.local/bin:$lk_base" "$P/wiki.sh" link)" && code=0 || code=$?
+[ "$code" = 1 ] && [ "$(readlink "$HOME/.local/bin/wiki")" = "$HOME/.claude/plugins/data/llm-wiki-x/bin/wiki" ] && case "$out" in *"It isn't llm-wiki's, so it was left alone."*) true ;; *) false ;; esac && ok "another file where the plugin's command goes, named like it, is left alone" || bad "another file where the plugin's command goes, named like it, is left alone" "exit $code: $out"
+rm -f "$HOME/.local/bin/wiki"
+rm -rf "$HOME/.claude/plugins/data/llm-wiki-old" "$HOME/.claude/plugins/data/llm-wiki-x"
+[ -n "$lk_had_data" ] || rmdir "$HOME/.claude/plugins/data" 2>/dev/null || true
+[ -n "$lk_had_lbin" ] || rmdir "$HOME/.local/bin" 2>/dev/null || true
+check "the plugins' data folder and ~/.local/bin are as they were before these checks" bash -c "{ [ -n '$lk_had_data' ] || [ ! -e '$HOME/.claude/plugins/data' ]; } && { [ -n '$lk_had_lbin' ] || [ ! -e '$HOME/.local/bin' ]; }"
 fi
 
 if section "Seed"; then
@@ -3914,6 +4001,24 @@ cp "$HOME/.gemini/config/config.json" "$T/agy-config.before"
 out="$(printf 'n\nn\nn\nn\n' | tty_run "$W" setup antigravity 2>&1)"
 case "$out" in *"command("*"With these, a session can save any file it can read into a wiki and push it."*"Add them to Antigravity's grants?"*) ok "setup antigravity says what the grant of the wiki command allows, before it asks" ;; *) bad "setup antigravity says what the grant of the wiki command allows, before it asks" "$out" ;; esac
 check "and a no leaves the grants as they were" cmp -s "$T/agy-config.before" "$HOME/.gemini/config/config.json"
+# A yes whose write fails, here in a folder that can't be written: one line, the config as it
+# was, and the step isn't marked, so setup --new offers the grants again (not as root).
+if [ "$(id -u)" != 0 ]; then
+  ASF="${XDG_CONFIG_HOME:-$HOME/.config}/llm-wiki/setup"
+  # The setup state is put back as it was afterwards.
+  asf_had=""
+  [ ! -f "$ASF" ] || ! grep -qx antigravity.grants "$ASF" || asf_had=1
+  [ ! -f "$ASF" ] || { grep -vx antigravity.grants "$ASF" > "$ASF.new" || true; mv "$ASF.new" "$ASF"; }
+  chmod 555 "$HOME/.gemini/config"
+  out="$(printf 'y\nn\nn\nn\n' | tty_run "$W" setup antigravity 2>&1)"; code=$?
+  chmod 755 "$HOME/.gemini/config"
+  # shellcheck disable=SC2088
+  [ "$code" = 0 ] && case "$out" in *"~/.gemini/config/config.json wasn't changed: its folder can't be written."*) true ;; *) false ;; esac && ok "setup antigravity whose grants can't be written: one line, and setup goes on" || bad "setup antigravity whose grants can't be written: one line, and setup goes on" "exit $code: $out"
+  check "the config is as it was, and the step isn't marked as answered" bash -c "cmp -s '$T/agy-config.before' '$HOME/.gemini/config/config.json' && ! grep -qx antigravity.grants '$ASF' 2>/dev/null"
+  [ -z "$asf_had" ] || printf 'antigravity.grants\n' >> "$ASF"
+else
+  skipped "Antigravity grants in a folder that can't be written (root can write anything)"
+fi
 rm -f "$T/agy-config.before"
 expect "setup --list counts the missing Antigravity grants" "grant(s) missing" "$W" setup --list
 "$W" permissions 2>/dev/null | sed -n '/^"read_file('"$(printf '%s' "$WIKIS_DIR" | sed 's#/#\\/#g')"')",/,$p' | sed 's/,$//' | python3 -c 'import json,sys; p=sys.argv[1]; s=json.load(open(p)); s["userSettings"]["globalPermissionGrants"]["allow"]+= [json.loads(l) for l in sys.stdin.read().splitlines()]; json.dump(s,open(p,"w"))' "$HOME/.gemini/config/config.json"
@@ -4349,6 +4454,129 @@ write_file "$d/t1" text_plus_line "$d/t1" "the line" >/dev/null && [ "$(cat "$d/
 BK
 check "a backup takes a name nothing has, never goes through a link, is removed when half made, and one there before stays; the line is added as before" bash "$CAREFUL/backups.sh" "$CAREFUL/helpers.sh" "$CAREFUL/bk"
 check "write_file refuses a folder, a link to one, a link ending in / and a FIFO, makes its temporary file private and new, and a grep that fails leaves the file as it was" bash "$CAREFUL/writes.sh" "$CAREFUL/helpers.sh" "$CAREFUL/wr"
+# The three writers of a JSON settings file (code review L25, L26): Claude Code's allow rules and
+# auto-update, and Antigravity's grants. Each goes through write_file.
+{ cat "$CAREFUL/helpers.sh"; sed -n '/^SETTINGS_BAK=/p; /^settings_stamp() /p; /^settings_write() {/,/^}/p; /^autoupdate_on() /p; /^autoupdate_json() {/,/^}/p; /^claude_allow() {/,/^}/p; /^claude_allow_json() {/,/^}/p; /^agy_grant() /p; /^agy_grant_json() {/,/^}/p' "$W"; } > "$CAREFUL/settings-helpers.sh"
+cat > "$CAREFUL/settings.sh" <<'ST'
+. "$1"
+d="$2"
+nopy="$3"
+export HOME="$d/home"
+AGY_CONFIG="$d/agy/config.json"
+S="$HOME/.claude/settings.json"
+mkdir -p "$HOME/.claude" "$d/agy" "$d/dotfiles"
+bads=""
+bakof() { find "${1%/*}" -maxdepth 1 -name "${1##*/}.bak*" | sort; }
+# (a) Text that isn't a JSON object, and a part of the wrong kind: one line, a failure, the file
+# byte for byte as it was, and no backup.
+while IFS='|' read -r w text want; do
+  case "$w" in allow | auto) f="$S" ;; agy) f="$AGY_CONFIG" ;; esac
+  printf '%s\n' "$text" > "$f"
+  chmod 640 "$f"
+  cp -p "$f" "$d/before"
+  SETTINGS_BAK=""
+  c=0
+  case "$w" in
+    allow) out="$(printf 'Bash(x *)\n' | claude_allow 2>&1)" || c=$? ;;
+    auto) out="$(autoupdate_on mk 2>&1)" || c=$? ;;
+    agy) out="$(printf 'command(x)\n' | agy_grant 2>&1)" || c=$? ;;
+  esac
+  case "$c:$out" in
+    *Traceback* | *"
+"*) bads="$bads | $w [$text]: more than one line: $out" ;;
+    1:*"wasn't changed: $want"*) ;;
+    *) bads="$bads | $w [$text]: exit $c: $out" ;;
+  esac
+  cmp -s "$f" "$d/before" || bads="$bads | $w [$text]: the file changed: $(cat "$f")"
+  [ -z "$(bakof "$f")" ] || bads="$bads | $w [$text]: a backup was made: $(bakof "$f")"
+  rm -f "$f"
+done <<'CASES'
+allow|not json|its text isn't a JSON object.
+allow|[1, 2]|its text isn't a JSON object.
+allow|{"permissions": []}|in its text, permissions is not an object.
+allow|{"permissions": {"allow": {"a": 1}}}|in its text, permissions.allow is not a list.
+auto|{"extraKnownMarketplaces": {"mk": {}}|its text isn't a JSON object.
+auto|{"theme": "dark"}|in its text, extraKnownMarketplaces has no entry for mk that is an object.
+auto|{"extraKnownMarketplaces": {"mk": true}}|in its text, extraKnownMarketplaces has no entry for mk that is an object.
+agy|{"userSettings":|its text isn't a JSON object.
+agy|{"userSettings": {}}|in its text, userSettings.globalPermissionGrants.allow is not a list.
+agy|{"userSettings": {"globalPermissionGrants": {"allow": "x"}}}|in its text, userSettings.globalPermissionGrants.allow is not a list.
+CASES
+# (a2) A file that can't be read is said as one, not as text that isn't JSON (not as root).
+if [ "$(id -u)" != 0 ]; then
+  for w in allow auto agy; do
+    case "$w" in allow | auto) f="$S" ;; agy) f="$AGY_CONFIG" ;; esac
+    printf '{"userSettings": {"globalPermissionGrants": {"allow": []}}, "extraKnownMarketplaces": {"mk": {}}}\n' > "$f"
+    chmod 000 "$f"
+    SETTINGS_BAK=""
+    c=0
+    case "$w" in
+      allow) out="$(printf 'Bash(x *)\n' | claude_allow 2>&1)" || c=$? ;;
+      auto) out="$(autoupdate_on mk 2>&1)" || c=$? ;;
+      agy) out="$(printf 'command(x)\n' | agy_grant 2>&1)" || c=$? ;;
+    esac
+    case "$c:$out" in *Traceback* | *"
+"*) bads="$bads | (a2) $w: more than one line: $out" ;; 1:*"wasn't changed: it couldn't be read. Do: check that it can be read"*) ;; *) bads="$bads | (a2) $w: exit $c: $out" ;; esac
+    chmod 600 "$f"
+    [ -z "$(bakof "$f")" ] || bads="$bads | (a2) $w: a backup was made"
+    rm -f "$f"
+  done
+fi
+# (a3) A rule with a letter outside ASCII, such as a home folder /Users/rené, in a locale whose
+# encoding is ASCII: it is read and written as UTF-8, with no traceback.
+printf '{"userSettings": {"globalPermissionGrants": {"allow": []}}}\n' > "$AGY_CONFIG"
+SETTINGS_BAK=""
+c=0
+out="$(printf 'Bash(/Users/ren\303\251/wiki.sh sync *)\n' | LC_ALL=C PYTHONUTF8=0 PYTHONCOERCECLOCALE=0 claude_allow 2>&1)" || c=$?
+[ "$c" = 0 ] || bads="$bads | (a3) claude_allow: exit $c: $out"
+out="$(printf 'command(/Users/ren\303\251/wiki.sh)\n' | LC_ALL=C PYTHONUTF8=0 PYTHONCOERCECLOCALE=0 agy_grant 2>&1)" || c=$?
+[ "$c" = 0 ] || bads="$bads | (a3) agy_grant: exit $c: $out"
+python3 -c '
+import json, sys
+assert json.load(open(sys.argv[1], encoding="utf-8"))["permissions"]["allow"] == ["Bash(/Users/rené/wiki.sh sync *)"]
+assert json.load(open(sys.argv[2], encoding="utf-8"))["userSettings"]["globalPermissionGrants"]["allow"] == ["command(/Users/rené/wiki.sh)"]' "$S" "$AGY_CONFIG" || bads="$bads | (a3) the files hold: $(cat "$S" "$AGY_CONFIG")"
+rm -f "$S" "$AGY_CONFIG"
+# (b) Two changes in one run: the backup holds the file as it was before the first. The run's
+# suffix is set once, before the pipe, as setup sets it, and to a value no writer would make
+# itself, so a writer that made its own would leave a second backup.
+printf '{"extraKnownMarketplaces": {"mk": {"autoUpdate": false}}, "theme": "dark"}\n' > "$S"
+chmod 600 "$S"
+cp "$S" "$d/before"
+SETTINGS_BAK=".bak-this-run"
+printf 'Bash(x *)\n' | claude_allow >/dev/null || bads="$bads | (b) the rules weren't added"
+autoupdate_on mk >/dev/null || bads="$bads | (b) auto-update wasn't turned on"
+[ "$(bakof "$S")" = "$S.bak-this-run" ] && cmp -s "$S.bak-this-run" "$d/before" || bads="$bads | (b) backups: $(bakof "$S"): $(cat "$(bakof "$S" | head -n 1)" 2>&1)"
+python3 -c '
+import json, sys
+t = open(sys.argv[1]).read()
+s = json.loads(t)
+assert s["permissions"]["allow"] == ["Bash(x *)"] and s["extraKnownMarketplaces"]["mk"]["autoUpdate"] is True and s["theme"] == "dark"
+assert t == json.dumps(s, indent=2) + "\n"' "$S" || bads="$bads | (b) the file holds: $(cat "$S")"
+[ "$(file_mode "$S")" = 600 ] || bads="$bads | (b) its mode is $(file_mode "$S")"
+rm -f "$S" "$S".bak*
+# (c) A settings file that is a link stays one: the file it leads to is changed, with the backup beside it.
+printf '{"theme": "dark"}\n' > "$d/dotfiles/settings.json"
+ln -s "$d/dotfiles/settings.json" "$S"
+SETTINGS_BAK=""
+printf 'Bash(x *)\n' | claude_allow >/dev/null || bads="$bads | (c) the rules weren't added"
+[ -L "$S" ] && grep -q 'Bash(x \*)' "$d/dotfiles/settings.json" || bads="$bads | (c) link: $(ls -l "$S"), target: $(cat "$d/dotfiles/settings.json")"
+[ -n "$(bakof "$d/dotfiles/settings.json")" ] && [ -z "$(bakof "$S")" ] || bads="$bads | (c) the backup isn't beside the file the link leads to"
+rm -f "$S"
+# (d) No settings file: it is made, with the rules, and no backup.
+SETTINGS_BAK=""
+printf 'Bash(x *)\n' | claude_allow >/dev/null || bads="$bads | (d) the rules weren't added"
+python3 -c 'import json, sys; assert json.load(open(sys.argv[1]))["permissions"]["allow"] == ["Bash(x *)"]' "$S" || bads="$bads | (d) the file holds: $(cat "$S" 2>&1)"
+[ -z "$(bakof "$S")" ] || bads="$bads | (d) a backup of no file: $(bakof "$S")"
+# (e) No python3: one line, and the file as it was.
+cp "$S" "$d/before"
+c=0
+out="$(PATH="$nopy"; hash -r; printf 'Bash(y *)\n' | claude_allow 2>&1)" || c=$?
+case "$c:$out" in *"
+"*) bads="$bads | (e) more than one line: $out" ;; 1:*"wasn't changed: it is written with python3, which isn't on the PATH."*) ;; *) bads="$bads | (e) exit $c: $out" ;; esac
+cmp -s "$S" "$d/before" || bads="$bads | (e) the file changed"
+[ -z "$bads" ] || { echo "$bads"; exit 1; }
+ST
+check "the settings writers: text that isn't a JSON object or a part of the wrong kind is one line, a failure, no backup and the file unchanged; two changes in a run keep one backup of the file as it was; a link stays a link; a missing file is made; no python3 is one line" bash "$CAREFUL/settings.sh" "$CAREFUL/settings-helpers.sh" "$CAREFUL/st" "$CAREFUL/nopy"
 check "the session hook's sh_quote is wiki.sh's" test "$(sed -n '/^sh_quote() {/,/^}/p' "$W")" = "$(sed -n '/^sh_quote() {/,/^}/p' "$REPO/hooks/session-start.sh")"
 cat > "$CAREFUL/links.sh" <<'LK'
 . "$1"
@@ -4530,15 +4758,17 @@ mkdir -p "$LP"
 copy_repo "$LP"
 printf '# Mine\n\nMy knowledge wikis live in ~/old. Run ~/old/wiki.sh.\n' > "$LH/dotfiles/claude2.md"
 ln -s "$LH/dotfiles/claude2.md" "$LH/.claude/CLAUDE.md"
-out="$(printf 'n\ny\n' | cwk "$TTYRUN" "$LP/wiki.sh" setup plugin 2>&1)"; code=$?
+out="$(printf 'y\n' | cwk "$TTYRUN" "$LP/wiki.sh" setup plugin 2>&1)"; code=$?
 [ "$code" = 0 ] && case "$out" in *"removed (backup beside it)"*) true ;; *) false ;; esac && ok "setup plugin takes the old line out of a CLAUDE.md that is a link" || bad "setup plugin takes the old line out of a CLAUDE.md that is a link" "exit $code: $out"
+# No plugin command written yet: no question about a link that can't be made, but one line.
+case "$out" in *"Make it plain wiki?"* | *"isn't on your PATH. Add it"*) bad "with the plugin's command not written yet, setup plugin asks nothing about the link, and says why" "$out" ;; *"The plugin hasn't written its wiki command yet, so it can't be linked. Do: start a Claude Code session once"*) ok "with the plugin's command not written yet, setup plugin asks nothing about the link, and says why" ;; *) bad "with the plugin's command not written yet, setup plugin asks nothing about the link, and says why" "$out" ;; esac
 check "it stays a link, the rest of the file stays, and the backup is beside that file" bash -c "test -L '$LH/.claude/CLAUDE.md' && grep -qx '# Mine' '$LH/dotfiles/claude2.md' && ! grep -q 'live in' '$LH/dotfiles/claude2.md' && grep -q 'live in' '$LH/dotfiles/claude2.md.bak' && test ! -e '$LH/.claude/CLAUDE.md.bak'"
 rm -f "$LH/.claude/CLAUDE.md" "$LH/.claude/CLAUDE.md.bak"
 if [ "$(id -u)" != 0 ]; then
   printf 'My knowledge wikis live in ~/old. Run ~/old/wiki.sh.\n' > "$LH/.claude/CLAUDE.md"
   cp "$LH/.claude/CLAUDE.md" "$CAREFUL/claude.before"
   chmod 555 "$LH/.claude"
-  out="$(printf 'n\ny\n' | cwk "$TTYRUN" "$LP/wiki.sh" setup plugin 2>&1)"; code=$?
+  out="$(printf 'y\n' | cwk "$TTYRUN" "$LP/wiki.sh" setup plugin 2>&1)"; code=$?
   chmod 755 "$LH/.claude"
   [ "$code" = 0 ] && case "$out" in *"~/.claude/CLAUDE.md wasn't changed: its folder can't be written."*) true ;; *) false ;; esac && ok "with ~/.claude that can't be written, setup plugin says so in its own line, and goes on" || bad "with ~/.claude that can't be written, setup plugin says so in its own line, and goes on" "exit $code: $out"
   check "and leaves CLAUDE.md as it was, with no backup" bash -c "cmp -s '$CAREFUL/claude.before' '$LH/.claude/CLAUDE.md' && test ! -e '$LH/.claude/CLAUDE.md.bak'"
@@ -4546,6 +4776,108 @@ if [ "$(id -u)" != 0 ]; then
 else
   skipped "a ~/.claude that can't be written (root can write anything)"
 fi
+# The plugin step with another command called wiki on the PATH, a link, as Homebrew makes them
+# (code review L40): one line about it, and setup goes on to auto-update, in a settings file
+# that is a link.
+LPC="$LH/.claude/plugins/data/llm-wiki-mk/bin/wiki"
+mkdir -p "${LPC%/*}" "$CAREFUL/fw" "$CAREFUL/fwtarget"
+printf '#!/bin/sh\nexit 0\n' > "$LPC"; printf '#!/bin/sh\necho brew\n' > "$CAREFUL/fwtarget/wiki"
+chmod +x "$LPC" "$CAREFUL/fwtarget/wiki"
+ln -s "$CAREFUL/fwtarget/wiki" "$CAREFUL/fw/wiki"
+printf '{"extraKnownMarketplaces": {"mk": {"source": {"source": "github", "repo": "x/y"}}}, "theme": "dark"}\n' > "$LH/dotfiles/settings.json"
+cp "$LH/dotfiles/settings.json" "$CAREFUL/settings.before"
+ln -s "$LH/dotfiles/settings.json" "$LH/.claude/settings.json"
+# The system's folders, with python3 added wherever this runner keeps it, which wiki.sh runs.
+mkdir -p "$CAREFUL/lcpy"
+ln -sf "$(command -v python3)" "$CAREFUL/lcpy/python3"
+lc_base="/usr/bin:/bin:/usr/sbin:/sbin:$CAREFUL/lcpy"
+out="$(printf 'y\n' | cwk env PATH="$CAREFUL/fw:$lc_base" "$(command -v python3)" -I "$TTYRUN" "$LP/wiki.sh" setup plugin 2>&1)"; code=$?
+[ "$code" = 0 ] && case "$out" in *"$CAREFUL/fw/wiki is a link to $CAREFUL/fwtarget/wiki. It isn't llm-wiki's, so it was left alone. Do: run the plugin's command as ~/.claude/plugins/data/llm-wiki-mk/bin/wiki"*"turned on, in ~/.claude/settings.json (backup beside it)"*) true ;; *) false ;; esac && ok "setup plugin with another command called wiki on the PATH: one line about it, and setup goes on to auto-update" || bad "setup plugin with another command called wiki on the PATH: one line about it, and setup goes on to auto-update" "exit $code: $out"
+case "$out" in *"Make it plain wiki?"*) bad "with no question about a link it won't make" "$out" ;; *) ok "with no question about a link it won't make" ;; esac
+check "the other command is as it was" test "$(readlink "$CAREFUL/fw/wiki")" = "$CAREFUL/fwtarget/wiki"
+check "the settings file is still a link, and the file it leads to has auto-update on, keeping the rest" bash -c "test -L '$LH/.claude/settings.json' && python3 -c \"import json,sys; s=json.load(open(sys.argv[1])); assert s['extraKnownMarketplaces']['mk']['autoUpdate'] is True and s['theme']=='dark'\" '$LH/dotfiles/settings.json'"
+check "with its backup, as it was, beside that file and not beside the link" bash -c "cmp -s '$CAREFUL/settings.before' \"\$(ls '$LH'/dotfiles/settings.json.bak-* | head -n 1)\" && ! ls '$LH/.claude' | grep -q 'settings.json.bak'"
+# The PATH question (code review L42): setup asks it, at the terminal, before it is answered. It
+# used to be asked inside a pipe, which held the line back until the answer came. This waits for
+# each question to be on the screen before it types the answer, and fails when one never shows.
+cat > "$CAREFUL/ask.py" <<'AK'
+import os, pty, select, sys, time
+pairs = sys.argv[1].split("|")
+argv = sys.argv[2:]
+pid, fd = pty.fork()
+if pid == 0:
+    os.execvp(argv[0], argv)
+buf = b""
+def until(want, secs):
+    global buf
+    end = time.time() + secs
+    while time.time() < end:
+        r = select.select([fd], [], [], 0.1)[0]
+        if not r:
+            continue
+        try:
+            d = os.read(fd, 4096)
+        except OSError:
+            return False
+        if not d:
+            return False
+        buf += d
+        if want and want in buf:
+            return True
+    return False
+shown = True
+for p in pairs:
+    q, a = p.split("=")
+    if not until(q.encode(), 10):
+        shown = False
+        break
+    os.write(fd, a.encode() + b"\n")
+# What is left is read to the end. The command must then end by itself, and well: one that
+# fails, or is still running after ten seconds, fails this.
+until(b"", 20)
+code = None
+end = time.time() + 10
+while time.time() < end:
+    done, status = os.waitpid(pid, os.WNOHANG)
+    if done:
+        code = os.WEXITSTATUS(status) if os.WIFEXITED(status) else 128 + os.WTERMSIG(status)
+        break
+    time.sleep(0.1)
+if code is None:
+    os.kill(pid, 9)
+    os.waitpid(pid, 0)
+sys.stdout.write(buf.decode("utf-8", "replace").replace("\r\n", "\n"))
+if not shown:
+    sys.stdout.write("\nask.py: a question never showed\n")
+elif code != 0:
+    sys.stdout.write("\nask.py: the command %s\n" % ("was still running, so it was stopped" if code is None else "exited %d" % code))
+sys.exit(0 if shown and code == 0 else 1)
+AK
+rm "$CAREFUL/fw/wiki"
+out="$(cwk env PATH="$lc_base" SHELL=/bin/zsh "$(command -v python3)" -I "$CAREFUL/ask.py" "Make it plain wiki?=y|isn't on your PATH. Add it in ~/.zshrc?=n" "$LP/wiki.sh" setup plugin 2>&1)"; code=$?
+[ "$code" = 0 ] && ok "inside setup, the PATH question is on the screen before it is answered, and setup ends well" || bad "inside setup, the PATH question is on the screen before it is answered, and setup ends well" "$out"
+check "a no links ~/.local/bin/wiki and leaves the profile alone" bash -c "[ '$LH/.local/bin/wiki' -ef '$LPC' ] && [ ! -e '$LH/.zshrc' ]"
+case "$out" in *"isn't on your PATH yet. Add this line to your shell profile"*'export PATH="$HOME/.local/bin:$PATH"'*) ok "and prints the line to add" ;; *) bad "and prints the line to add" "$out" ;; esac
+rm -f "$LH/.local/bin/wiki"
+out="$(printf 'y\ny\n' | cwk env PATH="$lc_base" SHELL=/bin/zsh "$(command -v python3)" -I "$TTYRUN" "$LP/wiki.sh" setup plugin 2>&1)"; code=$?
+[ "$code" = 0 ] && grep -qF 'export PATH="$HOME/.local/bin:$PATH"' "$LH/.zshrc" && [ "$LH/.local/bin/wiki" -ef "$LPC" ] && ok "a yes links it and adds ~/.local/bin to the profile" || bad "a yes links it and adds ~/.local/bin to the profile" "exit $code: $out"
+# A profile that can't be written: the link is made, and the line says the profile wasn't
+# changed, with the line to add. It said "added it to your PATH" (not as root).
+if [ "$(id -u)" != 0 ]; then
+  rm -f "$LH/.local/bin/wiki"
+  printf '# mine\n' > "$LH/.zshrc"
+  chmod 444 "$LH/.zshrc"
+  out="$(printf 'y\ny\n' | cwk env PATH="$lc_base" SHELL=/bin/zsh "$(command -v python3)" -I "$TTYRUN" "$LP/wiki.sh" setup plugin 2>&1)"; code=$?
+  # shellcheck disable=SC2088
+  [ "$code" = 0 ] && [ "$LH/.local/bin/wiki" -ef "$LPC" ] && [ "$(cat "$LH/.zshrc")" = "# mine" ] && case "$out" in *"added it to your PATH"*) false ;; *"wiki: linked ~/.local/bin/wiki, but ~/.zshrc couldn't be written, so it isn't on your PATH yet. Do: add this line"*'export PATH="$HOME/.local/bin:$PATH"'*) true ;; *) false ;; esac && ok "inside setup, a profile that can't be written: the link is made, and the line says the profile wasn't changed, with the line to add" || bad "inside setup, a profile that can't be written: the link is made, and the line says the profile wasn't changed, with the line to add" "exit $code: $out"
+  rm -f "$LH/.local/bin/wiki"
+  out="$(cwk env PATH="$lc_base" SHELL=/bin/zsh "$LP/wiki.sh" link --yes </dev/null 2>&1)"; code=$?
+  [ "$code" = 1 ] && case "$out" in *"couldn't be written, so it isn't on your PATH yet."*) true ;; *) false ;; esac && ok "and wiki link --yes alone says the same, and fails" || bad "and wiki link --yes alone says the same, and fails" "exit $code: $out"
+  chmod 644 "$LH/.zshrc"
+else
+  skipped "a shell profile that can't be written (root can write anything)"
+fi
+rm -rf "$LH/.local/bin/wiki" "$LH/.zshrc" "$LH/.claude/settings.json" "$LH"/dotfiles/settings.json* "$CAREFUL/fw"
 # Codex's hooks for a wiki command whose path has a tab in it need python3 for their JSON. Without
 # it, setup codex says so and writes nothing, and status says nothing of a missing command.
 TABCMD="$(printf '%s/t\tab/bin/wiki' "$CAREFUL")"
@@ -5226,6 +5558,25 @@ else
   skipped "settings that can't be read (root can read anything)"
 fi
 rm -f "$HOME/.claude/settings.json"
+# Settings that aren't JSON (code review L25): a yes is one line, the file is as it was, with no
+# backup, and setup goes on. It was a traceback, after the backup had been written over.
+printf '{"permissions": {"allow": [\n' > "$HOME/.claude/settings.json"
+cp "$HOME/.claude/settings.json" "$T/perm-settings.before"
+PSF="${XDG_CONFIG_HOME:-$HOME/.config}/llm-wiki/setup"
+[ ! -f "$PSF" ] || { grep -vx claude.permissions "$PSF" > "$PSF.new" || true; mv "$PSF.new" "$PSF"; }
+out="$(printf 'y\n' | tty_run "$W" setup permissions 2>&1)"; code=$?
+[ "$code" = 0 ] && case "$out" in *"~/.claude/settings.json wasn't changed: its text isn't a JSON object. Do: fix it, or move it aside, then run this again"*) true ;; *) false ;; esac && ok "setup permissions with settings that aren't JSON: one line, and setup goes on" || bad "setup permissions with settings that aren't JSON: one line, and setup goes on" "exit $code: $out"
+case "$out" in *Traceback* | *"couldn't change"*) bad "with no traceback and no second line" "$out" ;; *) ok "with no traceback and no second line" ;; esac
+check "and the file is as it was, with no backup" bash -c "cmp -s '$T/perm-settings.before' '$HOME/.claude/settings.json' && ! ls '$HOME/.claude' | grep -q '^settings.json.bak'"
+check "and the step isn't marked as answered, so setup --new offers the rules again" bash -c "! grep -qx claude.permissions '$PSF' 2>/dev/null"
+printf 'n\n' | tty_run "$W" setup permissions >/dev/null 2>&1
+check "while a no is marked" grep -qx claude.permissions "$PSF"
+rm -f "$HOME/.claude/settings.json" "$T/perm-settings.before"
+# No settings file at all: a yes makes it, with the rules, and no backup of nothing.
+out="$(printf 'y\n' | tty_run "$W" setup permissions 2>&1)"; code=$?
+[ "$code" = 0 ] && case "$out" in *"added. New sessions use them."*) true ;; *) false ;; esac && ok "with no ~/.claude/settings.json, setup permissions makes it" || bad "with no ~/.claude/settings.json, setup permissions makes it" "exit $code: $out"
+check "with the rules in it, and no backup beside it" bash -c "python3 -c \"import json,sys; assert 'Bash(wiki sync *)' in json.load(open(sys.argv[1]))['permissions']['allow']\" '$HOME/.claude/settings.json' && ! ls '$HOME/.claude' | grep -q '^settings.json.bak'"
+rm -f "$HOME/.claude/settings.json"
 
 # setup tools lists the tools the wikis name and adds no rule (code review M4). It used to
 # offer Bash(<tool> *), yes at Enter: a whole program, from a line any session can write.
@@ -5280,7 +5631,7 @@ check "and nothing in them was run" test ! -e "$T/tools-pwned"
 case "$out" in *"Allow "* | *"[Y/n]"* | *"[y/N]"*) bad "setup tools asks nothing" "$out" ;; *) ok "setup tools asks nothing" ;; esac
 check "and writes no rule to ~/.claude/settings.json, with yes typed at every line" cmp -s "$T/tools-settings.before" "$HOME/.claude/settings.json"
 check "nor to Antigravity's grants" cmp -s "$T/tools-agy.before" "$TA4/config/config.json"
-check "and leaves no backup, since it wrote nothing" test ! -e "$HOME/.claude/settings.json.bak"
+check "and leaves no backup, since it wrote nothing" bash -c "! ls '$HOME/.claude' | grep -q '^settings.json.bak'"
 case "$out" in *"Setup adds no rule for these."*"such as Bash(git status *). A rule such as Bash(git *) lets them run anything git can do."*"Antigravity can't allow part of a command"*) ok "it shows a rule for one command, and says what a rule for a whole program allows" ;; *) bad "it shows a rule for one command, and says what a rule for a whole program allows" "$out" ;; esac
 case "$out" in *"Bash(bash "* | *"Bash(python3.14"*) bad "and no rule is built from a listed name" "$out" ;; *) ok "and no rule is built from a listed name" ;; esac
 # A rule for a whole program that is already there, as an earlier setup tools wrote, is named and kept.
