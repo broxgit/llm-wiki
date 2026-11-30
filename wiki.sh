@@ -962,6 +962,110 @@ write_file() {
   return 1
 }
 
+# ---- state files: one rewrite at a time ----
+# A small file of this machine's state, such as the tips, the journal's settings or the
+# delegation log, is rewritten whole: its new text goes to a temporary file, which then takes
+# its place. Two commands at once each read the old text, and the second move undid the
+# first's line: a muted tip, a journal setting, a handoff's row. Both also wrote one temporary
+# file, <file>.tmp, so one could move the other's half-written text into place (code review
+# L27, L28, L33). Now a rewrite holds <file>.lock.d, a folder mkdir makes in one step, so only
+# one process holds it, and the temporary file's name carries the process id. The hook that
+# adds a handoff's row to the delegation log takes the same folder (hooks/reminders.py).
+#
+# state_locked [--try] <file> <function> [<arg>...]: run the function while holding the
+# file's lock. It runs in a subshell, so an exit, a die or a stop for an unset variable in it
+# ends only that, and the folder is given back on every way out of it, with the temporary file
+# state_rewrite names for this process, <file>.tmp.<process id>, which such a stop leaves. No
+# trap is set, so none the caller has is replaced. A process killed while it held the folder
+# leaves it behind: one 30 seconds old is taken over, under a second folder, <file>.lock.take,
+# as lock_takeover does for the compile lock, so two that both find it stale never both go on.
+# It waits up to two seconds for another holder, then fails with STATE_BUSY. A file or a link
+# in the folder's place fails at once, with STATE_ODD. With --try it doesn't wait: for
+# bookkeeping that must never slow a command. Where the file's folder can't be written, as in
+# an agent's sandbox, the function runs without the lock, whatever is in the lock's place, as
+# lock_write does: nothing there could be removed, and the write then says why itself.
+# state_fail turns a failure into the error a person reads.
+STATE_BUSY=75
+STATE_ODD=76
+STATE_LOCK_STALE=30
+state_locked() {
+  local try="" f g dir n=0 gone=0 rc=0
+  if [ "$1" = --try ]; then try=1; shift; fi
+  f="$1"
+  g="$1.lock.d"
+  # The file's folder: . for a name with no slash, / for a file at the top.
+  case "$f" in */*) dir="${f%/*}"; [ -n "$dir" ] || dir=/ ;; *) dir=. ;; esac
+  shift
+  while ! mkdir "$g" 2>/dev/null; do
+    if [ ! -w "$dir" ]; then ( "$@" ) || rc=$?; rm -f "$f.tmp.$$" 2>/dev/null || true; return "$rc"; fi
+    if [ -L "$g" ] || { [ -e "$g" ] && [ ! -d "$g" ]; }; then return "$STATE_ODD"; fi
+    if [ ! -d "$g" ]; then
+      # Given back between the two looks, or can't be made though the folder says it can be
+      # written, as some sandboxes answer. Five times running is no holder's timing.
+      gone=$((gone + 1))
+      [ "$gone" -lt 5 ] || { ( "$@" ) || rc=$?; rm -f "$f.tmp.$$" 2>/dev/null || true; return "$rc"; }
+      continue
+    fi
+    gone=0
+    n=$((n + 1))
+    # Its age is looked at on the first round and every tenth, not every one: a stat and a date each.
+    if { [ "$n" = 1 ] || [ $((n % 10)) = 0 ]; } && state_stale "$g"; then state_takeover "$g"; continue; fi
+    [ -z "$try" ] && [ "$n" -le 20 ] || return "$STATE_BUSY"
+    sleep 0.1
+  done
+  ( "$@" ) || rc=$?
+  rm -f "$f.tmp.$$" 2>/dev/null || true
+  rmdir "$g" 2>/dev/null || true
+  return "$rc"
+}
+# state_stale <folder>: a lock folder held for STATE_LOCK_STALE seconds, which no rewrite takes.
+state_stale() {
+  local a
+  a="$(path_age "$1")"
+  [ -n "$a" ] && [ "$a" -ge "$STATE_LOCK_STALE" ]
+}
+# state_takeover <file>.lock.d: remove a stale lock folder, holding <file>.lock.take while it
+# looks at the age again. One left by a process killed while it held that is removed when stale too.
+state_takeover() {
+  local g="$1" t="${1%.d}.take"
+  if ! mkdir "$t" 2>/dev/null; then
+    if [ -d "$t" ] && [ ! -L "$t" ] && state_stale "$t"; then rmdir "$t" 2>/dev/null || true; fi
+    return 0
+  fi
+  if [ -d "$g" ] && [ ! -L "$g" ] && state_stale "$g"; then rmdir "$g" 2>/dev/null || true; fi
+  rmdir "$t" 2>/dev/null || true
+}
+# state_busy <file>: the error for a change that waited for the file's lock and didn't get it.
+state_busy() {
+  printf "another wiki command has been changing %s for over two seconds, so this change wasn't made. Do: run it again in a moment. If it fails again and no other wiki command is running, remove the folder %s, then run it again" \
+    "$(tilde "$1")" "$(tilde "$1.lock.d")"
+}
+# state_fail <exit code> <file>: die with what a state_locked call that failed means: another
+# holds the lock, something that isn't a folder is in its place, or the write failed.
+state_fail() {
+  local what=a
+  case "$1" in
+    "$STATE_BUSY") die "$(state_busy "$2")" ;;
+    "$STATE_ODD")
+      [ -L "$2.lock.d" ] && what="a link" || what="a file"
+      die "$(tilde "$2.lock.d") is $what, where a wiki command makes a folder for a moment while it changes $(tilde "$2"). Nothing was changed. Do: remove it, then run this again"
+      ;;
+    *) die "$(cant_write "$2")" ;;
+  esac
+}
+# state_rewrite <file> <command...>: the command's output becomes the file's text, through
+# <file>.tmp.<process id>. Run it under state_locked. Fails, leaving the file as it was and no
+# temporary file, when the command or the move fails.
+state_rewrite() {
+  local f="$1" tmp="$1.tmp.$$"
+  shift
+  rm -f "$tmp" 2>/dev/null || true
+  # Quiet: a temporary file that can't be made, or a move that fails, is the caller's one line.
+  if { "$@" > "$tmp"; } 2>/dev/null && mv -f "$tmp" "$f" 2>/dev/null; then return 0; fi
+  rm -f "$tmp" 2>/dev/null || true
+  return 1
+}
+
 # can_read <file or folder>: whether this shell can read it. An agent's sandbox can
 # refuse what the permissions allow, so this tries rather than asks.
 can_read() {
@@ -3413,11 +3517,23 @@ compile_get() { sed -n "s/^$1=//p" "$COMPILE_FILE" 2>/dev/null | head -n 1; }
 compile_auto_on() { [ "$(compile_get auto)" = on ]; }
 compile_agent() { local a; a="$(compile_get agent)"; printf '%s' "${a:-claude}"; }
 
+# Run inside `|| die`, so with set -e off: each step checks its own result.
 compile_set() {
+  local rc=0
   mkdir -p "$(dirname "$COMPILE_FILE")" || return 1
-  [ -f "$COMPILE_FILE" ] || printf '# Background compile. Written by %s compile. See %s compile --help.\n' "$WIKI_CMD" "$WIKI_CMD" > "$COMPILE_FILE"
-  { grep -v "^$1=" "$COMPILE_FILE" || true; printf '%s=%s\n' "$1" "$2"; } > "$COMPILE_FILE.tmp"
-  mv "$COMPILE_FILE.tmp" "$COMPILE_FILE"
+  state_locked "$COMPILE_FILE" compile_write "$1" "$2" || rc=$?
+  [ "$rc" = 0 ] || state_fail "$rc" "$COMPILE_FILE"
+}
+# compile_write <key> <value>: the change, under the file's lock.
+compile_write() {
+  [ -f "$COMPILE_FILE" ] || printf '# Background compile. Written by %s compile. See %s compile --help.\n' "$WIKI_CMD" "$WIKI_CMD" 2>/dev/null > "$COMPILE_FILE" || return 1
+  state_rewrite "$COMPILE_FILE" compile_lines "$1" "$2"
+}
+compile_lines() {
+  local c=0
+  grep -v "^$1=" "$COMPILE_FILE" || c=$?
+  [ "$c" -le 1 ] || return 1
+  printf '%s=%s\n' "$1" "$2"
 }
 
 # compile_agent_is_claude: whether the agent is Claude Code, named bare or by its path.
@@ -9361,9 +9477,12 @@ EOF
 }
 
 feedback_status() {
-  local f="$1" tmp
-  tmp="$f.tmp"
-  ST="$2" awk '/^Status: / && !done { print "Status: " ENVIRON["ST"]; done = 1; next } { print }' "$f" > "$tmp" && mv "$tmp" "$f"
+  local rc=0
+  state_locked "$1" state_rewrite "$1" feedback_status_lines "$1" "$2" || rc=$?
+  [ "$rc" = 0 ] || state_fail "$rc" "$1"
+}
+feedback_status_lines() {
+  ST="$2" awk '/^Status: / && !done { print "Status: " ENVIRON["ST"]; done = 1; next } { print }' "$1"
 }
 
 feedback_list() {
@@ -10469,18 +10588,33 @@ journal_check() {
   return 0
 }
 
+# write_journal_config: make the journal's settings file, with every setting as it comes, if it
+# isn't there. Under the file's lock, which journal set takes to change it: made outside it, a
+# second command's new file took the place of a setting the first had just written. A file that
+# can't be made is one line, can't write, and a stop.
 write_journal_config() {
-  local key def desc
-  mkdir -p "$JOURNAL_DIR"
+  local rc=0
+  mkdir -p "$JOURNAL_DIR" 2>/dev/null || die "$(cant_write "$JOURNAL_CFG")"
   [ -f "$JOURNAL_CFG" ] && return 0
-  {
+  state_locked "$JOURNAL_CFG" journal_config_make || rc=$?
+  [ "$rc" = 0 ] || state_fail "$rc" "$JOURNAL_CFG"
+}
+# journal_config_make: the making, under the lock. Fails, and leaves no part of a file, when
+# the file can't be written, saying nothing: the caller says it.
+journal_config_make() {
+  local key def desc
+  [ -f "$JOURNAL_CFG" ] && return 0
+  if ! {
     echo "# Work journal settings. Change them with: $WIKI_CMD journal set <key> <value>"
     echo "# or walk through them with: $WIKI_CMD setup journal"
     echo "# Agents read this file. See rules/journal.md in any wiki."
     printf '%s\n' "$JOURNAL_SETTINGS" | while IFS='|' read -r key _ _ def desc; do
       printf '\n# %s\n%s=%s\n' "$desc" "$key" "$def"
     done
-  } > "$JOURNAL_CFG"
+  } 2>/dev/null > "$JOURNAL_CFG"; then
+    rm -f "$JOURNAL_CFG" 2>/dev/null || true
+    return 1
+  fi
   echo "created: $(tilde "$JOURNAL_CFG") (journal on, not committed)"
 }
 
@@ -10552,6 +10686,9 @@ apply_journal_commit() {
   # Anchored with /: unanchored, it would also hide any folder called journal in a wiki.
   # One that can't be written has said why, and the setting itself is kept.
   remove_line "$gi" "journal/" || return 0
+  # journal set's lock and temporary file (state_locked): kept out when the journal is committed too.
+  ensure_line "$gi" "/journal/config.lock.*"
+  ensure_line "$gi" "/journal/config.tmp.*"
   if [ "$(journal_get commit)" = yes ]; then
     remove_line "$gi" "/journal/" || return 0
     if git -C "$WIKIS_DIR" check-ignore -q journal/config 2>/dev/null; then
@@ -10568,20 +10705,30 @@ apply_journal_commit() {
 }
 
 journal_set() {
-  local key="$1" val="$2" tmp err
+  local key="$1" val="$2" err rc=0
   err="$(journal_check "$key" "$val")" || die "$err"
-  write_journal_config >/dev/null
-  tmp="$JOURNAL_CFG.tmp"
-  # Through the environment: awk -v reads backslash sequences, so a value that held \n was
-  # written as two lines, and the second was a setting of its own (2026-11-16). index, not a
-  # match, so the key is compared as text and never read as a pattern.
-  K="$key" V="$val" awk 'BEGIN { k = ENVIRON["K"]; v = ENVIRON["V"] }
-    index($0, k "=") == 1 { print k "=" v; done = 1; next } { print }
-    END { if (!done) print k "=" v }' "$JOURNAL_CFG" > "$tmp"
-  mv "$tmp" "$JOURNAL_CFG"
+  mkdir -p "$JOURNAL_DIR" 2>/dev/null || die "$(cant_write "$JOURNAL_CFG")"
+  # Under the file's lock, so two settings changed at once are both kept. The file is made there
+  # too the first time: made outside it, a second command's new file took the place of the first's
+  # setting.
+  state_locked "$JOURNAL_CFG" journal_write "$key" "$val" || rc=$?
+  [ "$rc" = 0 ] || state_fail "$rc" "$JOURNAL_CFG"
   echo "journal: $key=$val"
   [ "$key" = commit ] && apply_journal_commit
   return 0
+}
+# journal_lines <key> <value>: the journal's settings with that one set. Through the
+# environment: awk -v reads backslash sequences, so a value that held \n was written as two
+# lines, and the second was a setting of its own (2026-11-16). index, not a match, so the key
+# is compared as text and never read as a pattern.
+journal_write() {
+  journal_config_make >/dev/null || return 1
+  state_rewrite "$JOURNAL_CFG" journal_lines "$1" "$2"
+}
+journal_lines() {
+  K="$1" V="$2" awk 'BEGIN { k = ENVIRON["K"]; v = ENVIRON["V"] }
+    index($0, k "=") == 1 { print k "=" v; done = 1; next } { print }
+    END { if (!done) print k "=" v }' "$JOURNAL_CFG"
 }
 
 # ---- dates (GNU date on Linux, BSD date on macOS) ----
@@ -12159,14 +12306,33 @@ TIPS_MUTABLE="$TIPS_ORDER ext-jira ext-confluence"
 # tip_get <key>: the date recorded for used:<cmd>, shown:<tip> or muted:<tip>.
 tip_get() { [ -f "$TIPS_STATE" ] && awk -v k="$1" '$1 == k { d = $2 } END { if (d) print d }' "$TIPS_STATE"; return 0; }
 
-# tip_set <key>: record today's date for a key, replacing an older one.
+# tip_set <key>: record today's date for a key, replacing an older one. Bookkeeping, which
+# every command can reach through record_use: when another command holds the file's lock it
+# gives up at once, and quietly, so it never slows a command. tip_change does the same, and
+# waits, for a change the user asked for.
 tip_set() {
-  local today tmp
+  local today rc=0
   today="$(date -u +%Y-%m-%d)"
   mkdir -p "${TIPS_STATE%/*}"
-  [ -f "$TIPS_STATE" ] || printf '# Commands used, and tips shown or muted, on this machine. Written by wiki.sh.\n' > "$TIPS_STATE"
-  tmp="$TIPS_STATE.tmp"
-  awk -v k="$1" -v d="$today" '$1 != k' "$TIPS_STATE" > "$tmp" && printf '%s %s\n' "$1" "$today" >> "$tmp" && mv "$tmp" "$TIPS_STATE"
+  state_locked --try "$TIPS_STATE" tip_write "$1" "$today" || rc=$?
+  [ "$rc" != "$STATE_BUSY" ] && [ "$rc" != "$STATE_ODD" ] || rc=0
+  return "$rc"
+}
+# tip_change <key> <date, or nothing to take the key away>: under the lock, waiting for it.
+tip_change() {
+  local rc=0
+  mkdir -p "${TIPS_STATE%/*}" 2>/dev/null || die "$(cant_write "$TIPS_STATE")"
+  state_locked "$TIPS_STATE" tip_write "$1" "$2" || rc=$?
+  [ "$rc" = 0 ] || state_fail "$rc" "$TIPS_STATE"
+}
+# tip_write <key> <date or nothing>: the rewrite, under the file's lock.
+tip_write() {
+  [ -f "$TIPS_STATE" ] || printf '# Commands used, and tips shown or muted, on this machine. Written by wiki.sh.\n' 2>/dev/null > "$TIPS_STATE" || return 1
+  state_rewrite "$TIPS_STATE" tip_lines "$1" "$2"
+}
+tip_lines() {
+  awk -v k="$1" '$1 != k' "$TIPS_STATE" || return 1
+  [ -z "$2" ] || printf '%s %s\n' "$1" "$2"
 }
 
 # record_use <command> [sub]: note that a feature was used, so its tip stops.
@@ -12356,10 +12522,10 @@ cmd_tips() {
     mute | unmute)
       case " $TIPS_MUTABLE " in *" $id "*) ;; *) die "no tip called $id. Tips: $TIPS_MUTABLE" ;; esac
       if [ "$mode" = mute ]; then
-        tip_set "muted:$id"
+        tip_change "muted:$id" "$(date -u +%Y-%m-%d)"
         ui_item ok "tip $id muted. $(typed "$WIKI_CMD tips --unmute $id") brings it back."
       else
-        [ ! -f "$TIPS_STATE" ] || { awk -v k="muted:$id" '$1 != k' "$TIPS_STATE" > "$TIPS_STATE.tmp" && mv "$TIPS_STATE.tmp" "$TIPS_STATE"; }
+        [ ! -f "$TIPS_STATE" ] || tip_change "muted:$id" ""
         ui_item ok "tip $id unmuted"
       fi
       ;;
@@ -12531,15 +12697,18 @@ ext_every() {
   printf '%s\n' "$v"
 }
 # ext_every_set <every | every.NAME> <length of time, or nothing to take it away>
+# Under the file's lock, so two changed at once are both kept.
 ext_every_set() {
-  local key="$1" val="$2"
+  local rc=0
   mkdir -p "$(dirname "$EXT_TICK_FILE")" || return 1
-  {
-    printf '# How long passes between the runs extensions make by themselves, the tick event.\n'
-    printf '# every is for all of them, and every.<name> for one. Written by %s extensions every.\n' "$WIKI_CMD"
-    { grep -v '^#' "$EXT_TICK_FILE" 2>/dev/null || true; } | { grep -v "^$key=" || true; }
-    [ -z "$val" ] || printf '%s=%s\n' "$key" "$val"
-  } > "$EXT_TICK_FILE.new" && mv "$EXT_TICK_FILE.new" "$EXT_TICK_FILE"
+  state_locked "$EXT_TICK_FILE" state_rewrite "$EXT_TICK_FILE" ext_every_lines "$1" "$2" || rc=$?
+  [ "$rc" = 0 ] || state_fail "$rc" "$EXT_TICK_FILE"
+}
+ext_every_lines() {
+  printf '# How long passes between the runs extensions make by themselves, the tick event.\n'
+  printf '# every is for all of them, and every.<name> for one. Written by %s extensions every.\n' "$WIKI_CMD"
+  { grep -v '^#' "$EXT_TICK_FILE" 2>/dev/null || true; } | { grep -v "^$1=" || true; }
+  [ -z "$2" ] || printf '%s=%s\n' "$1" "$2"
 }
 # ext_every_all: "24h" and, for each extension that runs on tick with its own, "; jira 4h".
 ext_every_all() {
@@ -12565,14 +12734,25 @@ ext_name_ok() { case "$1" in "" | [!a-z]* | *[!a-z0-9-]*) return 1 ;; esac; }
 is_builtin() { case " $COMMANDS $EXT_RESERVED " in *" $1 "*) return 0 ;; esac; return 1; }
 ext_on() { [ -f "$EXT_ON" ] && grep -qxF -- "$1" "$EXT_ON"; }
 # ext_set <name> on|off
+# An add takes the list's lock too: a name added while another was taken out was lost.
 ext_set() {
+  local rc=0
+  if [ "$2" = on ]; then mkdir -p "$(dirname "$EXT_ON")"; else [ -f "$EXT_ON" ] || return 0; fi
+  state_locked "$EXT_ON" ext_set_write "$1" "$2" || rc=$?
+  [ "$rc" = 0 ] || state_fail "$rc" "$EXT_ON"
+}
+ext_set_write() {
   if [ "$2" = on ]; then
-    mkdir -p "$(dirname "$EXT_ON")"
-    [ -f "$EXT_ON" ] || : > "$EXT_ON"
-    ensure_line "$EXT_ON" "$1"
-  elif [ -f "$EXT_ON" ]; then
-    { grep -vxF -- "$1" "$EXT_ON" || true; } > "$EXT_ON.tmp" && mv "$EXT_ON.tmp" "$EXT_ON"
+    [ -f "$EXT_ON" ] || : 2>/dev/null > "$EXT_ON" || return 1
+    ensure_line "$EXT_ON" "$1" 2>/dev/null
+  else
+    state_rewrite "$EXT_ON" ext_on_without "$1"
   fi
+}
+ext_on_without() {
+  local c=0
+  grep -vxF -- "$1" "$EXT_ON" || c=$?
+  [ "$c" -le 1 ]
 }
 # ext_shipped <name>: the file of one that ships with llm-wiki.
 ext_shipped() { ext_name_ok "$1" && ! is_builtin "$1" && [ -f "$EXT_SHIPPED/wiki-$1" ] && printf '%s\n' "$EXT_SHIPPED/wiki-$1"; }
@@ -12782,7 +12962,9 @@ ext_ready() {
   if [ -n "$need" ]; then
     msg="it needs $need, which isn't on this machine. Do: install $need"
   elif ext_has_setup "$f"; then
-    out="$dir/ready.out"
+    # Named for this process, and made new: two asking at once each read their own answer.
+    # It is removed once read, whether the extension answered, failed or was stopped.
+    out="$(mktemp "$dir/ready.out.$$.XXXXXX" 2>/dev/null)" || out="$dir/ready.out.$$"
     ext_collections
     (
       user_locale
@@ -12802,7 +12984,7 @@ ext_ready() {
       [ -n "$msg" ] || msg="it isn't set up"
       msg="$msg. $(ext_fix "$n")"
     fi
-    rm -f "${dir:?}/ready.out"
+    rm -f "${out:?}"
   fi
   if [ -z "$msg" ]; then
     echo ready > "$dir/ready"
@@ -14608,10 +14790,24 @@ cmd_stats() {
 DELEG_FILE="$WIKIS_DIR/delegation.md"
 DELEG_LOG="$WIKIS_DIR/delegation-log.csv"
 
+# write_delegation_file: make delegation.md, mode ask, if it isn't there. Under the file's lock,
+# which a change of mode takes, as write_journal_config. One that can't be made is one line and a stop.
 write_delegation_file() {
+  local rc=0
   [ -d "$WIKIS_DIR" ] || return 0
   [ -f "$DELEG_FILE" ] && return 0
-  cat > "$DELEG_FILE" <<'EOF2'
+  state_locked "$DELEG_FILE" deleg_file_make || rc=$?
+  [ "$rc" = 0 ] || state_fail "$rc" "$DELEG_FILE"
+}
+# deleg_file_make: the making, under the lock. Fails, saying nothing, when it can't be written.
+deleg_file_make() {
+  [ -d "$WIKIS_DIR" ] || return 1
+  [ -f "$DELEG_FILE" ] && return 0
+  deleg_file_text 2>/dev/null > "$DELEG_FILE" || { rm -f "$DELEG_FILE" 2>/dev/null || true; return 1; }
+  echo "created: $(tilde "$DELEG_FILE") (mode ask)"
+}
+deleg_file_text() {
+  cat <<'EOF2'
 # Delegation
 
 How sessions hand work to sub-agents on cheaper models. This file is yours alone: git ignores it, so it never reaches coworkers or your other machines. Edit it freely. Agents read it and follow `rules/delegation.md` in any wiki. Change the mode with `wiki.sh setup delegation`.
@@ -14637,7 +14833,6 @@ Model names are tiers: Claude's, then Gemini's. Use the ones your tool offers.
 
 Kinds of work you have approved for handoff without asking, even in `ask` mode. One per line, starting with `- `.
 EOF2
-  echo "created: $(tilde "$DELEG_FILE") (mode ask)"
 }
 
 deleg_mode() {
@@ -14647,16 +14842,22 @@ deleg_mode() {
 }
 
 deleg_set_mode() {
-  local tmp
+  local rc=0
   case "$1" in off | ask | auto) ;; *) die_usage "delegation mode takes off, ask, or auto" ;; esac
-  write_delegation_file >/dev/null
-  tmp="$DELEG_FILE.tmp"
-  if grep -q '^mode:' "$DELEG_FILE"; then
-    sed "s/^mode:.*/mode: $1/" "$DELEG_FILE" > "$tmp" && mv "$tmp" "$DELEG_FILE"
-  else
-    printf '\nmode: %s\n' "$1" >> "$DELEG_FILE"
-  fi
+  # The file is made under the lock too, the first time: made outside it, a second command's
+  # new file took the place of the first's mode.
+  state_locked "$DELEG_FILE" deleg_mode_write "$1" || rc=$?
+  [ "$rc" = 0 ] || state_fail "$rc" "$DELEG_FILE"
   echo "delegation: mode $1"
+}
+# deleg_mode_write <mode>: the change, under the file's lock.
+deleg_mode_write() {
+  deleg_file_make >/dev/null || return 1
+  if grep -q '^mode:' "$DELEG_FILE" 2>/dev/null; then
+    state_rewrite "$DELEG_FILE" sed "s/^mode:.*/mode: $1/" "$DELEG_FILE"
+  else
+    printf '\nmode: %s\n' "$1" 2>/dev/null >> "$DELEG_FILE"
+  fi
 }
 
 # The preferences, the handoff log and the lookup stats are one person's, so they
@@ -14672,6 +14873,12 @@ apply_delegation_ignore() {
     remove_line "$WIKIS_DIR/.gitignore" "$f" || return 0
     ensure_line "$WIKIS_DIR/.gitignore" "/$f"
   done
+  # The folders that a rewrite of either delegation file holds for a moment (state_locked), and
+  # its temporary file. Git keeps no empty folder, but a temporary file that a sync or a first
+  # commit met during a rewrite, or one a killed command left, would be taken in, and synced.
+  ensure_line "$WIKIS_DIR/.gitignore" "/delegation*.lock.d"
+  ensure_line "$WIKIS_DIR/.gitignore" "/delegation*.lock.take"
+  ensure_line "$WIKIS_DIR/.gitignore" "/delegation*.tmp.*"
   # The command names only what is tracked, since git rm refuses a path it doesn't know, and
   # commits too, so no removal is left staged. Only in the collection's own repository.
   collection_repo || return 0
@@ -14683,7 +14890,7 @@ apply_delegation_ignore() {
 
 # deleg_log <kind> <model> <effort> <ok|fixed|redone> [--project NAME]: one handoff.
 deleg_log() {
-  local project="" top began
+  local project="" top rc=0
   [ $# -ge 4 ] || die_usage "usage: $WIKI_CMD delegation log <kind> <model> <effort> <ok|fixed|redone> [--project NAME]"
   local kind="$1" model="$2" effort="$3" result="$4"
   shift 4
@@ -14694,18 +14901,27 @@ deleg_log() {
     top="$(git rev-parse --show-toplevel 2>/dev/null || true)"
     if [ -n "$top" ]; then project="$(repo_name "$top")"; else project=-; fi
   fi
-  [ -s "$DELEG_LOG" ] || printf 'date,project,kind,model,effort,result\n' > "$DELEG_LOG"
+  # Under the log's lock, which the plugin's hook takes too before it adds a "started" row:
+  # a row it added while this rewrote the file was lost with the old text.
+  state_locked "$DELEG_LOG" deleg_log_write "$project" "$kind" "$model" "$effort" "$result" || rc=$?
+  [ "$rc" = 0 ] || state_fail "$rc" "$DELEG_LOG"
+}
+# deleg_log_write <project> <kind> <model> <effort> <result>: the row, under the log's lock.
+deleg_log_write() {
+  local project="$1" kind="$2" model="$3" effort="$4" result="$5" began
+  if [ ! -s "$DELEG_LOG" ]; then printf 'date,project,kind,model,effort,result\n' 2>/dev/null > "$DELEG_LOG" || return 1; fi
   # The plugin's hook wrote a "started" row when the handoff began. The outcome goes in
   # that row, the oldest one open for this project and model, or the handoff would be
   # counted twice and stay open. The hook knows no model when the call names none.
-  began="$(DP="$project" DM="$model" awk -F, 'NR > 1 && NF == 6 && $6 == "started" && $2 == ENVIRON["DP"] && ($4 == ENVIRON["DM"] || $4 == "") { print NR " " $1; exit }' "$DELEG_LOG")"
+  began="$(DP="$project" DM="$model" awk -F, 'NR > 1 && NF == 6 && $6 == "started" && $2 == ENVIRON["DP"] && ($4 == ENVIRON["DM"] || $4 == "") { print NR " " $1; exit }' "$DELEG_LOG")" || return 1
   if [ -n "$began" ]; then
-    DN="${began%% *}" DK="$kind" DM="$model" DE="$effort" DR="$result" awk -F, 'NR == ENVIRON["DN"] { print $1 "," $2 "," ENVIRON["DK"] "," ENVIRON["DM"] "," ENVIRON["DE"] "," ENVIRON["DR"]; next } { print }' "$DELEG_LOG" > "$DELEG_LOG.tmp" \
-      && mv "$DELEG_LOG.tmp" "$DELEG_LOG" || die "$(cant_write "$DELEG_LOG")"
+    DN="${began%% *}" DK="$kind" DM="$model" DE="$effort" DR="$result" \
+      state_rewrite "$DELEG_LOG" awk -F, 'NR == ENVIRON["DN"] { print $1 "," $2 "," ENVIRON["DK"] "," ENVIRON["DM"] "," ENVIRON["DE"] "," ENVIRON["DR"]; next } { print }' "$DELEG_LOG" \
+      || return 1
     echo "logged: $kind on $model ($effort), $result, for $project, the handoff started $(printf '%s' "${began#* }")"
     return 0
   fi
-  printf '%s,%s,%s,%s,%s,%s\n' "$(date -u +%Y-%m-%d)" "$project" "$kind" "$model" "$effort" "$result" >> "$DELEG_LOG"
+  printf '%s,%s,%s,%s,%s,%s\n' "$(date -u +%Y-%m-%d)" "$project" "$kind" "$model" "$effort" "$result" 2>/dev/null >> "$DELEG_LOG" || return 1
   echo "logged: $kind on $model ($effort), $result, for $project"
 }
 
@@ -15484,10 +15700,21 @@ setup_git() {
     url="$(git -C "$WIKIS_DIR" remote get-url origin 2>/dev/null || true)"
     if [ -n "$url" ]; then
       ui_detail "Remote: $url"
+      # A first push that fails sends people here to put the remote right, so it can be changed.
+      if ask_yn "Change it?" n; then
+        setup_remote_ask "New remote URL. Enter or - keeps it" "$url"
+        if [ -z "$ANSWER" ] || [ "$ANSWER" = "$url" ]; then
+          ui_detail "The remote stays $url."
+        elif git -C "$WIKIS_DIR" remote set-url origin "$ANSWER" 2>/dev/null; then
+          ui_item ok "changed remote origin to $ANSWER"
+        else
+          ui_item warn "git didn't change the remote, so it stays $url. Do: check it with $(typed "git -C $(qpath "$WIKIS_DIR") remote -v"), then run $(typed "$WIKI_CMD setup git") again"
+        fi
+      fi
     else
       ui_detail "A remote is a private copy of your wikis on a service such as GitHub: a backup, and the way to share them."
       ui_detail "If you don't have one, press Enter. You can add it later: $(typed "$WIKI_CMD setup git")"
-      ask "Remote URL, such as git@github.com:you/wikis.git. Enter for none" ""
+      setup_remote_ask "Remote URL, such as git@github.com:you/wikis.git. Enter for none" ""
       if [ -n "$ANSWER" ]; then
         git -C "$WIKIS_DIR" remote add origin "$ANSWER"
         ui_item ok "added remote origin"
@@ -15519,6 +15746,35 @@ setup_git() {
   fi
 }
 
+# setup_remote_ask <question> <current>: the remote's URL, in ANSWER. Enter keeps the current
+# one and - is none, as ask has it. A new one git would read as an option, or that holds a
+# control character (by byte, whatever the locale: has_cntrl), is asked again.
+setup_remote_ask() {
+  local why
+  while :; do
+    ask "$1" "$2"
+    # Spaces and tabs at either end are dropped, so a stray space is Enter and " -x" is caught.
+    # What is left empty keeps the current value (none, the first time), and - is none, as ask has it.
+    ANSWER="${ANSWER#"${ANSWER%%[! 	]*}"}"
+    ANSWER="${ANSWER%"${ANSWER##*[! 	]}"}"
+    # shellcheck disable=SC2088
+    case "$ANSWER" in
+      "") ANSWER="$2" ;;
+      -) ANSWER="" ;;
+      "~/"*) ANSWER="$HOME/${ANSWER:2}" ;;
+    esac
+    # Enter, the current value given again, or -: kept, before any check. A remote already
+    # set may be a folder with a space in it, which the question says Enter keeps.
+    [ -n "$ANSWER" ] && [ "$ANSWER" != "$2" ] || return 0
+    why=""
+    # A space is allowed: a folder on this machine, such as one under ~/My Wikis, can be a remote.
+    case "$ANSWER" in -*) why="it starts with -, which git reads as an option" ;; esac
+    [ -n "$why" ] || ! has_cntrl "$ANSWER" || why="it holds a control character"
+    [ -n "$why" ] || return 0
+    ui_item warn "That isn't a remote URL: $why. Do: give one such as git@github.com:you/wikis.git, or press Enter"
+  done
+}
+
 # Which account commits and pushes. Matters on a machine with work and personal keys.
 setup_identity() {
   local cur key cmd url
@@ -15547,12 +15803,13 @@ setup_identity() {
   cmd="$(git -C "$WIKIS_DIR" config --local core.sshCommand 2>/dev/null || true)"
   key="$(printf '%s' "$cmd" | sed -n 's/.*-i \([^ ]*\).*/\1/p')"
   url="$(git -C "$WIKIS_DIR" remote get-url origin 2>/dev/null || true)"
-  case "$url" in
-    ssh://* | *@*:*)
+  if remote_takes_key "$url"; then
       # Most people need no key here: their normal SSH setup already works, and naming
       # a key bypasses ~/.ssh/config, which can be what makes it work (a passphrase in
       # the keychain, a port-443 host). So try the normal setup first.
-      if [ -z "$key" ] && GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND="ssh -o BatchMode=yes -o ConnectTimeout=10" \
+      # Not after a push was refused: reaching the remote is then no answer, and skipping the
+      # question sent the person round to it again and again.
+      if [ -z "$key" ] && [ -z "$SETUP_PUSH_REFUSED" ] && GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND="ssh -o BatchMode=yes -o ConnectTimeout=10" \
         git -C "$WIKIS_DIR" ls-remote origin >/dev/null 2>&1; then
         ui_item ok "Your normal SSH setup reaches $url, so this repo needs no key of its own."
         setup_mark git.identity
@@ -15578,12 +15835,33 @@ setup_identity() {
         git -C "$WIKIS_DIR" config --local core.sshCommand "ssh -i $ANSWER -o IdentitiesOnly=yes -F /dev/null"
         ui_item ok "this repo now pushes with $(tilde "$ANSWER")"
       fi
-      ;;
-  esac
+  fi
   setup_mark git.identity
 }
 
+# remote_takes_key <url>: whether setup_identity asks for an SSH key for this remote: an ssh://
+# URL, or user@host:path as git reads it, with no slash before the colon. An http, https, file or
+# git URL, a folder (/, ./, ../, ~), and an alias from ~/.ssh/config with no user@ get none:
+# https://alice@host:8443/x.git and /tmp/work@2026/a:b/x.git have an @ and a colon, and are no SSH.
+remote_takes_key() {
+  local pre
+  case "$1" in
+    http://* | https://* | file://* | git://* | /* | ./* | ../* | "~"*) return 1 ;;
+    ssh://* | git+ssh://* | ssh+git://*) return 0 ;;
+    *://*) return 1 ;;
+  esac
+  pre="${1%%:*}"
+  [ "$pre" != "$1" ] || return 1
+  case "$pre" in */*) return 1 ;; *@*) return 0 ;; esac
+  return 1
+}
+
 # Try a push without sending anything, so a wrong key shows up now, not in an agent's session.
+# A push refused by a remote that can be read is the account's: it may read there and not write.
+# Its fix is another account or key, so the identity question is asked again on the spot, with
+# no shortcut, and then the check. Before, it said to run setup git.identity, which found that
+# the normal SSH setup reaches the remote, asked nothing, and checked the same push again.
+SETUP_PUSH_REFUSED=""
 setup_push_check() {
   local url cmd err
   url="$(git -C "$WIKIS_DIR" remote get-url origin 2>/dev/null || true)"
@@ -15597,6 +15875,19 @@ setup_push_check() {
   else
     ui_item warn "push failed:"
     printf '%s\n' "$err" | grep -v '^$' | head -n 4 | sed 's/^/    /'
+    # Only where the identity question asks for a key: elsewhere it asks the email alone, a yes
+    # changed nothing, and the same question came back.
+    if remote_takes_key "$url" && GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND="$cmd -o BatchMode=yes -o ConnectTimeout=10" \
+      git -C "$WIKIS_DIR" ls-remote origin >/dev/null 2>&1; then
+      ui_detail "$url can be read from here, but not pushed to: the account this collection uses may not write there."
+      if ask_yn "Use another account or key for this collection now?" y; then
+        SETUP_PUSH_REFUSED=1
+        setup_identity
+        SETUP_PUSH_REFUSED=""
+        setup_push_check
+        return 0
+      fi
+    fi
     push_advice "$err" "$url" | sed 's/^/  /'
     ui_detail "  Then run the test again: $(typed "$WIKI_CMD setup git.identity")"
   fi
@@ -16503,7 +16794,7 @@ setup_set_value() {
 # value, whether setup --new would ask about it, what it does, and how to change it with a
 # command that asks nothing, or that only a terminal can do. It never prints, asks for or
 # writes a token or a password, and changes nothing itself.
-GUIDE_SECTIONS="collection collections tools git git.identity workflows claude plugin permissions antigravity codex cursor upgrade skills completion journal delegation feedback palette theme helper obsidian extensions schedule chat"
+GUIDE_SECTIONS="collection collections tools git git.identity workflows claude plugin permissions antigravity codex cursor upgrade skills completion journal delegation delegation.mode feedback palette theme helper obsidian extensions schedule compile chat"
 
 # guide_known <section>: succeed for a name `setup --guide` takes.
 guide_known() {
@@ -16593,7 +16884,7 @@ guide_ext() {
 
 # setup_guide [section]
 setup_guide() {
-  local sec="${1:-}" c line id val mark n any=0 jdef=0 jpend=0 unlinked=""
+  local sec="${1:-}" c line id val mark n any=0 jdef=0 jpend=0 unlinked="" nocoll waits
   # The guide is read by an agent that then tells the user what to type. From the plugin, the
   # script's own path is a long one in a cache that changes with every update: nobody can
   # type it, and it stops working. So the name here is plain wiki once that is a command,
@@ -16621,9 +16912,18 @@ setup_guide() {
 - Finish with $c setup --list and tell the user what changed: only what they chose, not every row. Then give two or three tips (say \"remember this\" to save something, ask what was decided, $c status, the llm-wiki tour).
 - Your last line, always: how they can help improve llm-wiki, with feedback notes ($c setup feedback notes) and issues at https://github.com/$(feedback_repo)/issues."
   fi
+  # With no collection yet, nothing else can be set: the collection is the next step, and every
+  # other entry waits for it. Before, they were marked answered, though nothing was.
+  nocoll=""
+  [ -d "$WIKIS_DIR" ] || nocoll=1
   left=""
-  [ -n "$sec" ] || left="$(setup_topics | wc -l | tr -d ' ') of $(setup_topics_total) topics are not answered yet. $c setup --pending lists them at any time.
+  if [ -n "$nocoll" ]; then
+    left="There is no collection yet. Its entry, first, is marked [next step]: do that first. Every other topic waits for it.
 "
+  elif [ -z "$sec" ]; then
+    left="$(setup_topics | wc -l | tr -d ' ') of $(setup_topics_total) topics are not answered yet. $c setup --pending lists them at any time.
+"
+  fi
   cat <<EOF
 llm-wiki setup guide, to follow with the user in this session, one topic at a time.
 $left${first}- Start with topics marked [not answered yet] ($c setup --new would ask them), then ask what else to change.
@@ -16634,7 +16934,8 @@ $left${first}- Start with topics marked [not answered yet] ($c setup --new would
 $last
 
 EOF
-  if [ -n "$unlinked" ] && [ -z "$sec" ]; then
+  waits=" [waits for the collection]"
+  if [ -n "$unlinked" ] && [ -z "$sec" ] && [ -z "$nocoll" ]; then
     echo "- command = not yet something the user can type [not answered yet]: Do this first, with their yes: $c link --yes. It makes plain wiki a command in their terminal. After it, write wiki for them, not this long path."
     any=1
   fi
@@ -16662,8 +16963,16 @@ EOF
           ;;
       esac
     fi
-    case "$id" in collection | claude | compile | schedule) mark="" ;; *) if guide_unanswered "$id"; then mark=" [not answered yet]"; else mark=" [answered]"; fi ;; esac
     any=1
+    if [ -n "$nocoll" ]; then
+      if [ "$id" = collection ]; then
+        printf -- '- %s = %s [next step]: %s\n' "$id" "${val:-(none)}" "$(guide_entry "$id")"
+      else
+        printf -- '- %s = %s%s: nothing to set until the collection exists. Then run %s setup --guide again.\n' "$id" "${val:-(none)}" "$waits" "$c"
+      fi
+      continue
+    fi
+    case "$id" in collection | claude | compile | schedule) mark="" ;; *) if guide_unanswered "$id"; then mark=" [not answered yet]"; else mark=" [answered]"; fi ;; esac
     printf -- '- %s = %s%s: %s\n' "$id" "${val:-(none)}" "$mark" "$(guide_entry "$id")"
     if [ "$id" = extensions ] && { [ -z "$sec" ] || [ "$sec" = extensions ]; }; then guide_all_ext; fi
   done <<EOF2
@@ -16680,12 +16989,27 @@ EOF2
     case "$sec" in
       tools) echo "- tools: lists the command-line tools the wikis name, whether each is installed, and any rule in place that lets agents run a whole program. It asks nothing and changes nothing, so you may run it: $c setup tools" ;;
       plugin | skills | upgrade | collections) echo "- $sec: Terminal only: $c setup $sec" ;;
+      # Two topics have no row until something else is set up, and say what that is. A tool that
+      # isn't installed, such as codex, is not on this machine, collection or none.
+      workflows | git.identity)
+        if [ -n "$nocoll" ]; then echo "- $sec$waits: nothing to set until the collection exists. Then run $c setup --guide again."
+        elif [ "$sec" = workflows ]; then echo "- workflows: waits for the shared wiki, $(tilde "$WIKIS_DIR/$SHARED"), which isn't there yet. Terminal only: $c setup collection"
+        elif in_git_repo "$WIKIS_DIR"; then echo "- git.identity: the collection is inside another repository, which llm-wiki leaves alone, so it has no name or email of its own to set."
+        else echo "- git.identity: waits for git: no history of the collection is kept with git yet. Terminal only: $c setup git"; fi
+        ;;
       *) echo "- $sec: not on this machine, so there is nothing to set. $c setup --list shows what is." ;;
     esac
   fi
+  if [ -n "$unlinked" ] && [ -z "$sec" ] && [ -n "$nocoll" ]; then
+    echo "- command = not yet something the user can type$waits: once the collection exists, with their yes: $c link --yes. It makes plain wiki a command in their terminal."
+  fi
   if [ "$jdef" -gt 0 ]; then
-    if [ "$jpend" -gt 0 ]; then mark=" [not answered yet]"; else mark=" [answered]"; fi
-    echo "- journal, $jdef more settings, all as they come$mark: the report's shape and range, where your code is, which days are working days. Ask once whether to keep them as they are. Keep them: $c journal keep. To go through them: $c setup --guide journal"
+    if [ -n "$nocoll" ]; then
+      echo "- journal, $jdef more settings, all as they come$waits: nothing to set until the collection exists. Then run $c setup --guide again."
+    else
+      if [ "$jpend" -gt 0 ]; then mark=" [not answered yet]"; else mark=" [answered]"; fi
+      echo "- journal, $jdef more settings, all as they come$mark: the report's shape and range, where your code is, which days are working days. Ask once whether to keep them as they are. Keep them: $c journal keep. To go through them: $c setup --guide journal"
+    fi
   fi
   [ -n "$sec" ] || echo "- Also terminal only: $c setup plugin | skills | upgrade | collections"
   [ -n "$sec" ] || echo "- Also, to list the tools the wikis name and any rule that lets agents run a whole program, with no question asked: $c setup tools"
@@ -16705,6 +17029,11 @@ guide_ext_names() {
 
 guide_ext_one() {
   local n="$1" mark=""
+  # Off or on, an extension waits for the collection like every other topic.
+  if [ ! -d "$WIKIS_DIR" ]; then
+    echo "- $n [waits for the collection]: nothing to set until the collection exists. Then run $WIKI_CMD setup --guide again."
+    return 0
+  fi
   case "$GUIDE_PENDING" in *" extension.$n "*) mark="not answered yet" ;; *) ext_file "$n" >/dev/null || mark="answered" ;; esac
   guide_ext "$n" "$mark"
 }

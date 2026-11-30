@@ -1323,6 +1323,9 @@ fi
 
 if section "Tips"; then
 export XDG_CONFIG_HOME="$T/config"
+# The finds below add rows to stats.csv: it is put back as it was at the section's end.
+TSC="$WIKIS_DIR/stats.csv"
+rm -f "$T/tips-stats.keep"; [ ! -f "$TSC" ] || cp "$TSC" "$T/tips-stats.keep"
 "$W" new extra-one >/dev/null
 "$W" new extra-two >/dev/null
 expect "tips names the evidence for a tip" "wikis. \`wiki find" "$W" tips
@@ -1345,6 +1348,87 @@ case "$out" in *"One tip for the user"*) ok "the session hook passes on one tip"
 n="$(printf '%s' "$out" | wc -c | tr -d ' ')"
 if [ "$n" -lt 2000 ]; then ok "with a tip the hook's context is still short ($n chars)"; else bad "with a tip the hook's context is still short ($n chars, limit 2000)"; fi
 lacks "no tip right after compaction" "One tip" bash -c "$(declare -f hook context); T='$T' REPO='$REPO'; hook '$T/projects/web' '{\"source\":\"compact\"}' | context"
+# Code review L27: the tips file is rewritten whole, by a mute and by every find, which
+# records its use. Each mutable tip muted, and twenty finds, all started at once: every
+# mute is kept, and nothing of the rewrites is left behind.
+TF="$T/config/llm-wiki/tips"
+rm -f "$TF"
+mutes="$(sed -n 's/^TIPS_MUTABLE="$TIPS_ORDER \(.*\)"$/\1/p' "$W")"
+mutes="$(sed -n 's/^TIPS_ORDER="\(.*\)"$/\1/p' "$W") $mutes"
+pids=""
+for id in $mutes; do "$W" tips --mute "$id" >/dev/null 2>&1 & pids="$pids $!"; done
+i=0; while [ "$i" -lt 20 ]; do i=$((i + 1)); "$W" find canary >/dev/null 2>&1 & pids="$pids $!"; done
+for p in $pids; do wait "$p"; done
+miss=""
+for id in $mutes; do grep -q "^muted:$id " "$TF" || miss="$miss $id"; done
+[ -n "$mutes" ] && [ -z "$miss" ] && ok "every tip muted at once with twenty finds stays muted" || bad "every tip muted at once with twenty finds stays muted" "not muted:$miss ($mutes)
+$(cat "$TF")"
+check "no temporary file or lock folder is left" test -z "$(find "${TF%/*}" -name 'tips?*' 2>/dev/null)"
+# Each find in the burst may give its record up, as bookkeeping does when another holds the
+# lock. One alone records it.
+"$W" find canary >/dev/null 2>&1
+check "a find run alone after them records its use, and the mutes stay" bash -c "grep -q '^used:find ' '$TF' && test \"\$(grep -c '^muted:' '$TF')\" = $(printf '%s\n' $mutes | grep -c .)"
+# Another command holds the lock: a mute waits two seconds, then fails with one line and what to
+# do. A find's bookkeeping gives up at once, and quietly.
+printf 'used:find 2020-01-01\n' > "$TF"
+mkdir "$TF.lock.d"
+out="$("$W" tips --mute find 2>&1)" && rc=0 || rc=$?
+case "$rc:$out" in "1:error: another wiki command has been changing $TF for over two seconds, so this change wasn't made. Do: run it again in a moment."*"remove the folder $TF.lock.d, then run it again") ok "with the tips file's lock held, a mute fails with one line and what to do" ;; *) bad "with the tips file's lock held, a mute fails with one line and what to do" "exit $rc: $out" ;; esac
+check "in one line" test "$(printf '%s\n' "$out" | wc -l | tr -d ' ')" = 1
+check "and the file is as it was" test "$(cat "$TF")" = "used:find 2020-01-01"
+a="$(clock)"
+out="$("$W" find canary 2>&1)"
+b="$(clock)"
+check "a find, with the lock held, doesn't wait for it" awk -v a="$a" -v b="$b" 'BEGIN { exit !(b - a < 2) }'
+case "$out" in *"another wiki command"* | *"error:"* | *"tips.lock"*) bad "and says nothing about it" "$out" ;; *) ok "and says nothing about it" ;; esac
+check "and leaves the record as it was" test "$(cat "$TF")" = "used:find 2020-01-01"
+check "and the other's lock where it was" test -d "$TF.lock.d"
+# A lock 30 seconds old was left by a command that was killed: it is taken over.
+touch -t 202001010000 "$TF.lock.d"
+expect "a stale lock on the tips file is taken over" "tip find muted" "$W" tips --mute find
+check "and no lock folder is left" test -z "$(find "${TF%/*}" -name 'tips.lock*' 2>/dev/null)"
+# A file in the lock's place: a mute fails at once, saying what is in the way. A find says nothing.
+printf 'x\n' > "$TF.lock.d"
+a="$(clock)"
+out="$("$W" tips --mute stats 2>&1)" && rc=0 || rc=$?
+b="$(clock)"
+case "$rc:$out" in "1:error: $TF.lock.d is a file, where a wiki command makes a folder for a moment while it changes $TF. Nothing was changed. Do: remove it, then run this again") ok "a file in the lock's place: a mute fails with one line that names it, and what to do" ;; *) bad "a file in the lock's place: a mute fails with one line that names it, and what to do" "exit $rc: $out" ;; esac
+check "at once" awk -v a="$a" -v b="$b" 'BEGIN { exit !(b - a < 1.8) }'
+before="$(cat "$TF")"
+a="$(clock)"
+out="$("$W" find canary 2>&1)"
+b="$(clock)"
+case "$out" in *"lock.d"* | *"error:"*) bad "and a find says nothing about it" "$out" ;; *) ok "and a find says nothing about it" ;; esac
+check "gives its record up at once" bash -c "awk -v a='$a' -v b='$b' 'BEGIN { exit !(b - a < 1.8) }' && test \"\$(cat '$TF')\" = '$before'"
+check "and leaves the file in the lock's place as it was" test "$(cat "$TF.lock.d")" = x
+rm -f "$TF.lock.d"
+# A rewrite stopped in the middle, here by a stand-in mv that ends the shell which runs it, as a
+# die or an unset variable would: its temporary file and the lock are removed all the same.
+TKM="$T/kill-mv"; mkdir -p "$TKM"
+printf '#!/bin/sh\ncase "$*" in *tips.tmp.*) kill -9 "$PPID"; exit 1 ;; esac\nexec /bin/mv "$@"\n' > "$TKM/mv"
+chmod +x "$TKM/mv"
+before="$(cat "$TF")"
+out="$(PATH="$TKM:$PATH" "$W" tips --mute stats 2>&1)" && rc=0 || rc=$?
+case "$rc:$(printf '%s\n' "$out" | tail -n 1)" in "1:error: can't write "*) ok "a rewrite stopped in the middle fails, saying it couldn't write" ;; *) bad "a rewrite stopped in the middle fails, saying it couldn't write" "exit $rc: $out" ;; esac
+check "and leaves no temporary file or lock behind" test -z "$(find "${TF%/*}" -name 'tips?*' 2>/dev/null)"
+check "and the file as it was" test "$(cat "$TF")" = "$before"
+rm -rf "$TKM"
+# A folder that can't be written, as in a sandbox, with a lock left in it that can never be
+# removed there: no wait and no "another command", but the write's own error.
+if [ "$(id -u)" != 0 ]; then
+  mkdir "$TF.lock.d"; chmod 555 "${TF%/*}"
+  a="$(clock)"
+  out="$("$W" tips --mute stats 2>&1)" && rc=0 || rc=$?
+  b="$(clock)"
+  chmod 755 "${TF%/*}"; rmdir "$TF.lock.d"
+  case "$rc:$(printf '%s\n' "$out" | tail -n 1)" in "1:error: can't write "*) ok "in a folder that can't be written, a mute says it can't write, not that another command holds it" ;; *) bad "in a folder that can't be written, a mute says it can't write, not that another command holds it" "exit $rc: $out" ;; esac
+  check "and doesn't wait" awk -v a="$a" -v b="$b" 'BEGIN { exit !(b - a < 1.8) }'
+else
+  skipped "a folder that can't be written (root can write anywhere)"
+fi
+"$W" tips --unmute find >/dev/null
+rm -f "$TF"
+if [ -f "$T/tips-stats.keep" ]; then mv "$T/tips-stats.keep" "$TSC"; else rm -f "$TSC"; fi
 unset XDG_CONFIG_HOME
 fi
 
@@ -3157,6 +3241,82 @@ is "the next goes in the next open row it fits, oldest first" "$today,rem,a redo
 is "and one on a model no open row names is a row of its own" "$today,rem,a redo,gpt,high,redone" "$(tail -n 1 "$LD")"
 out="$("$W" delegation 2>&1)"
 case "$out" in *"a redo (gpt)"*"2     0      0       2     0"*"test run (sonnet)"*"2     2      0       0     0"*"2 handoff(s)"*) ok "and the table counts each handoff once" ;; *) bad "and the table counts each handoff once" "$out" ;; esac
+# Code review L33: delegation log rewrites the whole file to fill in a row, and a row the hook
+# added meanwhile went with the old text. They take one lock, <log>.lock.d.
+# First, how long the hook takes here with nothing in its way.
+a="$(clock)"; agent_call h-3 Agent '{"description":"Baseline","model":"haiku"}' >/dev/null; b="$(clock)"
+HB="$(awk -v a="$a" -v b="$b" 'BEGIN { printf "%.1f", (b - a) * 1.5 + 0.3 }')"
+# The lock held here: the hook is still running, without its row, well after it would have
+# finished, so it is waiting at the lock. Given back, the row comes, before the hook's own
+# two seconds are up, so it was the lock it got, not the wait that ended.
+if awk -v h="$HB" 'BEGIN { exit !(h <= 1.4) }'; then
+  mkdir "$LD.lock.d"
+  a="$(clock)"
+  agent_call h-4 Agent '{"description":"Waited for it","model":"haiku"}' >/dev/null &
+  hp=$!
+  sleep "$HB"
+  if kill -0 "$hp" 2>/dev/null && ! grep -q ',Waited for it,' "$LD"; then ok "with the log's lock held, the hook waits, its row not yet written"; else bad "with the log's lock held, the hook waits, its row not yet written" "after ${HB}s: $(cat "$LD")"; fi
+  rmdir "$LD.lock.d"; r="$(clock)"
+  wait "$hp"
+  b="$(clock)"
+  check "given back, the hook adds its row" grep -q ",Waited for it,haiku,,started\$" "$LD"
+  check "soon after it was given back, so it got the lock, and its own two seconds didn't run out" awk -v a="$a" -v r="$r" -v b="$b" 'BEGIN { exit !(b - r < 0.5 && b - a < 2) }'
+  check "and gives the lock back" test ! -e "$LD.lock.d"
+else
+  skipped "the hook waits at the lock (it takes ${HB}s here without one, too close to its two-second wait to tell)"
+fi
+# A row the hook adds while delegation log rewrites the log is kept. A stand-in mv, which
+# delegation log runs while it holds the lock, starts a handoff's hook, and waits until that
+# has finished or would have finished with nothing in its way. Without the lock the row went in
+# and the move took it away; with it, the hook adds its row once the rewrite is done.
+printf 'date,project,kind,model,effort,result\n%s,rem,Fill me in,opus,,started\n' "$today" > "$LD"
+FMV="$T/fake-mv"; mkdir -p "$FMV"; rm -f "$FMV/hook-done"
+HN="$(awk -v h="$HB" 'BEGIN { printf "%d", h * 10 + 1 }')"
+{
+  printf '#!/bin/sh\n'
+  printf 'case "$*" in *delegation-log.csv*)\n'
+  printf '  ( printf %%s %s | XDG_STATE_HOME=%s CLAUDE_PLUGIN_ROOT=%s sh %s; : > %s ) &\n' \
+    "'{\"session_id\":\"h-6\",\"cwd\":\"$T/projects/rem\",\"tool_name\":\"Agent\",\"tool_input\":{\"description\":\"Begun meanwhile\",\"model\":\"haiku\"}}'" \
+    "'$T/no-state'" "'$REPO'" "'$REPO/hooks/pre-tool-use.sh'" "'$FMV/hook-done'"
+  printf '  n=0; while [ ! -f %s ] && [ "$n" -lt %s ]; do sleep 0.1; n=$((n + 1)); done ;;\n' "'$FMV/hook-done'" "$HN"
+  printf 'esac\nexec /bin/mv "$@"\n'
+} > "$FMV/mv"
+chmod +x "$FMV/mv"
+out="$(PATH="$FMV:$PATH" "$W" delegation log "filled" opus high ok --project rem 2>&1)"
+n=0; while [ ! -f "$FMV/hook-done" ] && [ "$n" -lt 100 ]; do sleep 0.1; n=$((n + 1)); done
+check "the hook ran while delegation log rewrote the log" test -f "$FMV/hook-done"
+check "and the row it added is kept" grep -q "^$today,rem,Begun meanwhile,haiku,,started\$" "$LD"
+is "and the outcome is in the row it fills in" "$today,rem,filled,opus,high,ok" "$(sed -n 2p "$LD")"
+check "and neither left a lock or a temporary file" test -z "$(find "$WIKIS_DIR" -maxdepth 1 -name 'delegation-log.csv?*' ! -name '*.keep')"
+# The hook with the lock held by another, as by a delegation log that was killed a moment ago:
+# it waits two seconds, then adds its row anyway, since a skipped row is a handoff lost for certain.
+mkdir "$LD.lock.d"
+a="$(clock)"
+out="$(agent_call h-5 Agent '{"description":"Lock held","model":"sonnet"}'; echo "rc=$?")"
+b="$(clock)"
+[ "$out" = "rc=0" ] && ok "with the log's lock held, the hook still allows the call, with no reply" || bad "with the log's lock held, the hook still allows the call, with no reply" "$out"
+check "after waiting for it, and for no more than five seconds" awk -v a="$a" -v b="$b" 'BEGIN { exit !(b - a >= 1.9 && b - a < 5) }'
+check "and adds its row anyway" grep -q ",Lock held,sonnet,,started\$" "$LD"
+check "and leaves the other's lock where it was" test -d "$LD.lock.d"
+touch -t 202001010000 "$LD.lock.d"
+agent_call h-5 Agent '{"description":"Lock stale","model":"sonnet"}' >/dev/null
+check "a lock 30 seconds old the hook takes over, and adds its row" grep -q ",Lock stale,sonnet,,started\$" "$LD"
+check "and gives it back" test ! -e "$LD.lock.d"
+# A file in the lock's place: the hook doesn't wait for it, and adds its row.
+printf 'x\n' > "$LD.lock.d"
+a="$(clock)"; agent_call h-5 Agent '{"description":"File in the way","model":"sonnet"}' >/dev/null; b="$(clock)"
+check "with a file in the lock's place, the hook adds its row at once" bash -c "grep -q ',File in the way,sonnet,,started\$' '$LD' && awk -v a='$a' -v b='$b' 'BEGIN { exit !(b - a < 1.8) }'"
+rm -f "$LD.lock.d"
+# A collection that can't be written, with a lock left there: no wait on every handoff.
+if [ "$(id -u)" != 0 ]; then
+  mkdir "$LD.lock.d"; chmod 555 "$WIKIS_DIR"
+  a="$(clock)"; out="$(agent_call h-5 Agent '{"description":"Read only","model":"sonnet"}'; echo "rc=$?")"; b="$(clock)"
+  chmod 755 "$WIKIS_DIR"; rmdir "$LD.lock.d"
+  [ "$out" = "rc=0" ] && awk -v a="$a" -v b="$b" 'BEGIN { exit !(b - a < 1.8) }' && ok "in a collection that can't be written, the hook allows the call at once" || bad "in a collection that can't be written, the hook allows the call at once" "$out"
+else
+  skipped "a collection that can't be written (root can write anywhere)"
+fi
+rm -rf "$T/no-state" "$FMV"
 rm -f "$LD" "$LS"; [ ! -f "$LD.keep" ] || mv "$LD.keep" "$LD"
 touch -t 202001010000 "$RD/old-session.tsv"
 hook "$T/projects/rem" '{"session_id":"s-2","source":"startup"}' >/dev/null
@@ -3788,6 +3948,35 @@ if [ -x "$T/bin/llm-wiki" ]; then
 else
   skipped "the Go helper against the Bash for the standup (go isn't installed)"
 fi
+# Code review step 4: two settings changed at once where the journal has no settings file yet.
+# The file is made under the lock, so the second command's new file never takes the place of
+# the first's setting. Five rounds.
+JF="$T/jfirst"; why=""
+r=0
+while [ "$r" -lt 5 ]; do
+  r=$((r + 1))
+  rm -rf "$JF"; mkdir -p "$JF"
+  WIKIS_DIR="$JF" "$W" journal set format summary >/dev/null 2>&1 & p1=$!
+  WIKIS_DIR="$JF" "$W" journal set depth 5 >/dev/null 2>&1 & p2=$!
+  wait "$p1"; wait "$p2"
+  grep -qx 'format=summary' "$JF/journal/config" && grep -qx 'depth=5' "$JF/journal/config" || why="$why round $r;"
+done
+[ -z "$why" ] && ok "two journal settings set at once, with no settings file yet, are both kept, in five rounds" || bad "two journal settings set at once, with no settings file yet, are both kept, in five rounds" "lost in:$why"
+check "and nothing of the rewrite is left beside the file" test -z "$(find "$JF/journal" -name 'config?*' 2>/dev/null)"
+# A folder that can't be written: one line that says so, and no error of the shell's or grep's.
+if [ "$(id -u)" != 0 ]; then
+  rm -rf "$JF"; mkdir -p "$JF/journal"; chmod 555 "$JF/journal" "$JF"
+  out="$(WIKIS_DIR="$JF" "$W" journal set format summary 2>&1)" && rc=0 || rc=$?
+  case "$rc:$out" in "1:error: can't write "*"/journal/config."*) [ "$(printf '%s\n' "$out" | wc -l | tr -d ' ')" = 1 ] && ok "journal set where the settings file can't be made: one line, can't write" || bad "journal set where the settings file can't be made: one line, can't write" "$out" ;; *) bad "journal set where the settings file can't be made: one line, can't write" "exit $rc: $out" ;; esac
+  out="$(WIKIS_DIR="$JF" "$W" delegation auto 2>&1)" && rc=0 || rc=$?
+  case "$rc:$out" in "1:error: can't write "*"/delegation.md."*) [ "$(printf '%s\n' "$out" | wc -l | tr -d ' ')" = 1 ] && ok "and delegation <mode> where delegation.md can't be made: one line too" || bad "and delegation <mode> where delegation.md can't be made: one line too" "$out" ;; *) bad "and delegation <mode> where delegation.md can't be made: one line too" "exit $rc: $out" ;; esac
+  out="$(WIKIS_DIR="$JF" "$W" journal on 2>&1)" && rc=0 || rc=$?
+  case "$rc:$out" in "1:error: can't write "*) [ "$(printf '%s\n' "$out" | wc -l | tr -d ' ')" = 1 ] && ok "and journal on: one line" || bad "and journal on: one line" "$out" ;; *) bad "and journal on: one line" "exit $rc: $out" ;; esac
+  chmod 755 "$JF/journal" "$JF"
+else
+  skipped "a journal folder that can't be written (root can write anywhere)"
+fi
+rm -rf "$JF"
 fi
 
 if section "Commit distance"; then
@@ -7949,6 +8138,10 @@ refuse "extensions setup needs an extension that is on" "$W" extensions setup no
 printf '#!/bin/sh\n# wiki-extension: Slow to say.\n# wiki-setup: yes\n[ "$1" != --wiki-ready ] || sleep 30\n' > "$XD/wiki-slow"
 chmod +x "$XD/wiki-slow"
 expect "one that doesn't answer in time counts as not ready, and status doesn't wait for it" "extension slow: on, but not ready: it didn't say whether it is set up." env LLM_WIKI_READY_SECONDS=1 "$W" status
+# Each answer goes to a file named for the process that asked, removed once read: one that
+# said it isn't set up, one that said it is, and one that was stopped.
+: > "$HOME/prep-ready"; "$W" extensions >/dev/null 2>&1; rm -f "$HOME/prep-ready"
+check "asking whether an extension is set up leaves no answer file behind" test -z "$(find "${XDG_STATE_HOME:-$HOME/.local/state}/llm-wiki/extensions" -name 'ready.out*' 2>/dev/null)"
 rm "$XD/wiki-slow" "$XD/wiki-prep"
 # An extension written in something this machine doesn't have.
 printf '#!/usr/bin/env nosuchlang\n# wiki-extension: In a language this machine lacks.\nprint("hi")\n' > "$XD/wiki-alien"
@@ -16732,6 +16925,9 @@ check "the clone's commits hold no journal, delegation or stats file" test -z "$
 check "and they hold WIKIS.md" bash -c "printf '%s\n' '$out' | grep -qx WIKIS.md"
 f=1; for l in .DS_Store .compile-lock .compile-lock.d .compile-lock.take .obsidian/ .trash/ /journal/ /delegation.md /delegation-log.csv /stats.csv; do grep -qxF -- "$l" "$FA/wikis/.gitignore" 2>/dev/null || f=0; done
 [ "$f" = 1 ] && ok "the clone's .gitignore has the six base lines and the ones for the journal and delegation files" || bad "the clone's .gitignore has the six base lines and the ones for the journal and delegation files" "$(cat "$FA/wikis/.gitignore" 2>&1)"
+f=1; for l in '/delegation*.lock.d' '/delegation*.lock.take' '/delegation*.tmp.*' '/journal/config.lock.*' '/journal/config.tmp.*'; do grep -qxF -- "$l" "$FA/wikis/.gitignore" 2>/dev/null || f=0; done
+[ "$f" = 1 ] && ok "and lines for the locks and temporary files of the delegation files and the journal's settings" || bad "and lines for the locks and temporary files of the delegation files and the journal's settings" "$(cat "$FA/wikis/.gitignore" 2>&1)"
+check "which keep a delegation file's temporary file out of git" git -C "$FA/wikis" check-ignore -q --no-index delegation-log.csv.tmp.123
 
 # No name until setup asks for one: the first commit is setup's, and it takes llm-wiki's own files by name.
 FB="$FC/b"; fcclone "$FB"
@@ -16754,6 +16950,7 @@ fcw "$FJ" journal set commit yes >/dev/null 2>&1
 fcid "$FJ"
 printf '\n\n\n\n\n\n' | fcwt "$FJ" setup git >/dev/null 2>&1
 expect "with the journal's commit set to yes, the first commit holds journal/config" "journal/config" fcfiles "$FJ"
+check "and git still leaves out the journal's lock and temporary file" bash -c "git -C '$FJ/wikis' check-ignore -q --no-index journal/config.tmp.123 && git -C '$FJ/wikis' check-ignore -q --no-index journal/config.lock.d/x && ! git -C '$FJ/wikis' check-ignore -q --no-index journal/config"
 
 # An existing .gitignore keeps the user's lines, in order, with the new ones after.
 FG="$FC/g"; fcid "$FG"; fcclone "$FG"
@@ -16973,6 +17170,81 @@ check "and put no hook in it" test ! -e "$FX/.git/hooks/pre-commit"
 out="$(fcw "$FX" status 2>&1)"
 case "$out" in *"secrets:"* | *"git -C"*) bad "status gives no git advice for it" "$out" ;; *) ok "status gives no git advice for it" ;; esac
 expect "and setup --list says it is left alone" "inside another repository, left alone" fcw "$FX" setup --list
+
+# Code review L41: with a remote set, setup's git step showed it and gave no way to change it,
+# though a failed first push sends people there to change it. It asks, and no is the default.
+FR="$FC/r"; fcid "$FR"; fcclone "$FR"
+fcw "$FR" init --git >/dev/null 2>&1
+git init -q --bare "$FR-new.git"
+fr_url() { fcg "$FR" -C "$FR/wikis" remote get-url origin; }
+out="$(printf '\n\n\n\n\n\n' | fcwt "$FR" setup git 2>&1)"
+case "$out" in *"Remote: $FR.git"*"Change it? [y/N]"*) ok "with a remote set, the git step offers to change it, no by default" ;; *) bad "with a remote set, the git step offers to change it, no by default" "$out" ;; esac
+check "Enter keeps it" test "$(fr_url)" = "$FR.git"
+out="$(printf 'y\n-\n\n\n\n\n' | fcwt "$FR" setup git 2>&1)"
+case "$out" in *"New remote URL. Enter or - keeps it [$FR.git]"*"The remote stays $FR.git."*) ok "a yes, then -, keeps it, and says so" ;; *) bad "a yes, then -, keeps it, and says so" "$out" ;; esac
+check "as it was" test "$(fr_url)" = "$FR.git"
+out="$(printf 'y\n\n\n\n\n\n' | fcwt "$FR" setup git 2>&1)"
+case "$out" in *"The remote stays $FR.git."*) ok "a yes, then Enter, keeps it" ;; *) bad "a yes, then Enter, keeps it" "$out" ;; esac
+out="$(printf 'y\n--mirror\n\n\n\n\n\n' | fcwt "$FR" setup git 2>&1)"
+case "$out" in *"That isn't a remote URL: it starts with -, which git reads as an option. Do: give one such as git@github.com:you/wikis.git, or press Enter"*"The remote stays $FR.git."*) ok "one git would read as an option is asked again" ;; *) bad "one git would read as an option is asked again" "$out" ;; esac
+out="$(printf 'y\n%s\n\n\n\n\n' "$FR-new.git" | fcwt "$FR" setup git 2>&1)"
+case "$out" in *"changed remote origin to $FR-new.git"*) ok "a yes and a new URL change it" ;; *) bad "a yes and a new URL change it" "$out" ;; esac
+check "with git remote set-url" test "$(fr_url)" = "$FR-new.git"
+# setup --new with every topic answered asks nothing about the remote, and runs to its end.
+t="$(fcw "$FR" setup --pending | sed -n 's/^- //p' | tr '\n' ' ')"
+[ -z "$t" ] || fcw "$FR" setup keep $t >/dev/null 2>&1
+out="$(printf '\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n' | fcwt "$FR" setup --new 2>&1)" && rc=0 || rc=$?
+case "$rc:$out" in "0:"*"Change it?"*) bad "setup --new asks nothing about a remote once git is answered" "exit $rc: $out" ;; "0:"*) ok "setup --new asks nothing about a remote once git is answered" ;; *) bad "setup --new asks nothing about a remote once git is answered (it didn't run to its end)" "exit $rc: $out" ;; esac
+# Code review step 4: a remote that is a folder with a space in it, which a yes and then Enter keeps.
+mkdir -p "$FC/My Wikis"; git init -q --bare "$FC/My Wikis/r.git"
+fcg "$FR" -C "$FR/wikis" remote set-url origin "$FC/My Wikis/r.git"
+out="$(printf 'y\n\n\n\n\n\n' | fcwt "$FR" setup git 2>&1)" && rc=0 || rc=$?
+case "$rc:$out" in "0:"*"The remote stays $FC/My Wikis/r.git."*) ok "a remote with a space in it: a yes, then Enter, keeps it" ;; *) bad "a remote with a space in it: a yes, then Enter, keeps it" "exit $rc: $out" ;; esac
+out="$(printf 'y\n-\n\n\n\n\n' | fcwt "$FR" setup git 2>&1)" && rc=0 || rc=$?
+case "$rc:$out" in "0:"*"The remote stays $FC/My Wikis/r.git."*) ok "and so does -" ;; *) bad "and so does -" "exit $rc: $out" ;; esac
+out="$(printf 'y\n%s\n\n\n\n\n' "$FR-new.git" | fcwt "$FR" setup git 2>&1)"
+check "and another folder can take its place" test "$(fr_url)" = "$FR-new.git"
+out="$(printf 'y\n%s\n\n\n\n\n' "$FC/My Wikis/r.git" | fcwt "$FR" setup git 2>&1)"
+check "including one with a space in it" test "$(fr_url)" = "$FC/My Wikis/r.git"
+# Spaces and tabs at either end are dropped: a single space is Enter, and " --mirror" is still refused.
+out="$(printf 'y\n \n\n\n\n\n' | fcwt "$FR" setup git 2>&1)"
+case "$out" in *"The remote stays $FC/My Wikis/r.git."*) ok "a single space keeps the remote, as Enter does" ;; *) bad "a single space keeps the remote, as Enter does" "$out" ;; esac
+out="$(printf 'y\n --mirror\n\n\n\n\n\n' | fcwt "$FR" setup git 2>&1)"
+case "$out" in *"That isn't a remote URL: it starts with -"*"The remote stays $FC/My Wikis/r.git."*) ok "a - after a space is refused all the same" ;; *) bad "a - after a space is refused all the same" "$out" ;; esac
+# A leading ~/ is the home folder, as at the key question.
+mkdir -p "$FR/My Wikis"; git init -q --bare "$FR/My Wikis/home.git"
+printf 'y\n~/My Wikis/home.git\n\n\n\n\n' | fcwt "$FR" setup git >/dev/null 2>&1
+check "a remote given as ~/... is the folder in the home folder" test "$(fr_url)" = "$FR/My Wikis/home.git"
+# A folder with an @ and a colon in its path is no SSH remote: no key, and no "your normal SSH setup".
+mkdir -p "$FC/work@2026/a:b"; git init -q --bare "$FC/work@2026/a:b/x.git"
+fcg "$FR" -C "$FR/wikis" remote set-url origin "$FC/work@2026/a:b/x.git"
+out="$(printf '\n\n\n' | fcwt "$FR" setup git.identity 2>&1)" && rc=0 || rc=$?
+case "$rc:$out" in *"normal SSH setup"* | *"SSH key path"*) bad "a folder with an @ and a colon in its path isn't taken for an SSH remote" "exit $rc: $out" ;; "0:"*"ok: push access works"*) ok "a folder with an @ and a colon in its path isn't taken for an SSH remote" ;; *) bad "a folder with an @ and a colon in its path isn't taken for an SSH remote" "exit $rc: $out" ;; esac
+rm -rf "$FC/work@2026"
+
+# Code review L41: a push refused by a remote this machine can read from is the account's.
+# setup git.identity found that the normal SSH setup reaches the remote, asked nothing, and
+# the push check sent the person back to it. The identity question is now asked on the spot,
+# with its key question. A stand-in ssh serves a local bare repository and refuses every push.
+FS="$FC/push-refused"; fcid "$FS"; fcclone "$FS"
+fcw "$FS" init --git >/dev/null 2>&1
+fcg "$FS" -C "$FS/wikis" remote set-url origin ssh://git@example.invalid/you/wikis.git
+mkdir -p "$FC/sshbin"
+printf '#!/bin/sh\n: > %s\nfor a; do last="$a"; done\ncase "$last" in\n  *git-receive-pack*) echo "ERROR: Permission to you/wikis.git denied to a reader." >&2; exit 1 ;;\n  *git-upload-pack*) exec git upload-pack %s ;;\nesac\nexit 1\n' "'$FC/ssh-used'" "'$FS.git'" > "$FC/sshbin/ssh"
+chmod +x "$FC/sshbin/ssh"
+out="$(printf '\n\n\n\n-\nn\n' | PATH="$FC/sshbin:$PATH" fcwt "$FS" setup git.identity 2>&1)"
+case "$out" in *"Your normal SSH setup reaches"*"push failed:"*"Permission to you/wikis.git denied"*"can be read from here, but not pushed to"*"Use another account or key for this collection now?"*) ok "a push the remote refuses, though it can be read, says so and offers another account" ;; *) bad "a push the remote refuses, though it can be read, says so and offers another account" "$out" ;; esac
+case "$out" in *"not pushed to"*"Email for the history of your wikis only"*"SSH key path. Enter keeps it, - uses your normal SSH setup"*"Check that you can push"*) ok "and a yes asks the identity question again, with the key, then checks again" ;; *) bad "and a yes asks the identity question again, with the key, then checks again" "$out" ;; esac
+check "the stand-in ssh was the one used" test -f "$FC/ssh-used"
+# The same refusal through an alias from ~/.ssh/config, with no user@: the identity question
+# asks for no key there, so no account is offered, and the advice is given.
+fcg "$FS" -C "$FS/wikis" remote set-url origin wikihost:you/wikis.git
+rm -f "$FC/ssh-used"
+out="$(printf '\n\n\n' | PATH="$FC/sshbin:$PATH" fcwt "$FS" setup git.identity 2>&1)" && rc=0 || rc=$?
+case "$rc:$out" in "0:"*"push failed:"*"Permission to you/wikis.git denied"*"Then run the test again: "*) ok "where the identity question asks for no key, a refused push gives the advice" ;; *) bad "where the identity question asks for no key, a refused push gives the advice" "exit $rc: $out" ;; esac
+case "$out" in *"Use another account or key"*) bad "and offers no other account" "$out" ;; *) ok "and offers no other account" ;; esac
+check "through the stand-in ssh" test -f "$FC/ssh-used"
+rm -rf "$FC/sshbin" "$FC/ssh-used" "$FC/My Wikis"
 fi
 
 if section "A remote that doesn't answer"; then
@@ -17175,6 +17447,47 @@ done
 [ -z "$missing" ] && [ -n "$rows" ] && ok "the guide has an entry for every row setup --list shows" || bad "the guide has an entry for every row setup --list shows" "missing:$missing
 $guide"
 case "$guide" in *"- journal.max_commits = "*) ok "and the journal's settings, one each" ;; *) bad "and the journal's settings, one each" "$guide" ;; esac
+# Code review L41: each row is also a section the guide takes, with its own entry. compile and
+# delegation.mode were refused as no section.
+missing=""
+for r in $rows; do
+  out="$(gw setup --guide "$r" 2>&1)" || { missing="$missing $r (refused)"; continue; }
+  printf '%s\n' "$out" | grep -q "^- $r = " || missing="$missing $r"
+done
+[ -z "$missing" ] && [ -n "$rows" ] && ok "setup --guide takes every row setup --list shows, and gives its entry" || bad "setup --guide takes every row setup --list shows, and gives its entry" "missing:$missing"
+expect "setup --guide compile gives its entry" "- compile = by sessions (background compile is off): Whether session start compiles waiting notes in the background. Change: wiki compile <on|off>" gw setup --guide compile
+expect "setup --guide delegation.mode gives its entry" "- delegation.mode = ask [not answered yet]: Whether sessions hand big work to cheaper sub-agents" gw setup --guide delegation.mode
+# Code review L43: before any collection exists, nothing is answered. The collection is the
+# next step, and the rest wait for it.
+GN="$T/guide-none"; mkdir -p "$GN"
+cp "$HOME/.gitconfig" "$GN/.gitconfig"
+out="$(env HOME="$GN" WIKIS_DIR="$GN/wikis" LLM_WIKI_CMD=wiki "$W" setup --guide 2>&1)"
+first="$(printf '%s\n' "$out" | grep '^- [a-z][a-z.]* = ' | head -n 1)"
+case "$first" in "- collection = "*" (missing) [next step]: "*"create it: wiki init."*) ok "with no collection, the guide's first entry is the collection, marked as the next step" ;; *) bad "with no collection, the guide's first entry is the collection, marked as the next step" "$out" ;; esac
+n="$(printf '%s\n' "$out" | grep '^- [a-z][a-z.]*[ ,]' | grep -v '^- collection = ' | grep -vc 'waits for the collection' || true)"
+check "and every other entry says it waits for the collection" test "$n" = 0
+check "of many" test "$(printf '%s\n' "$out" | grep -c '\[waits for the collection\]')" -ge 5
+case "$(printf '%s\n' "$out" | grep '^- [a-z]')" in *"[answered]"* | *"[not answered yet]"*) bad "and none is marked answered, or not answered" "$out" ;; *) ok "and none is marked answered, or not answered" ;; esac
+expect "a section says so too" "- palette = default [waits for the collection]" env HOME="$GN" WIKIS_DIR="$GN/wikis" LLM_WIKI_CMD=wiki "$W" setup --guide palette
+check "the guide made nothing" test ! -e "$GN/wikis"
+gn() { env HOME="$GN" WIKIS_DIR="$GN/wikis" LLM_WIKI_CMD=wiki "$W" "$@"; }
+expect "a topic with no row yet waits for the collection too, not \"not on this machine\": workflows" "- workflows [waits for the collection]: nothing to set until the collection exists." gn setup --guide workflows
+expect "and git.identity" "- git.identity [waits for the collection]" gn setup --guide git.identity
+mkdir -p "$GN/.config/llm-wiki"; printf 'jira\n' > "$GN/.config/llm-wiki/extensions-on"
+expect "an extension that is on waits for it too" "- jira [waits for the collection]" gn setup --guide jira
+rm -f "$GN/.config/llm-wiki/extensions-on"
+# A tool that isn't installed is not on this machine, collection or none: it doesn't wait.
+for s in codex antigravity cursor chat obsidian; do
+  out="$(gn setup --guide "$s" 2>&1)"
+  case "$out" in *"- $s = "*) skipped "setup --guide $s with no collection ($s is on this machine)" ;; *"waits for the collection"*) bad "with no collection, setup --guide $s for a tool that isn't there doesn't say it waits" "$out" ;; *"- $s: not on this machine"*) ok "with no collection, setup --guide $s for a tool that isn't there says it isn't on this machine" ;; *) bad "with no collection, setup --guide $s for a tool that isn't there says it isn't on this machine" "$out" ;; esac
+done
+rm -rf "$GN"
+# With a collection that keeps no history with git, git.identity waits for git.
+if [ -z "$(git -C "$GH/wikis" rev-parse --show-toplevel 2>/dev/null)" ]; then
+  expect "with a collection and no git, setup --guide git.identity says it waits for git" "- git.identity: waits for git: no history of the collection is kept with git yet. Terminal only: wiki setup git" gw setup --guide git.identity
+else
+  skipped "setup --guide git.identity with no git (this collection has git)"
+fi
 case "$guide" in "llm-wiki setup guide, to follow with the user in this session"*) ok "it starts with the rules, in plain words" ;; *) bad "it starts with the rules, in plain words" "$guide" ;; esac
 case "$guide" in *"Never ask for, accept or write a token or password"*"don't store or repeat it"*"keychain themselves"*) ok "the rules say never to take a token, and what to do if one is pasted" ;; *) bad "the rules say never to take a token, and what to do if one is pasted" "$guide" ;; esac
 case "$guide" in *"wiki setup --list and tell the user what changed"*) ok "and to end with setup --list" ;; *) bad "and to end with setup --list" "$guide" ;; esac
