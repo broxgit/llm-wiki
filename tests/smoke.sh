@@ -304,6 +304,35 @@ lacks() {
 }
 # mins_ago <n>: the UTC time n minutes ago, as a lock's line has it.
 mins_ago() { date -u -d "$1 minutes ago" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -v-"$1"M +%Y-%m-%dT%H:%M:%SZ; }
+# For the report's range in a time zone. No clock is read: each takes the day it works from.
+# day_add <YYYY-MM-DD> <n>: the date n days later, by the calendar.
+day_add() {
+  local n="$2"
+  case "$n" in -*) ;; *) n="+$n" ;; esac
+  date -u -d "$1 $2 days" +%Y-%m-%d 2>/dev/null || date -u -j -v"${n}d" -f %Y-%m-%d "$1" +%Y-%m-%d
+}
+# zone_stamp <zone> <YYYY-MM-DD> <HH:MM>: that local time in that zone, as a note's name holds it,
+# in UTC. date converts it with the offset of that day, so a change of daylight saving is in.
+zone_stamp() {
+  local e
+  e="$(TZ="$1" date -d "$2 $3" +%s 2>/dev/null || TZ="$1" date -j -f '%Y-%m-%d %H:%M:%S' "$2 $3:00" +%s)"
+  date -u -d "@$e" +%Y-%m-%d-%H%M%S 2>/dev/null || date -u -r "$e" +%Y-%m-%d-%H%M%S
+}
+# The day a report in a zone ends on, as the report names it: journal_today, which runs in the zone.
+zone_day() { TZ="$1" "${@:2}" report --since today 2>/dev/null | sed -n '1s/^# Wiki report: .* to //p'; }
+# zone_case <zone> <function> <wiki command...>: runs the function with the zone and the report's
+# day there, and again if that day changed while it ran. Only a midnight or a day_starts changes
+# it, so the second run is hours from either: a case holds at any hour. The function makes its
+# notes from that day, runs what it checks, and keeps the output in ZONE_OUT.
+zone_case() {
+  local zone="$1" fn="$2" i
+  shift 2
+  for i in 1 2; do
+    ZONE_DAY="$(zone_day "$zone" "$@")"
+    "$fn" "$zone" "$ZONE_DAY"
+    [ "$(zone_day "$zone" "$@")" != "$ZONE_DAY" ] || return 0
+  done
+}
 set_version() { sed "s/^Handbook version [0-9]*\./Handbook version $2./" "$1" > "$1.tmp" && mv "$1.tmp" "$1"; }
 # hook <project dir> [stdin json]
 hook() { printf '%s' "${2:-}" | CLAUDE_PLUGIN_ROOT="$REPO" CLAUDE_PLUGIN_DATA="$T/data" CLAUDE_PROJECT_DIR="$1" bash "$REPO/hooks/session-start.sh"; }
@@ -2010,6 +2039,102 @@ rm -f "$HOME/.config/llm-wiki/tips"
 out="$(hook "$T/projects/web" '{"source":"startup"}' | context 2>&1)"
 case "$out" in *"weekly wiki report is due"*) ok "the session hook offers the weekly report" ;; *) bad "the session hook offers the weekly report" "$out" ;; esac
 case "$out" in *"One tip"*) bad "a week with a report offer has no tip" "$out" ;; *) ok "a week with a report offer has no tip" ;; esac
+# A wiki without one of its parts, and a machine without stats.csv or transcripts (code review
+# L37): the report runs to its end, exit 0. It ended after "What the wikis gained", saying nothing.
+# A collection and a home of their own: no transcripts in that home, and no stats.csv.
+RP="$T/report-parts"; mkdir -p "$RP/home"
+rp() { WIKIS_DIR="$RP/wikis" HOME="$RP/home" "$W" "$@"; }
+rp init >/dev/null; rp new demo >/dev/null; rp journal set day_starts 00:00 >/dev/null
+for i in 01 02 03 04 05 06 07 08 09 10 11; do printf 'Captured: %s\n\nA note.\n' "$(date -u +%Y-%m-%d)" > "$RP/wikis/demo/raw/$(date -u +%Y-%m-%d)-1200$i-busy-$i.md"; done
+rm -rf "$RP/wikis/demo/skills"
+# rp_whole <what is missing>: the report runs to its last part, with nothing on standard error.
+rp_whole() {
+  local out err code
+  out="$(rp report 2>"$RP/err")"; code=$?; err="$(cat "$RP/err")"
+  case "$code:$err:$out" in "0::"*"## What the wikis gained"*"## Wiki use"*"## Needs you"*) ok "report runs to its end with $1" ;; *) bad "report runs to its end with $1" "exit $code: $err$out" ;; esac
+}
+check "the report's collection has no stats.csv" test ! -e "$RP/wikis/stats.csv"
+check "and its home no transcripts" test ! -e "$RP/home/.claude"
+rp_whole "no stats.csv, no transcripts and no skills/"
+mv "$RP/wikis/demo/log.md" "$RP/log.keep"
+rp_whole "a wiki that has no log.md"
+out="$(rp report 2>&1)"
+case "$out" in *"- demo: 11 note(s) captured. It has no log.md, so nothing compiled is counted. Do: add a log.md to "*"/demo that holds the line \"# Log\""*) ok "and that wiki's line counts its notes, and says what is missing, with its fix" ;; *) bad "and that wiki's line counts its notes, and says what is missing, with its fix" "$out" ;; esac
+# The two totals reach Needs you, a later part: 11 notes and no Feedback line.
+case "$out" in *"## Needs you"*"No corrections were recorded this week, across 11 notes."*) ok "and Needs you still has the totals of what the wikis gained" ;; *) bad "and Needs you still has the totals of what the wikis gained" "$out" ;; esac
+mv "$RP/log.keep" "$RP/wikis/demo/log.md"
+mv "$RP/wikis/demo/raw" "$RP/raw.keep"
+rp_whole "a wiki that has no raw/"
+mv "$RP/raw.keep" "$RP/wikis/demo/raw"
+printf '2000-01-01,demo,hit\n' > "$RP/wikis/stats.csv"; mkdir -p "$RP/home/.claude/projects/p"; : > "$RP/home/.claude/projects/p/s.jsonl"
+mkskill "$RP/wikis/demo/skills/fresh" "A skill."
+rp_whole "stats.csv, a transcript and a skill there"
+rm -rf "$RP"
+# A range is two moments (code review L38). A note's name holds the UTC moment it was captured,
+# and the report's days are local, from day_starts to the next day's. A case makes its notes from
+# the day the report names, in its zone, at fixed local or UTC times: never from the clock, so it
+# holds at any hour. zone_case runs it again if that day turned over while it ran.
+RZ="$T/report-zones"; mkdir -p "$RZ/home"
+rz() { WIKIS_DIR="$RZ/wikis" HOME="$RZ/home" "$W" "$@"; }
+rz init >/dev/null; rz new demo >/dev/null; rz journal set day_starts 00:00 >/dev/null
+RZR="$RZ/wikis/demo/raw"
+# rz_note <name>...: only these notes in demo's raw/.
+rz_note() { rm -f "$RZR"/*.md; for n in "$@"; do printf '# A note\n' > "$RZR/$n.md"; done; }
+rz_report() { ZONE_OUT="$(TZ="$1" rz report --since today 2>&1)"; }
+# 3. West of UTC: a note at 03:00 UTC of the next day was taken that evening.
+z_evening() { rz_note "$(day_add "$2" 1)-030000-evening"; rz_report "$1"; }
+zone_case America/Los_Angeles z_evening rz
+case "$ZONE_OUT" in *"- demo: 1 note(s) captured"*) ok "Los Angeles: today's report counts a note stamped 03:00 UTC of the next day" ;; *) bad "Los Angeles: today's report counts a note stamped 03:00 UTC of the next day" "$ZONE_OUT" ;; esac
+z_lastnight() { rz_note "$2-030000-last-night"; rz_report "$1"; }
+zone_case America/Los_Angeles z_lastnight rz
+case "$ZONE_OUT" in *"Nothing captured or compiled in this range."*) ok "and the next day's report doesn't: today's leaves out one stamped 03:00 UTC today" ;; *) bad "and the next day's report doesn't: today's leaves out one stamped 03:00 UTC today" "$ZONE_OUT" ;; esac
+case "$ZONE_OUT" in *"Log entries and lookups carry a UTC date only, so they are counted for the UTC days $ZONE_DAY to $(day_add "$ZONE_DAY" 1), which can take in a few hours beyond each end."*) ok "the footer says which UTC days log entries are counted for" ;; *) bad "the footer says which UTC days log entries are counted for" "$ZONE_OUT" ;; esac
+z_utc() { rz_note "$2-120000-noon"; rz_report "$1"; }
+zone_case UTC z_utc rz
+case "$ZONE_OUT" in *"- demo: 1 note(s) captured"*"Needs you"*"UTC days"*) bad "in UTC, from midnight, a day is exact, and there is no footer" "$ZONE_OUT" ;; *"- demo: 1 note(s) captured"*) ok "in UTC, from midnight, a day is exact, and there is no footer" ;; *) bad "in UTC, from midnight, a day is exact, and there is no footer" "$ZONE_OUT" ;; esac
+# 4. With day_starts at 04:00, 01:00 belongs to the day before: the note taken at 01:00 the next
+# day is today's, and the one taken at 01:00 today is yesterday's. 01:00 is never skipped by a
+# change of daylight saving there, and when it is met twice, both are before 04:00.
+rz journal set day_starts 04:00 >/dev/null
+z_small_hours() { rz_note "$(zone_stamp "$1" "$(day_add "$2" 1)" 01:00)-small-hours"; rz_report "$1"; }
+zone_case America/Los_Angeles z_small_hours rz
+case "$ZONE_OUT" in *"- demo: 1 note(s) captured"*) ok "with day_starts 04:00, a note taken at 01:00 local counts toward the day before" ;; *) bad "with day_starts 04:00, a note taken at 01:00 local counts toward the day before" "$ZONE_OUT" ;; esac
+z_own_small_hours() { rz_note "$(zone_stamp "$1" "$2" 01:00)-yesterdays"; rz_report "$1"; }
+zone_case America/Los_Angeles z_own_small_hours rz
+case "$ZONE_OUT" in *"Nothing captured or compiled in this range."*) ok "and in no other: today's leaves out the one taken at 01:00 today" ;; *) bad "and in no other: today's leaves out the one taken at 01:00 today" "$ZONE_OUT" ;; esac
+# 8. A skill changed in the range, by the file's own clock, in both zones: at noon, and at 02:00
+# the next day, which is still today's. One changed at 02:00 today is yesterday's.
+# rz_skills <zone> <YYYY-MM-DD HH:MM>...: only these skills in demo, each changed at that local time.
+rz_skills() {
+  local zone="$1" s k
+  shift
+  rm -rf "$RZ/wikis/demo/skills"
+  for s in "$@"; do
+    k="$RZ/wikis/demo/skills/s$(printf '%s' "$s" | tr -d ' :-')"
+    mkskill "$k" "A skill."
+    TZ="$zone" touch -t "$(printf '%s' "$s" | tr -d ' :-')" "$k/SKILL.md"
+  done
+}
+z_skills_in() { rz_note; rz_skills "$1" "$2 12:00" "$(day_add "$2" 1) 02:00"; rz_report "$1"; rm -rf "$RZ/wikis/demo/skills"; }
+z_skills_out() { rz_note; rz_skills "$1" "$2 02:00"; rz_report "$1"; rm -rf "$RZ/wikis/demo/skills"; }
+for zone in America/Los_Angeles Asia/Tokyo; do
+  zone_case "$zone" z_skills_in rz
+  case "$ZONE_OUT" in *"- demo: 0 note(s) captured, 0 compiled, pages 0 created and 0 updated, 2 skill(s) added or changed"*) ok "$zone: skills changed in the day are counted, by local time and day_starts" ;; *) bad "$zone: skills changed in the day are counted, by local time and day_starts" "$ZONE_OUT" ;; esac
+  zone_case "$zone" z_skills_out rz
+  case "$ZONE_OUT" in *"Nothing captured or compiled in this range."*) ok "$zone: and one changed before day_starts isn't" ;; *) bad "$zone: and one changed before day_starts isn't" "$ZONE_OUT" ;; esac
+done
+rz journal set day_starts 00:00 >/dev/null
+# 5. East of UTC: 20:00 UTC the day before is the next morning.
+z_morning() { rz_note "$(day_add "$2" -1)-200000-morning"; rz_report "$1"; }
+zone_case Asia/Tokyo z_morning rz
+case "$ZONE_OUT" in *"- demo: 1 note(s) captured"*) ok "Tokyo: today's report counts a note stamped 20:00 UTC the day before" ;; *) bad "Tokyo: today's report counts a note stamped 20:00 UTC the day before" "$ZONE_OUT" ;; esac
+# 6. An older note, named with a date only, is counted on that date, and not two days off.
+z_dated() { rz_note "$2-older" "$(day_add "$2" -2)-too-old" "$(day_add "$2" 2)-too-new"; rz_report "$1"; }
+for zone in America/Los_Angeles Asia/Tokyo; do
+  zone_case "$zone" z_dated rz
+  case "$ZONE_OUT" in *"- demo: 1 note(s) captured"*) ok "$zone: a note named with a date only is counted on that date" ;; *) bad "$zone: a note named with a date only is counted on that date" "$ZONE_OUT" ;; esac
+done
+rm -rf "$RZ"
 fi
 
 if section "Bookkeeping commands"; then
@@ -3694,6 +3819,26 @@ case "$out" in *"answered"*"%"*) bad "and gives no hit rate" "$out" ;; *) ok "an
 case "$out" in *"- global: pages opened"*) bad "an edit isn't opening a page" "$out" ;; *) ok "an edit isn't opening a page" ;; esac
 case "$out" in *"- *: pages opened"*) bad "a glob in a command isn't a wiki" "$out" ;; *) ok "a glob in a command isn't a wiki" ;; esac
 rm -rf "$TP"
+# A row's date is UTC, and the day asked for is local (code review L38). Two rows a lookup made
+# today, at 01:00 and at 23:00 local time, dated in UTC as the hook dates them: east of UTC the
+# first is yesterday's UTC date, and west of it the second is tomorrow's. zone_case makes them
+# from the day the report names, so this holds at any hour.
+RS="$T/stats-zones"; mkdir -p "$RS/home"
+rs() { WIKIS_DIR="$RS/wikis" HOME="$RS/home" "$W" "$@"; }
+rs init >/dev/null; rs journal set day_starts 00:00 >/dev/null
+z_rows() {
+  local e l
+  e="$(zone_stamp "$1" "$2" 01:00)"; l="$(zone_stamp "$1" "$2" 23:00)"
+  printf 'date,wiki,result\n%s,global,search-none,early\n%s,global,search-none,late\n' "${e:0:10}" "${l:0:10}" > "$RS/wikis/stats.csv"
+  ZONE_OUT="$(TZ="$1" rs stats today 2>&1)"
+  ZONE_REPORT="$(TZ="$1" rs report --since today 2>&1)"
+}
+for zone in America/Los_Angeles Asia/Tokyo; do
+  zone_case "$zone" z_rows rs
+  case "$ZONE_OUT" in *"Wiki lookups since $ZONE_DAY"*"Searches: 2, of which 2 found nothing: early, late"*) ok "$zone: stats today counts today's rows, dated in UTC" ;; *) bad "$zone: stats today counts today's rows, dated in UTC" "$ZONE_OUT" ;; esac
+  case "$ZONE_REPORT" in *"## Wiki use"*"- Searches: 2, of which 2 found nothing: early, late"*) ok "$zone: and so does the report's use section" ;; *) bad "$zone: and so does the report's use section" "$ZONE_REPORT" ;; esac
+done
+rm -rf "$RS"
 fi
 
 if section "Plugin updates reach the wiki command"; then
