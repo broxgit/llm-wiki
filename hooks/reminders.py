@@ -528,6 +528,15 @@ def lock_stale(folder):
     return stat.S_ISDIR(st.st_mode) and time.time() - st.st_mtime >= LOCK_STALE
 
 
+def lock_drop(folder):
+    """Give a lock folder back, or remove one left behind: the claim in it, then the folder."""
+    try:
+        os.unlink(os.path.join(folder, "held"))
+    except OSError:
+        pass
+    os.rmdir(folder)
+
+
 def lock_take(path):
     """Hold path's lock, and return its folder; or None when it isn't got in the wait, or
     can't be had here at all: the folder can't be written, or something other than a folder
@@ -536,8 +545,11 @@ def lock_take(path):
     end = time.monotonic() + LOCK_WAIT
     looked = 0
     while True:
+        # The folder, then the claim in it, as dir_take does in wiki.sh, whose mkdir can answer
+        # yes to two at once (the Rust coreutils): the claim is what one only gets.
         try:
             os.mkdir(folder)
+            os.close(os.open(os.path.join(folder, "held"), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o666))
             return folder
         except FileExistsError:
             pass
@@ -559,13 +571,13 @@ def lock_take(path):
             except OSError:
                 if lock_stale(take):
                     try:
-                        os.rmdir(take)
+                        lock_drop(take)
                     except OSError:
                         pass
             else:
                 try:
                     if lock_stale(folder):
-                        os.rmdir(folder)
+                        lock_drop(folder)
                 except OSError:
                     pass
                 try:
@@ -604,7 +616,7 @@ def log_handoff(call):
     finally:
         if held:
             try:
-                os.rmdir(held)
+                lock_drop(held)
             except OSError:
                 pass
 

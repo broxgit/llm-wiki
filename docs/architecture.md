@@ -242,7 +242,7 @@ A collection is a folder of wikis, `~/wikis` by default. `WIKIS_DIR` overrides i
 
 The scaffold's `.gitattributes` marks `index.md` and `log.md` for a union merge, so two people's compiles merge without a conflict.
 
-There are two more locks besides `.compile-lock`. A sync, and the pull at session start, hold `llm-wiki-sync.lock` inside the collection's `.git`, so two sessions' syncs take turns. A settings or state file that several sessions may rewrite, such as `tips`, `extensions-on` or the journal's `config`, is changed under a lock folder beside it, `<file>.lock.d`, through `state_locked` and `state_rewrite` in `wiki.sh`. One left by a killed process is taken over after 30 seconds.
+There are two more locks besides `.compile-lock`. A sync, and the pull at session start, hold `llm-wiki-sync.lock` inside the collection's `.git`, so two sessions' syncs take turns. A settings or state file that several sessions may rewrite, such as `tips`, `extensions-on` or the journal's `config`, is changed under a lock folder beside it, `<file>.lock.d`, through `state_locked` and `state_rewrite` in `wiki.sh`. The holder is the one that makes the claim file `held` inside the folder: making the folder is not proof, because the `mkdir` of some systems says yes to two commands at once. One left by a killed process is taken over after 30 seconds.
 
 ### The machine
 

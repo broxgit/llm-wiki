@@ -1356,12 +1356,13 @@ rm -f "$TF"
 mutes="$(sed -n 's/^TIPS_MUTABLE="$TIPS_ORDER \(.*\)"$/\1/p' "$W")"
 mutes="$(sed -n 's/^TIPS_ORDER="\(.*\)"$/\1/p' "$W") $mutes"
 pids=""
-for id in $mutes; do "$W" tips --mute "$id" >/dev/null 2>&1 & pids="$pids $!"; done
+: > "$T/tips-mutes.err"
+for id in $mutes; do "$W" tips --mute "$id" >/dev/null 2>>"$T/tips-mutes.err" & pids="$pids $!"; done
 i=0; while [ "$i" -lt 20 ]; do i=$((i + 1)); "$W" find canary >/dev/null 2>&1 & pids="$pids $!"; done
 for p in $pids; do wait "$p"; done
 miss=""
 for id in $mutes; do grep -q "^muted:$id " "$TF" || miss="$miss $id"; done
-[ -n "$mutes" ] && [ -z "$miss" ] && ok "every tip muted at once with twenty finds stays muted" || bad "every tip muted at once with twenty finds stays muted" "not muted:$miss ($mutes)
+[ -n "$mutes" ] && [ -z "$miss" ] && ok "every tip muted at once with twenty finds stays muted" || bad "every tip muted at once with twenty finds stays muted" "not muted:$miss ($mutes) the mutes said: $(cat "$T/tips-mutes.err")
 $(cat "$TF")"
 check "no temporary file or lock folder is left" test -z "$(find "${TF%/*}" -name 'tips?*' 2>/dev/null)"
 # Each find in the burst may give its record up, as bookkeeping does when another holds the
@@ -3956,13 +3957,41 @@ r=0
 while [ "$r" -lt 5 ]; do
   r=$((r + 1))
   rm -rf "$JF"; mkdir -p "$JF"
-  WIKIS_DIR="$JF" "$W" journal set format summary >/dev/null 2>&1 & p1=$!
-  WIKIS_DIR="$JF" "$W" journal set depth 5 >/dev/null 2>&1 & p2=$!
-  wait "$p1"; wait "$p2"
-  grep -qx 'format=summary' "$JF/journal/config" && grep -qx 'depth=5' "$JF/journal/config" || why="$why round $r;"
+  WIKIS_DIR="$JF" "$W" journal set format summary >"$T/jfirst.1" 2>&1 & p1=$!
+  WIKIS_DIR="$JF" "$W" journal set depth 5 >"$T/jfirst.2" 2>&1 & p2=$!
+  r1=0; r2=0; wait "$p1" || r1=$?; wait "$p2" || r2=$?
+  # A round that loses one says what each command printed and left: it failed in CI on Linux
+  # (2026-11-30) and nowhere it could be watched.
+  grep -qx 'format=summary' "$JF/journal/config" && grep -qx 'depth=5' "$JF/journal/config" || why="$why round $r: format exit $r1 [$(tr '\n' ' ' < "$T/jfirst.1")] depth exit $r2 [$(tr '\n' ' ' < "$T/jfirst.2")] left: $(ls -A "$JF/journal" 2>&1 | tr '\n' ' ') config: $(grep -n '^format=\|^depth=' "$JF/journal/config" 2>&1 | tr '\n' ' ');"
 done
 [ -z "$why" ] && ok "two journal settings set at once, with no settings file yet, are both kept, in five rounds" || bad "two journal settings set at once, with no settings file yet, are both kept, in five rounds" "lost in:$why"
 check "and nothing of the rewrite is left beside the file" test -z "$(find "$JF/journal" -name 'config?*' 2>/dev/null)"
+# A mkdir that answers yes to two at once. The mkdir of the Rust coreutils (Ubuntu 25.10 on)
+# looks whether the folder is there, makes it, and when a second command made it in between says
+# yes all the same: the test above lost a setting in CI on Ubuntu 26.04, both commands exiting 0.
+# This stand-in does the same, slowly, for a lock folder. The claim inside the folder is what
+# one command only gets.
+JM="$T/racy-mkdir"; mkdir -p "$JM"; why=""
+cat > "$JM/mkdir" <<'EOF2'
+#!/bin/sh
+if [ $# = 1 ]; then
+  case "$1" in *.lock.d | *.lock.take) [ ! -d "$1" ] || exit 1; sleep 0.3; /bin/mkdir "$1" 2>/dev/null || [ -d "$1" ]; exit ;; esac
+fi
+exec /bin/mkdir "$@"
+EOF2
+chmod +x "$JM/mkdir"
+r=0
+while [ "$r" -lt 3 ]; do
+  r=$((r + 1))
+  rm -rf "$JF"; mkdir -p "$JF"
+  PATH="$JM:$PATH" WIKIS_DIR="$JF" "$W" journal set format summary >"$T/jfirst.1" 2>&1 & p1=$!
+  PATH="$JM:$PATH" WIKIS_DIR="$JF" "$W" journal set depth 5 >"$T/jfirst.2" 2>&1 & p2=$!
+  r1=0; r2=0; wait "$p1" || r1=$?; wait "$p2" || r2=$?
+  grep -qx 'format=summary' "$JF/journal/config" && grep -qx 'depth=5' "$JF/journal/config" || why="$why round $r: format exit $r1 [$(tr '\n' ' ' < "$T/jfirst.1")] depth exit $r2 [$(tr '\n' ' ' < "$T/jfirst.2")] config: $(grep -n '^format=\|^depth=' "$JF/journal/config" 2>&1 | tr '\n' ' ');"
+done
+[ -z "$why" ] && ok "with a mkdir that says yes to two at once, two settings set at once are still both kept" || bad "with a mkdir that says yes to two at once, two settings set at once are still both kept" "lost in:$why"
+check "and no lock folder or claim is left" test -z "$(find "$JF/journal" -name 'config?*' 2>/dev/null)"
+rm -rf "$JM"
 # A folder that can't be written: one line that says so, and no error of the shell's or grep's.
 if [ "$(id -u)" != 0 ]; then
   rm -rf "$JF"; mkdir -p "$JF/journal"; chmod 555 "$JF/journal" "$JF"
@@ -3976,7 +4005,7 @@ if [ "$(id -u)" != 0 ]; then
 else
   skipped "a journal folder that can't be written (root can write anywhere)"
 fi
-rm -rf "$JF"
+rm -rf "$JF" "$T/jfirst.1" "$T/jfirst.2"
 fi
 
 if section "Commit distance"; then
@@ -7289,6 +7318,14 @@ out="$(cf_setup 'y\nnofolder\n-\n')"
 case "$out" in *"No folder given, so no collection was added."*) ok "a folder of - ends the step, saying no collection was added" ;; *) bad "a folder of - ends the step, saying no collection was added" "$out" ;; esac
 check "and adds no line" cmp -s "$T/cf-before" "$CF"
 check "and setup doesn't fail" bash -c "printf 'y\nnofolder\n-\n' | (cd '$T' && python3 -I '$TTYRUN' env -u WIKIS_DIR '$W' setup collections) >/dev/null 2>&1"
+# The remote of the folder setup runs in is named as a hint for the rules, without a token.
+for u in 'https://alice:s3cr3t-tok@example.invalid/acme/x.git' 'https://s3cr3t-tok@example.invalid/acme/x.git'; do
+  rm -rf "$T/cf-token"; git init -q "$T/cf-token"; git -C "$T/cf-token" remote add origin "$u"
+  out="$(printf 'y\ntokened\n~/cf-tokened\n\n' | (cd "$T/cf-token" && tty_run env -u WIKIS_DIR "$W" setup collections) 2>&1)"
+  case "$out" in *s3cr3t-tok*) bad "setup collections names the remote here without its token" "$out" ;; *"The remote here is https://example.invalid/acme/x.git."*) ok "setup collections names the remote here without its token" ;; *) bad "setup collections names the remote here without its token" "$out" ;; esac
+done
+rm -rf "$T/cf-token" "$HOME/cf-tokened"
+check "and, with no rules given, adds no line" cmp -s "$T/cf-before" "$CF"
 cf_setup 'y\nblank\n   \n' >/dev/null
 check "a folder of spaces adds no line either" cmp -s "$T/cf-before" "$CF"
 out="$(cf_setup 'y\ntabbed\n~/a\tb\n')"
@@ -17244,6 +17281,51 @@ out="$(printf '\n\n\n' | PATH="$FC/sshbin:$PATH" fcwt "$FS" setup git.identity 2
 case "$rc:$out" in "0:"*"push failed:"*"Permission to you/wikis.git denied"*"Then run the test again: "*) ok "where the identity question asks for no key, a refused push gives the advice" ;; *) bad "where the identity question asks for no key, a refused push gives the advice" "exit $rc: $out" ;; esac
 case "$out" in *"Use another account or key"*) bad "and offers no other account" "$out" ;; *) ok "and offers no other account" ;; esac
 check "through the stand-in ssh" test -f "$FC/ssh-used"
+# A remote URL can hold a token: https://user:TOKEN@host/..., or the token as the user name. setup
+# showed it as it was, and setup --list and --guide put it in an agent's context. What is shown
+# has no token, and the host still; git is given the real URL. An ssh URL keeps its user name,
+# without a password. The same stand-in ssh serves the push check, and git may use no https.
+fcg "$FS" -C "$FS/wikis" remote set-url origin 'ssh://git:s3cr3t-tok@example.invalid/you/wikis.git'
+out="$(printf '\n\n\n\n-\nn\n' | PATH="$FC/sshbin:$PATH" GIT_ALLOW_PROTOCOL=file:ssh fcwt "$FS" setup git.identity 2>&1)"
+case "$out" in *s3cr3t-tok*) bad "an ssh URL's password is in no line of the push check" "$out" ;; *"Your normal SSH setup reaches ssh://git@example.invalid/you/wikis.git"*"Check that you can push to ssh://git@example.invalid/you/wikis.git now?"*"ssh://git@example.invalid/you/wikis.git can be read from here"*) ok "an ssh URL's password is in no line of the push check, and its user and host are" ;; *) bad "an ssh URL's password is in no line of the push check, and its user and host are" "$out" ;; esac
+# url_shown by itself, on the forms that hold a secret in odd places, and the ones that hold none.
+us() { bash -c "$(sed -n '/^url_shown() {/,/^}/p' "$W"); url_shown \"\$1\"" us "$1"; }
+while IFS='|' read -r in want; do
+  [ -n "$in" ] || continue
+  check "url_shown: $want" test "$(us "$in")" = "$want"
+done <<'EOF2'
+https://alice:s3cr3t-tok@h.example/x.git|https://h.example/x.git
+https::https://alice:s3cr3t-tok@h.example/x.git|https::https://h.example/x.git
+https://alice:s3cr3t-tok#1@h.example/x.git|https://h.example/x.git
+https://alice:s3cr3t-tok?1@h.example/x.git|https://h.example/x.git
+https://alice:s3cr3t/tok@h.example/x.git|https://h.example/x.git
+https://h.example/x.git?private_token=s3cr3t-tok|https://h.example/x.git
+https://h.example:8443/a@b/x.git|https://h.example:8443/a@b/x.git
+https://[::1]:8443/a@b/x.git|https://[::1]:8443/a@b/x.git
+ssh://git:s3cr3t-tok@h.example:2222/o/r.git|ssh://git@h.example:2222/o/r.git
+git@github.com:o/r.git|git@github.com:o/r.git
+h.example:o/r.git|h.example:o/r.git
+/srv/work@2026/a:b/x.git|/srv/work@2026/a:b/x.git
+EOF2
+fr_tok='https://alice:s3cr3t-tok@example.invalid/x.git'
+fcg "$FR" -C "$FR/wikis" remote set-url origin "$fr_tok"
+out="$(printf 'y\n\n\n\n\n\n' | GIT_ALLOW_PROTOCOL=file:ssh fcwt "$FR" setup git 2>&1)"
+case "$out" in *s3cr3t-tok*) bad "setup git shows a remote without its token" "$out" ;; *"Remote: https://example.invalid/x.git"*"New remote URL. Enter or - keeps it [https://example.invalid/x.git]"*"The remote stays https://example.invalid/x.git."*) ok "setup git shows a remote without its token, and with its host" ;; *) bad "setup git shows a remote without its token, and with its host" "$out" ;; esac
+check "and Enter keeps the token in the remote" test "$(fr_url)" = "$fr_tok"
+out="$(printf 'y\nhttps://example.invalid/x.git\n\n\n\n\n' | GIT_ALLOW_PROTOCOL=file:ssh fcwt "$FR" setup git 2>&1)"
+case "$out" in *s3cr3t-tok*) bad "the URL as shown, typed back, keeps the remote" "$out" ;; *"The remote stays https://example.invalid/x.git."*"Its URL also holds a sign-in name or token, which isn't shown. To take that out: git -C "*" remote set-url origin <URL>"*) ok "the URL as shown, typed back, keeps the remote, and says what it holds and how to take it out" ;; *) bad "the URL as shown, typed back, keeps the remote" "$out" ;; esac
+check "token and all" test "$(fr_url)" = "$fr_tok"
+out="$(printf 'y\n%s\n\n\n\n\n' 'https://s3cr3t-tok@example.invalid/y.git' | GIT_ALLOW_PROTOCOL=file:ssh fcwt "$FR" setup git 2>&1)"
+case "$out" in *s3cr3t-tok*) bad "a new remote with a token as its user name is shown without it" "$out" ;; *"changed remote origin to https://example.invalid/y.git"*) ok "a new remote with a token as its user name is shown without it" ;; *) bad "a new remote with a token as its user name is shown without it" "$out" ;; esac
+check "and git has it whole" test "$(fr_url)" = 'https://s3cr3t-tok@example.invalid/y.git'
+for a in --list --guide; do
+  out="$(fcw "$FR" setup $a 2>&1)"
+  case "$out" in *s3cr3t-tok*) bad "setup $a names the remote without its token" "$out" ;; *"remote https://example.invalid/y.git"*) ok "setup $a names the remote without its token" ;; *) bad "setup $a names the remote without its token" "$out" ;; esac
+done
+# The push check of an https remote, which git may not reach here: its question and git's own words.
+out="$(printf '\ny\n\n\n' | GIT_ALLOW_PROTOCOL=file:ssh fcwt "$FR" setup git.identity 2>&1)"
+case "$out" in *s3cr3t-tok*) bad "the push check of an https remote shows no token" "$out" ;; *"Check that you can push to https://example.invalid/y.git now?"*"push failed:"*) ok "the push check of an https remote shows no token" ;; *) bad "the push check of an https remote shows no token" "$out" ;; esac
+fcg "$FR" -C "$FR/wikis" remote set-url origin "$FR-new.git"
 rm -rf "$FC/sshbin" "$FC/ssh-used" "$FC/My Wikis"
 fi
 
