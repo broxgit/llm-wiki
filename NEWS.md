@@ -4,6 +4,11 @@ What's new in llm-wiki outside the handbook, written for the person using it. Ha
 
 Format: one `## YYYY-MM-DD: title` section per entry, newest first. The date is the day the entry is written, in UTC, and several entries can share a day. Each title is different. Under it, one line starting `- ` for each change a user would notice, four at most, and nothing else. Leave out what they wouldn't notice: the pull request has that. Add a `- Do:` line only when there is something for them to do. `wiki update` prints these as they are, so a long entry is a long update.
 
+## 2026-11-30: The report counts an evening's notes on the right day
+
+- `wiki report` counts a note on the day you took it, in your time and from `day_starts`. An evening's notes west of UTC were missed.
+- `wiki stats` and the report's lookups start on the right UTC date. A footer line says when log entries can take in a few hours more.
+- `wiki report` no longer stops at a wiki with no `log.md` or `raw/`. That wiki's line counts its notes and says what is missing.
 ## 2026-11-30: Setup shows a remote without its token
 
 - `wiki setup`, `setup --list` and `setup --guide` show the remote without a token or password in its URL, so neither reaches the screen or an agent.

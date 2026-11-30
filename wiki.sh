@@ -14641,39 +14641,93 @@ print(f"\nWiki use is about {pct(tot['lookup'] + tot['upkeep']):.1f}% of new inp
 PY
 }
 
-# report_gains <start> <end>: per wiki, what was captured, compiled and added. Also
-# sets REPORT_NOTES and REPORT_FEEDBACK, the range's notes and Feedback lines.
+# report_range <first day> <last day>: the moments a report covers, as cmd_standup takes
+# them: from the first day at day_starts to the day after the last at day_starts, local time,
+# so a day has no gap in the small hours. Sets RANGE_START and RANGE_END, the two as
+# "YYYY-MM-DD HH:MM" local; RANGE_S_UTC and RANGE_E_UTC, the same as UTC stamps, the end the
+# first moment outside; and RANGE_S_DAY and RANGE_E_DAY, the UTC dates of the first and the
+# last second inside, for what carries only a UTC date: a log entry, a stats.csv row. Fails,
+# saying nothing, on a date that isn't one.
+report_range() {
+  local ds s e
+  ds="$(journal_get day_starts)"
+  RANGE_START="$1 $ds"
+  RANGE_END="$(date_add "$2" 1 2>/dev/null) $ds" || return 1
+  s="$(to_epoch "$RANGE_START" 2>/dev/null)" && e="$(to_epoch "$RANGE_END" 2>/dev/null)" || return 1
+  RANGE_S_UTC="$(epoch_to_utc_stamp "$s")" && RANGE_E_UTC="$(epoch_to_utc_stamp "$e")" || return 1
+  RANGE_S_DAY="${RANGE_S_UTC:0:4}-${RANGE_S_UTC:4:2}-${RANGE_S_UTC:6:2}"
+  e="$(epoch_to_utc_stamp "$((e - 1))")" || return 1
+  RANGE_E_DAY="${e:0:4}-${e:4:2}-${e:6:2}"
+}
+
+# report_notes_in_range: of the note names on standard input, those captured inside the
+# range report_range set. A name with a time holds its UTC stamp, which is compared with the
+# two moments, as standup_activity does. An older name with a date only is compared with
+# the UTC dates.
+report_notes_in_range() {
+  awk -v s="$RANGE_S_UTC" -v e="$RANGE_E_UTC" -v sd="$RANGE_S_DAY" -v ed="$RANGE_E_DAY" '
+    /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9]/ {
+      st = substr($0, 1, 4) substr($0, 6, 2) substr($0, 9, 2) substr($0, 12, 6)
+      if (st "" >= s "" && st "" < e "") print
+      next
+    }
+    /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]/ { x = substr($0, 1, 10); if (x >= sd && x <= ed) print }'
+}
+
+# report_gains: per wiki, what was captured, compiled and added in the range report_range
+# set. Also sets REPORT_NOTES and REPORT_FEEDBACK, the range's notes and Feedback lines,
+# which report_needs_you reads, so it runs in the report's own shell. A part a wiki
+# doesn't have, log.md, raw/ or skills/, counts as nothing, and a missing log.md is said.
 REPORT_NOTES=0
 REPORT_FEEDBACK=0
 report_gains() {
-  local d notes line any=0 s="$1" e="$2" fb
+  local d names notes line any=0 fb n f skills nolog
   for d in "$WIKIS_DIR"/*/; do
     d="${d%/}"
     is_wiki "$d" || continue
     excluded "${d##*/}" && continue
-    notes="$(ls "$d"/raw 2>/dev/null | awk -v s="$s" -v e="$e" '{ x = substr($0, 1, 10) } x >= s && x <= e' | wc -l | tr -d ' ' || true)"
-    line="$(awk -v s="$s" -v e="$e" '
-      /^## [0-9]{4}-[0-9]{2}-[0-9]{2} / { inr = ($2 >= s && $2 <= e); if (inr && $3 == "ingest:") ing++; if (inr && $3 == "lint") lint++; next }
-      inr && /^- created: / && $3 !~ /^wiki\/sources\// { c++ }
-      inr && /^- updated: / && $3 !~ /^wiki\/sources\// { u++ }
-      END { printf "%d %d %d %d", ing, c, u, lint }' "$d/log.md" 2>/dev/null)"
-    set -- $line
-    fb="$(ls "$d"/raw 2>/dev/null | awk -v s="$s" -v e="$e" '{ x = substr($0, 1, 10) } x >= s && x <= e' | while IFS= read -r f; do grep -c '^Feedback:' "$d/raw/$f" 2>/dev/null || true; done | awk '{ n += $1 } END { print n + 0 }')"
+    names="$(ls "$d"/raw 2>/dev/null | report_notes_in_range || true)"
+    notes=0; fb=0
+    while IFS= read -r f; do
+      [ -n "$f" ] || continue
+      notes=$((notes + 1))
+      n="$(grep -c '^Feedback:' "$d/raw/$f" 2>/dev/null || true)"
+      fb=$((fb + ${n:-0}))
+    done <<EOF2
+$names
+EOF2
+    line="0 0 0 0"; nolog=""
+    if [ -f "$d/log.md" ]; then
+      line="$(awk -v s="$RANGE_S_DAY" -v e="$RANGE_E_DAY" '
+        /^## [0-9]{4}-[0-9]{2}-[0-9]{2} / { inr = ($2 >= s && $2 <= e); if (inr && $3 == "ingest:") ing++; if (inr && $3 == "lint") lint++; next }
+        inr && /^- created: / && $3 !~ /^wiki\/sources\// { c++ }
+        inr && /^- updated: / && $3 !~ /^wiki\/sources\// { u++ }
+        END { printf "%d %d %d %d", ing, c, u, lint }' "$d/log.md" 2>/dev/null || true)"
+    else
+      nolog=1
+    fi
+    # shellcheck disable=SC2086
+    set -- ${line:-0 0 0 0}
     REPORT_NOTES=$((REPORT_NOTES + notes))
     REPORT_FEEDBACK=$((REPORT_FEEDBACK + fb))
-    local skills
     skills=0
-    [ ! -d "$d/skills" ] || skills="$(find "$d/skills" -name SKILL.md -newermt "$s" ! -newermt "$e 23:59:59" 2>/dev/null | wc -l | tr -d ' ')"
-    [ "$notes$1$2$3$4$skills" != "000000" ] || continue
+    [ ! -d "$d/skills" ] || skills="$(find "$d/skills" -name SKILL.md -newermt "$RANGE_START" ! -newermt "$RANGE_END" 2>/dev/null | wc -l | tr -d ' ' || true)"
+    if [ -n "$nolog" ]; then
+      any=1
+      printf -- '- %s: %s note(s) captured%s. It has no log.md, so nothing compiled is counted. Do: add a log.md to %s that holds the line "# Log"\n' \
+        "${d##*/}" "$notes" "$([ "${skills:-0}" -gt 0 ] && echo ", $skills skill(s) added or changed")" "$(tilde "$d")"
+      continue
+    fi
+    [ "$notes$1$2$3$4${skills:-0}" != "000000" ] || continue
     any=1
     printf -- '- %s: %s note(s) captured, %s compiled, pages %s created and %s updated%s%s\n' "${d##*/}" "$notes" "${1:-0}" "${2:-0}" "${3:-0}" \
-      "$([ "${4:-0}" -gt 0 ] && echo ", ${4} lint run(s)")" "$([ "$skills" -gt 0 ] && echo ", $skills skill(s) added or changed")"
+      "$([ "${4:-0}" -gt 0 ] && echo ", ${4} lint run(s)")" "$([ "${skills:-0}" -gt 0 ] && echo ", $skills skill(s) added or changed")"
   done
   [ "$any" = 1 ] || echo "Nothing captured or compiled in this range."
   echo "- Corrections recorded as Feedback lines: $REPORT_FEEDBACK, in $REPORT_NOTES note(s)."
 }
 
-# report_use <start> <end>: how the wikis got used. Page reads come from transcripts, which
+# report_use <first UTC day> <last UTC day>: how the wikis got used. Page reads come from transcripts, which
 # don't depend on anyone remembering; so do searches, which wiki find logs itself. Hits and
 # misses come from sessions logging by hand, and most don't, so they aren't a hit rate.
 report_use() {
@@ -14782,7 +14836,8 @@ cmd_report() {
   fi
   since_ok "$since" || die_usage "--since takes lastworkday, yesterday, today, week, lastweek, a number of days like 7d, or a date"
   today="$(journal_today)"
-  start="$(since_to_date "$today" "$since")"
+  start="$(since_to_date "$today" "$since" 2>/dev/null)" && report_range "$start" "$today" \
+    || die_usage "--since takes lastworkday, yesterday, today, week, lastweek, a number of days like 7d, or a date that is in the calendar"
   echo "# Wiki report: $start to $today"
   echo
   echo "Agents: write this up in the user's usual reply style, outcomes first, leading with Needs you if it has anything, each item with its fix. Don't paste the tables. If they prefer short replies, give Needs you and a line of totals, and offer the rest."
@@ -14800,16 +14855,22 @@ cmd_report() {
   echo
   echo "## What the wikis gained"
   echo
-  report_gains "$start" "$today"
+  report_gains
   echo
   echo "## Wiki use"
   echo
-  report_use "$start" "$today"
+  report_use "$RANGE_S_DAY" "$RANGE_E_DAY"
   echo
   echo "## Needs you"
   echo
   report_needs_you
   rm -f "$REPORT_USAGE_FILE"
+  # Notes carry the moment they were captured. A log entry and a lookup carry a UTC date only,
+  # so where the range's ends aren't midnight in UTC, they are counted by whole UTC days.
+  if [ "${RANGE_S_UTC:8}" != 000000 ] || [ "${RANGE_E_UTC:8}" != 000000 ]; then
+    echo
+    echo "Notes are counted from $RANGE_START to $RANGE_END, local time. Log entries and lookups carry a UTC date only, so they are counted for the UTC days $RANGE_S_DAY to $RANGE_E_DAY, which can take in a few hours beyond each end."
+  fi
 }
 
 # ---- stats ------------------------------------------------------------------
@@ -14828,8 +14889,14 @@ cmd_stats() {
     echo "No lookups logged yet. The plugin's hook logs a lookup when a session opens a page of a wiki, once per wiki per session."
     return 0
   fi
-  from="$(since_to_date "$(journal_today)" "$since")"
+  # A row carries a UTC date, so the range starts on the UTC date of its first moment, which
+  # east of UTC is the day before. The heading keeps the local date asked for.
+  local today
+  today="$(journal_today)"
+  from="$(since_to_date "$today" "$since" 2>/dev/null)" && report_range "$from" "$today" \
+    || die_usage "stats takes a range: lastworkday, yesterday, today, week, lastweek, a number of days like 30d, or a date that is in the calendar"
   echo "Wiki lookups since $from"
+  from="$RANGE_S_DAY"
   awk -F, -v from="$from" '
     NR == 1 && $1 == "date" { next }
     $1 < from || NF < 3 { next }
