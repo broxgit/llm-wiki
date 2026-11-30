@@ -311,7 +311,7 @@ Only the Go helper is built. The shell, Python, Markdown and JavaScript all run 
 | --- | --- | --- |
 | A local helper | `go build -o bin/llm-wiki ./cmd/llm-wiki` | `bin/llm-wiki`, which git ignores. `wiki.sh` prefers it over a downloaded one. |
 | The release helper, all platforms | `scripts/helper.sh build <dir>` | `llm-wiki-<platform>` for `darwin-arm64`, `darwin-amd64`, `linux-amd64`, `linux-arm64`. |
-| The lock | `scripts/helper.sh lock` | Rewrites `helper.lock`. Run it after any change under `cmd/` or `internal/`, tests aside, and commit the result. |
+| The lock | `scripts/helper.sh lock` | Rewrites `helper.lock`. Run it after any change under `cmd/` or `internal/`, tests aside, or to `scripts/helper.sh`, and commit the result. |
 | The check | `scripts/helper.sh check` | Builds and fails unless the bytes match `helper.lock`. CI runs it. |
 
 ### Why the lock matters
@@ -319,10 +319,10 @@ Only the Go helper is built. The shell, Python, Markdown and JavaScript all run 
 The build is reproducible: the same source, compiler and flags give the same bytes on any machine. `helper.lock` records three things in the same commit as the source.
 
 - **The compiler**: `go1.26.3` today. `go.mod` says only `go 1.22`, the language level.
-- **A source hash**: twelve hex digits over the compiler, the build flags, `go.mod` and every non-test Go file under `cmd/` and `internal/`.
+- **A source hash**: twelve hex digits over everything that decides the bytes: the compiler, the build flags, `scripts/helper.sh` itself (which holds how the helper is built), `go.mod` (and `go.sum`, once there is one) and every non-test Go file under `cmd/` and `internal/`. The hash names the release, so a branch that builds other bytes from the same Go can't take its name first.
 - **A SHA-256 per platform** of the built binary.
 
-The flags strip everything that varies by machine: `-trimpath`, `-buildvcs=false`, `-ldflags='-s -w -buildid='`, with `CGO_ENABLED=0`. A user's `wiki.sh` downloads the release named by its own lock's source hash and keeps it only if the SHA-256 matches. So a download is trusted no further than the code already running, and no binary lives in git.
+The flags strip everything that varies by machine: `-trimpath`, `-buildvcs=false`, `-ldflags='-s -w -buildid='`, with `CGO_ENABLED=0`. The build also sets every Go setting the environment could (`GOAMD64`, `GOARM64`, `GOFIPS140`, `GOEXPERIMENT`, `GOFLAGS`), with `GOENV=off` and `GOWORK=off`, so neither CI's workflow nor a machine's go env file changes the bytes. A user's `wiki.sh` downloads the release named by its own lock's source hash and keeps it only if the SHA-256 matches. So a download is trusted no further than the code already running, and no binary lives in git.
 
 ### How wiki.sh picks a helper
 
@@ -374,13 +374,14 @@ The suite never uses the network or the machine's real services. `LLM_WIKI_*` va
 | Job | Runs on | Does |
 | --- | --- | --- |
 | `changes` | Linux | Decides whether the `go`, `helper` and smoke jobs run. `scripts/ci-changes.sh` says no only when every changed file is one nothing reads, such as the README, the roadmap and most guides in `docs/`. When it can't tell what changed, they run. |
-| `lint` | Linux | `shellcheck` on the shell scripts its step in `ci.yml` lists by name (a new script has to be added there), a check that the smoke matrix lists every part, and `claude plugin validate .` with a pinned Claude Code version. Always runs. |
-| `go` | Linux | `gofmt`, `go vet`, `go test` on the helper's packages. |
-| `helper` | Linux | Builds every platform with the compiler `helper.lock` names, fails unless the bytes match the lock, and publishes the release `helper-<source hash>` if it is not there yet. |
-| `smoke part 1..4` | Linux and macOS | Eight jobs. macOS uses Apple's bash 3.2 and a terminal's locale. Both install a pinned gitleaks and the lock's Go compiler. |
-| `smoke (ubuntu-latest)`, `smoke (macos-latest)` | Linux | The two checks branch protection requires. Each passes when every part passed, or when no suite was needed. |
+| `lint` | Linux | `shellcheck` on the shell scripts its step in `ci.yml` lists by name (a new script has to be added there, and a smoke test fails until it is), a check that the smoke matrix lists every part, and `claude plugin validate .` with a pinned Claude Code version. Always runs. |
+| `go` | Linux | `gofmt`, `go vet`, `go test` on the helper's packages, with the compiler `helper.lock` names. |
+| `helper` | Linux | Builds every platform with the compiler `helper.lock` names and fails unless the bytes match the lock. It publishes nothing. |
+| `release` | Linux | Once `lint`, `go`, `helper` and every smoke part have passed, publishes what `helper` built as the release `helper-<source hash>`, if it is not there yet. The one job whose token can write, and it checks out and runs none of the change's code. |
+| `smoke part 1..4` | Linux and macOS | Eight jobs. macOS uses Apple's bash 3.2 and a terminal's locale. Both install a pinned gitleaks, the lock's Go compiler and Node 20. A check the suite skips is also a warning on the run. |
+| `smoke (ubuntu-latest)`, `smoke (macos-latest)` | Linux | The two checks branch protection requires, standing for the whole workflow: they need every other job. Each passes when `changes` and `lint` passed, `go`, `helper` and every part passed or no suite was needed, and `release` passed or had nothing to do. A job that failed or was cancelled fails them. |
 
-The `helper` job publishes from the pull request, before the merge, as a prerelease, so the release is there by the time a merged `wiki.sh` names it. A pull request from a fork can't publish: push its branch to this repository and open the pull request from that, or run the workflow by hand on the branch.
+Every job's token can only read, except `release`'s. Every job that uses Go installs the compiler `helper.lock` names, read from that one line. The `release` job publishes from the pull request, before the merge but only after every test has passed on its commit, as a prerelease, so the release is there by the time a merged `wiki.sh` names it. A pull request from a fork can't publish: push its branch to this repository and open the pull request from that, or run the workflow by hand on the branch.
 
 ## Release and distribution
 
@@ -401,7 +402,7 @@ Either way `wiki update` then pulls every collection, upgrades each wiki's handb
 | --- | --- | --- | --- |
 | The handbook | 46 | Top of `template/AGENTS.md` | Any change to `template/AGENTS.md` or `template/rules/`. At most one a day. |
 | The helper protocol | 28 | `cmd/llm-wiki/main.go` and `GO_PROTOCOL` in `wiki.sh` | A ported command's arguments or output change. |
-| The helper release | `helper-<source hash>` | `helper.lock` | Any non-test change under `cmd/` or `internal/`. |
+| The helper release | `helper-<source hash>` | `helper.lock` | Any non-test change under `cmd/` or `internal/`, or to `scripts/helper.sh`. |
 | The kit and conventions | 4 | `ui.sh` and `docs/conventions.md` | `ui.sh` changes. Copy it to llm-relay in the same sitting. |
 | The extension API | 4 | `EXT_API` in `wiki.sh` | The contract between `wiki.sh` and an extension changes. |
 | The Obsidian plugin | 0.1.0 | `obsidian-plugin/manifest.json` | The plugin changes. |
