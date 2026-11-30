@@ -1,9 +1,10 @@
 # The released llm-wiki helper for this checkout: the compiler it is built with, a hash
 # of its source, and the SHA-256 of the binary for each platform. `wiki update`
 # downloads the helper and keeps it only if it matches. scripts/helper.sh writes this
-# file: run `scripts/helper.sh lock` after changing anything under cmd/ or internal/.
+# file: run `scripts/helper.sh lock` after changing anything under cmd/ or internal/,
+# or scripts/helper.sh itself.
 toolchain go1.26.3
-source 34743eeaacb6
+source 5610c80c429b
 darwin-arm64 db15b15e165bae4b14cedaba90c6ecda870dc4296c391673a335e32a0780ef55
 darwin-amd64 ab6e1ee4b6f2caec03edaec7a06258da94bbcd0954b91e3ae427e79b1048c9f7
 linux-amd64 a2d3fa99fa996898ae6d38952c72847891de33dc08ba4fe02933f54f9abb7dd9

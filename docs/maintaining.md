@@ -74,7 +74,7 @@ People who don't build the helper get it from a GitHub release. `wiki update` an
 That depends on the build being reproducible: the same source, compiler and flags give the same bytes on any machine. `scripts/helper.sh` builds that way, with the compiler `helper.lock` names.
 
 - **After changing anything under `cmd/` or `internal/`** (tests aside), run `scripts/helper.sh lock` and commit `helper.lock`. A smoke test fails when the lock is behind the source.
-- **CI's `helper` job** builds every platform on Linux, fails unless the result is what the lock says, and publishes it as the release `helper-<source hash>`. It does this on the pull request, so the release exists before the merge.
+- **CI's `helper` job** builds every platform on Linux and fails unless the result is what the lock says. Its `release` job then publishes that build as the release `helper-<source hash>`, once lint, the Go tests and every smoke part have passed. It does this on the pull request, so the release exists before the merge.
 - **To move to a newer compiler,** change the `toolchain` line in `helper.lock` and run `scripts/helper.sh lock`.
 - **A pull request from a fork** can't publish. Push its branch to this repository and open a pull request from that, or run CI on the branch by hand (Actions, CI, "Run workflow"), to release it.
 
