@@ -203,7 +203,14 @@ bad() {
   if [ "$section_mode" = setup ]; then printf 'FAIL  %s (while setting up this part)\n' "$1"; else printf 'FAIL  %s\n' "$1"; fi
   [ -z "${2:-}" ] || printf '%s\n' "$2" | head -n 15 | sed 's/^/        /'
 }
-skipped() { [ "$section_mode" = setup ] || { skip=$((skip + 1)); printf 'skip  %s\n' "$1"; }; }
+# In GitHub Actions a skip is a warning on the run too, so a check that didn't run for want
+# of a tool on the runner is seen there, not only in the log.
+skipped() {
+  [ "$section_mode" = setup ] && return 0
+  skip=$((skip + 1))
+  printf 'skip  %s\n' "$1"
+  [ "${GITHUB_ACTIONS:-}" != true ] || printf '::warning title=Skipped in the smoke tests::%s\n' "$(printf '%s' "$1" | sed 's/%/%25/g' | tr '\n' ' ')"
+}
 clock() { perl -MTime::HiRes=time -e 'printf "%.1f", time'; }
 # copy_repo <folder> [<path to leave out>...]: a copy of this checkout without tests/, made
 # from the files git knows or would add, and so without what a run leaves behind: Python's
@@ -17795,9 +17802,108 @@ check "journal depth counts from / when that is the code folder" bash -c "
   [ \"\$(journal_depths)\" = \"3	/src/app\" ]"
 check "a push runs CI only on main, so a pull request's commit runs it once" bash -c "sed -n '/^on:/,/^jobs:/p' '$CIY' | tr -d ' \n' | grep -q 'push:branches:\[main\]pull_request:'"
 check "the suite's jobs wait for that answer" bash -c "[ \"\$(grep -c \"if: needs.changes.outputs.suite == 'true'\" '$CIY')\" = 3 ]"
-check "the required check passes only when the suite passed, or wasn't needed and was skipped" bash -c "grep -q 'if \[ \"\$SMOKE\" = success \]; then exit 0; fi' '$CIY' && grep -q '\[ \"\$CHANGES\" = success \] && \[ \"\$SUITE\" = false \] && \[ \"\$SMOKE\" = skipped \]' '$CIY'"
+# The required checks (smoke-result) stand for the whole workflow. A review found they
+# needed only changes and smoke, so a pull request whose go test, helper check or lint
+# failed passed every required check (2026-11-30).
+CIJOBS="$(sed -n '/^jobs:/,$p' "$CIY" | sed -n 's/^  \([a-z][a-z0-9_-]*\):$/\1/p' | grep -vx smoke-result | LC_ALL=C sort | tr '\n' ' ')"
+CINEEDS="$(sed -n '/^  smoke-result:/,/^  [a-z]/p' "$CIY" | sed -n 's/^    needs: \[\(.*\)\]$/\1/p' | tr -d ' ' | tr ',' '\n' | LC_ALL=C sort | tr '\n' ' ')"
+check "the required checks need every other job in the workflow" test "$CINEEDS" = "$CIJOBS"
+check "and their step reads each of those jobs' result" bash -c "for j in $CIJOBS; do grep -q \"needs\\.\$j\\.result }}\$\" <(sed -n '/^  smoke-result:/,\$p' '$CIY') || { echo \"no result of \$j\"; exit 1; }; done"
+# The step itself, run with each outcome. sresult <suite> <changes> <lint> <go> <helper> <smoke> <release>
+sed -n '/^  smoke-result:/,$p' "$CIY" | sed -n '/^        run: |$/,/^  [a-z]/p' | sed '1d' | sed -n 's/^          //p' > "$T/ci-result.sh"
+sresult() { env SUITE="$1" CHANGES="$2" LINT="$3" GO="$4" HELPER="$5" SMOKE="$6" RELEASE="$7" bash "$T/ci-result.sh" >/dev/null 2>&1; }
+check "the required check's step was found" test -s "$T/ci-result.sh"
+# sresult names the variables itself, so the step's env: block, as the workflow has it, is
+# read too: every variable the step reads is set there, each from the result of the job it
+# is named for, and SUITE from the changes job's output. A typo there would pass otherwise.
+CIENV="$(sed -n '/^  smoke-result:/,$p' "$CIY" | sed -n '/^      - env:$/,/^        run: |$/p' | sed -n 's/^          \([A-Z_][A-Z0-9_]*\): \(.*\)$/\1 \2/p')"
+CIENVBAD=""
+while read -r v e; do
+  [ -n "$v" ] || continue
+  # shellcheck disable=SC2016
+  case "$v" in SUITE) want='${{ needs.changes.outputs.suite }}' ;; *) want="\${{ needs.$(printf '%s' "$v" | LC_ALL=C tr 'A-Z' 'a-z').result }}" ;; esac
+  [ "$e" = "$want" ] || CIENVBAD="$CIENVBAD $v"
+done <<EOF
+$CIENV
+EOF
+CIUSED="$(grep -o '\$[A-Z_][A-Z0-9_]*' "$T/ci-result.sh" | tr -d '$' | LC_ALL=C sort -u | tr '\n' ' ')"
+for v in $CIUSED; do printf '%s\n' "$CIENV" | grep -q "^$v " || CIENVBAD="$CIENVBAD $v(unset)"; done
+check "the step's env: sets every variable the step reads, each from the job it is named for" bash -c "[ -n '$CIUSED' ] || { echo 'the step reads no variable'; exit 1; }; [ -z '$CIENVBAD' ] || { echo 'wrong:$CIENVBAD'; exit 1; }"
+sresult true success success success success success success && ok "the required check passes when every job passed" || bad "the required check passes when every job passed"
+sresult true success success success success success skipped && ok "and when only the release was skipped, as for a fork's pull request" || bad "and when only the release was skipped, as for a fork's pull request"
+sresult false success success skipped skipped skipped skipped && ok "and when no suite was needed and the jobs that need one were skipped" || bad "and when no suite was needed and the jobs that need one were skipped"
+for c in "go failure:true success success failure success success skipped" "helper failure:true success success success failure success skipped" "lint failure:true success failure success success success skipped" "smoke failure:true success success success success failure skipped" "release failure:true success success success success success failure" "go cancelled:true success success cancelled success success skipped" "lint cancelled:false success cancelled skipped skipped skipped skipped" "smoke skipped although the suite was needed:true success success success success skipped skipped" "changes failure:none failure success skipped skipped skipped skipped" "go failure with no suite needed:false success success failure skipped skipped skipped"; do
+  # shellcheck disable=SC2086
+  sresult ${c#*:} && bad "the required check fails on a ${c%%:*}" || ok "the required check fails on a ${c%%:*}"
+done
+# Only the release job can write, and it runs none of the pull request's code: it checks
+# nothing out. It publishes only once every test has passed on the commit (W0-3-F1).
+# Every permissions: block in the file, with what it grants: the workflow's, exactly
+# contents: read, and one job's, the release's, exactly contents: write. Any other scope,
+# or write-all, anywhere, fails here.
+CIPERM="$(awk '
+  /^jobs:/ { injobs = 1 }
+  /^  [a-z][a-z0-9_-]*:$/ { job = substr($1, 1, length($1) - 1) }
+  /^ *permissions:/ { ind = match($0, /[^ ]/); where = injobs ? job : "workflow"; l = $0; sub(/^ */, "", l); print where " " l; inperm = 1; next }
+  inperm && /^ *#/ { next }
+  inperm { if (match($0, /[^ ]/) > ind) { l = $0; sub(/^ */, "", l); print where " " l; next } inperm = 0 }
+' "$CIY" | tr '\n' ';')"
+check "the workflow's token can only read, and only the release job's can write, its contents and nothing else" test "$CIPERM" = "workflow permissions:;workflow contents: read;release permissions:;release contents: write;"
+check "which checks out nothing" bash -c "! sed -n '/^  release:/,/^  [a-z]/p' '$CIY' | grep -q 'actions/checkout'"
+check "and waits for lint, the Go tests, the helper's check and every smoke part" bash -c "sed -n '/^  release:/,/^  [a-z]/p' '$CIY' | grep -qx '    needs: \[changes, lint, go, helper, smoke\]'"
+CIRELIF="$(sed -n '/^  release:/,/^  [a-z]/p' "$CIY" | sed -n 's/^    if: //p')"
+check "it runs only when everything it needs passed (no always() or the like), and never for a fork's pull request" test "$CIRELIF" = "github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository"
+check "and no other job publishes" bash -c "[ \"\$(grep -c 'gh release create' '$CIY')\" = 1 ] && sed -n '/^  release:/,/^  [a-z]/p' '$CIY' | grep -q 'gh release create'"
+# One Go for every job: the compiler helper.lock names. The go job ran go.mod's 1.22.
+CIGO="$(grep -c 'uses: actions/setup-go@' "$CIY")"
+# shellcheck disable=SC2016
+CIGOREAD='run: echo "version=$(sed -n '"'s/^toolchain go//p'"' helper.lock)" >> "$GITHUB_OUTPUT"'
+# shellcheck disable=SC2016
+CIGOUSE='go-version: ${{ steps.toolchain.outputs.version }}'
+check "every job that sets up Go takes the compiler helper.lock names, and none takes go.mod's" bash -c "
+  [ '$CIGO' -ge 3 ] || { echo 'only $CIGO setup-go'; exit 1; }
+  ! grep -q '^ *go-version-file:' '$CIY' &&
+  [ \"\$(grep -cF -- \"\$1\" '$CIY')\" = '$CIGO' ] && [ \"\$(grep -cF -- \"\$2\" '$CIY')\" = '$CIGO' ]" _ "$CIGOUSE" "$CIGOREAD"
+# And in each job: a step with id toolchain that reads helper.lock comes before setup-go,
+# and setup-go takes its version from that step.
+CIGOBAD="$(awk -v want="$CIGOREAD" -v use="$CIGOUSE" '
+  /^  [a-z][a-z0-9_-]*:$/ { job = $1; tc = 0; pend = 0; g = 0 }
+  pend { l = $0; sub(/^ */, "", l); if (l == want) tc = 1; pend = 0 }
+  /^ *id: toolchain$/ { pend = 1 }
+  /uses: actions\/setup-go@/ { if (!tc) print job " (no toolchain step before setup-go)"; g = 1; next }
+  g && /^ *go-version:/ { l = $0; sub(/^ */, "", l); if (l != use) print job " (" l ")"; g = 0 }
+' "$CIY")"
+check "each job's setup-go takes its version from that job's step that reads helper.lock" bash -c "[ -z \"\$1\" ] || { echo \"\$1\"; exit 1; }" _ "$CIGOBAD"
+# The suite runs the Obsidian plugin's tests with node, so CI sets node up for it, and a
+# skip in CI is a warning on the run.
+check "the smoke job sets up node, for the Obsidian plugin's tests" bash -c "sed -n '/^  smoke:/,/^  [a-z]/p' '$CIY' | grep -q 'uses: actions/setup-node@'"
+check "in GitHub Actions a skipped check is a warning on the run" bash -c "
+  eval \"\$(sed -n '/^skipped() {/,/^}/p' '$REPO/tests/smoke.sh')\"
+  section_mode=run skip=0
+  a=\"\$(GITHUB_ACTIONS=true skipped 'a check (node isn'\\''t installed, 100%)')\"
+  b=\"\$(GITHUB_ACTIONS= skipped 'a check')\"
+  [ \"\$a\" = \"\$(printf 'skip  a check (node isn'\\''t installed, 100%%)\n::warning title=Skipped in the smoke tests::a check (node isn'\\''t installed, 100%%25)')\" ] && [ \"\$b\" = 'skip  a check' ]"
 # The data-flow analysis of the shell linter took about 14 GB on this file, and a runner has 16.
 check "CI lints without shellcheck's data-flow analysis, which the runner has no room for" grep -q 'run: shellcheck --extended-analysis=false -S warning wiki.sh ' "$CIY"
+# The line names its files, so a new one has to be added: every shell file git tracks, by
+# its name or its first line, is on it (hooks/agy-hook.sh wasn't), and nothing that isn't there.
+# New files git doesn't know yet count too, so a new script fails here before it is added.
+SCLINE=" $(sed -n 's/^ *run: shellcheck --extended-analysis=false -S warning //p' "$CIY") "
+SCMISS=""
+SCSEEN=0
+while IFS= read -r f; do
+  [ -n "$f" ] || continue
+  SCSEEN=$((SCSEEN + 1))
+  case "$f" in
+    *.sh|*.bash) ;;
+    *) [ -f "$REPO/$f" ] && head -n 1 "$REPO/$f" 2>/dev/null | grep -qE '^#!(/usr)?/bin/(env )?(ba|da|k|z)?sh( |$)' || continue ;;
+  esac
+  case "$SCLINE" in *" $f "*) ;; *) SCMISS="$SCMISS $f" ;; esac
+done <<EOF
+$(git -C "$REPO" ls-files -co --exclude-standard)
+EOF
+check "CI's shellcheck line names every shell file in the repository" bash -c "[ '$SCSEEN' -gt 100 ] || { echo 'git listed $SCSEEN files'; exit 1; }; [ -z '$SCMISS' ] || { echo 'not on it:$SCMISS'; exit 1; }"
+check "and every file it names is there" bash -c "for f in $SCLINE; do [ -f '$REPO/'\"\$f\" ] || { echo \"\$f isn't there\"; exit 1; }; done"
 check "lint is never skipped: it waits for nothing and has no condition" bash -c "! sed -n '/^  lint:/,/^  go:/p' '$CIY' | grep -q 'needs:\|^    if:'"
 fi
 
@@ -19551,6 +19657,18 @@ HSRC="$(sed -n 's/^source //p' "$REPO/helper.lock")"
 HDIR="$HOME/.local/share/llm-wiki/helper"
 sha() { if command -v shasum >/dev/null 2>&1; then shasum -a 256 "$1" | cut -d ' ' -f 1; else sha256sum "$1" | cut -d ' ' -f 1; fi; }
 check "helper.lock is in step with the helper's source (if not: scripts/helper.sh lock)" test "$("$REPO/scripts/helper.sh" hash)" = "$HSRC"
+# The source hash names the release, so it covers how the helper is built too: a branch
+# that built other bytes from the same Go could take the release's name first (W0-3-F1).
+HH="$T/hhash"
+mkdir -p "$HH/scripts"
+cp -R "$REPO/cmd" "$REPO/internal" "$REPO/go.mod" "$REPO/helper.lock" "$HH/"
+cp "$REPO/scripts/helper.sh" "$HH/scripts/"
+check "a copy of the helper's source has the same hash" test "$("$HH/scripts/helper.sh" hash)" = "$HSRC"
+printf '# a change to how it builds\n' >> "$HH/scripts/helper.sh"
+check "a change to the build script is a change to the hash" test "$("$HH/scripts/helper.sh" hash)" != "$HSRC"
+cp "$REPO/scripts/helper.sh" "$HH/scripts/"
+printf 'module example.com/x\n' > "$HH/go.sum"
+check "and so is a go.sum" test "$("$HH/scripts/helper.sh" hash)" != "$HSRC"
 # The repository as a release holds it: tracked and new files, and no bin/, so no
 # helper built in the checkout stands in the way.
 HR="$T/hrepo"
@@ -19568,6 +19686,22 @@ if command -v go >/dev/null 2>&1 && [ -n "$HPLAT" ]; then
   REL="$T/release/helper-$HSRC"
   check "the release build for this platform builds" "$REPO/scripts/helper.sh" build "$REL" "$HPLAT"
   check "and is byte for byte the one helper.lock names" test "$(sha "$REL/llm-wiki-$HPLAT")" = "$(sed -n "s/^$HPLAT //p" "$REPO/helper.lock")"
+  # Nothing outside the hash changes the bytes: not settings a workflow or a shell
+  # exports, nor a go env file, nor a go.work above the checkout.
+  mkdir -p "$T/henv"
+  # Every platform: GOAMD64 matters only to an amd64 build and GOARM64 to an arm64 one.
+  # GOFLAGS adds flags the build line doesn't set, so it changes the bytes if let through.
+  printf 'GOEXPERIMENT=nogreenteagc\nGOFIPS140=latest\nGOFLAGS=-gcflags=all=-N\n' > "$T/henv/go.env"
+  if out="$(env GOFIPS140=latest GOARM64=v8.3 GOAMD64=v3 GOEXPERIMENT=nogreenteagc GOFLAGS=-gcflags=all=-N GOENV="$T/henv/go.env" GOWORK="$T/henv/none/go.work" \
+    "$REPO/scripts/helper.sh" build "$T/henv/out" 2>&1)"; then
+    hbad=""
+    for hp in darwin-arm64 darwin-amd64 linux-amd64 linux-arm64; do
+      [ "$(sha "$T/henv/out/llm-wiki-$hp")" = "$(sed -n "s/^$hp //p" "$REPO/helper.lock")" ] || hbad="$hbad $hp"
+    done
+    check "the same bytes on every platform whatever Go settings the environment holds" bash -c "[ -z '$hbad' ] || { echo 'other bytes for:$hbad'; exit 1; }"
+  else
+    bad "the same bytes on every platform whatever Go settings the environment holds" "$out"
+  fi
   expect "fetch installs a release that matches the lock" "helper $HSRC installed for $HPLAT" "$HW" helper fetch
   expect "and wiki.sh uses it" "helper: release $HSRC" "$HW" helper
   expect "setup --list shows it" "release $HSRC" "$HW" setup --list

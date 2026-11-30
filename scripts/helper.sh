@@ -10,18 +10,21 @@
 # the source it was built from. `wiki update` downloads a helper only if it matches.
 # That works because the build is reproducible: the same source, compiler and flags
 # give the same bytes on any machine, in any folder. So the compiler is pinned (the
-# lock names it) and the flags below leave out paths, build ids and version control.
-# After changing anything under cmd/ or internal/, run `scripts/helper.sh lock` and
-# commit helper.lock. CI runs `check`, then publishes what it built.
+# lock names it), the flags below leave out paths, build ids and version control, and
+# the build sets every setting that would otherwise come from the environment or a go
+# env file. After changing anything under cmd/ or internal/, or this file, run
+# `scripts/helper.sh lock` and commit helper.lock. CI runs `check`, and publishes what
+# it built once the tests have passed.
 # Works with the bash that ships on macOS (3.2) and on Linux.
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 LOCK="$REPO/helper.lock"
 PLATFORMS="darwin-arm64 darwin-amd64 linux-amd64 linux-arm64"
-# What the bytes depend on besides the source and the compiler. A change here is a
-# change to every binary, so it is part of the source hash.
-FLAGS='-trimpath -buildvcs=false -ldflags=-s -w -buildid= CGO_ENABLED=0 GOAMD64=v1'
+# What the bytes depend on besides the source and the compiler: the flags and the
+# settings build() passes. They are in this file, and this file is part of the source
+# hash, so a change to how the helper is built is a new release.
+FLAGS='-trimpath -buildvcs=false -ldflags=-s -w -buildid= CGO_ENABLED=0 GOAMD64=v1 GOARM64=v8.0 GOFIPS140=off GOEXPERIMENT= GOENV=off GOWORK=off'
 
 die() { echo "error: $*" >&2; exit 1; }
 
@@ -38,15 +41,20 @@ toolchain() {
   printf '%s' "$t"
 }
 
-# source_hash: twelve hex digits over the compiler, the flags, go.mod and every Go file
-# that goes into the binary. Tests don't, so a test can change without a new release.
+# source_hash: twelve hex digits over everything that decides the bytes: the compiler,
+# the flags, this script, which holds how the helper is built, go.mod (and go.sum, once
+# there is one) and every Go file that goes into the binary. Tests don't, so a test can
+# change without a new release. Nothing outside these does: build() sets every setting
+# the environment could, so neither CI's workflow nor a machine's go env changes them.
 source_hash() {
   local f
   {
     printf 'toolchain %s\nflags %s\n' "$(toolchain)" "$FLAGS"
     (
       cd "$REPO"
+      sha256 scripts/helper.sh
       sha256 go.mod
+      [ ! -f go.sum ] || sha256 go.sum
       find cmd internal -type f -name '*.go' ! -name '*_test.go' | LC_ALL=C sort | while IFS= read -r f; do sha256 "$f"; done
     )
   } | sha256 | cut -c 1-12
@@ -59,7 +67,10 @@ build() {
   mkdir -p "$dir"
   for p in $PLATFORMS; do
     [ -z "$only" ] || [ "$only" = "$p" ] || continue
-    GOTOOLCHAIN="$(toolchain)" GOOS="${p%-*}" GOARCH="${p#*-}" CGO_ENABLED=0 GOAMD64=v1 GOFLAGS='' \
+    # GOENV=off: a go env file can set GOEXPERIMENT and the like. GOWORK=off: a go.work
+    # in a folder above would decide which modules build.
+    GOTOOLCHAIN="$(toolchain)" GOOS="${p%-*}" GOARCH="${p#*-}" CGO_ENABLED=0 GOAMD64=v1 GOARM64=v8.0 \
+      GOFIPS140=off GOEXPERIMENT='' GOENV=off GOWORK=off GOFLAGS='' \
       go build -C "$REPO" -trimpath -buildvcs=false -ldflags='-s -w -buildid=' -o "$dir/llm-wiki-$p" ./cmd/llm-wiki \
       || die "the build for $p failed"
   done
@@ -72,7 +83,8 @@ lock_text() {
 # The released llm-wiki helper for this checkout: the compiler it is built with, a hash
 # of its source, and the SHA-256 of the binary for each platform. \`wiki update\`
 # downloads the helper and keeps it only if it matches. scripts/helper.sh writes this
-# file: run \`scripts/helper.sh lock\` after changing anything under cmd/ or internal/.
+# file: run \`scripts/helper.sh lock\` after changing anything under cmd/ or internal/,
+# or scripts/helper.sh itself.
 toolchain $(toolchain)
 source $(source_hash)
 EOF
