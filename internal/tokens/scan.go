@@ -68,8 +68,6 @@ type scanned struct {
 	records []record
 }
 
-var wikiCommand = regexp.MustCompile(`\A[` + pyos.Space + `]*wiki[` + pyos.Space + `]`)
-
 type scanner struct {
 	start, end string // days, as YYYY-MM-DD
 	dayShift   time.Duration
@@ -205,8 +203,7 @@ func (s *scanner) toolUse(p rawPart) part {
 		}
 	}
 	cmd := text(input, "command")
-	byCmd := strings.Contains(cmd, s.wikis) || strings.Contains(cmd, s.wikisReal) ||
-		strings.Contains(cmd, "~/wikis") || strings.Contains(cmd, "wiki.sh") || wikiCommand.MatchString(cmd)
+	byCmd := isWikiCommand(cmd, s.wikis, s.wikisReal)
 	name, _ := asString(p.Name)
 	out.kind = classify(name, byPath, byCmd, cmd)
 	if strings.HasSuffix(name, "wiki_read") && strings.HasPrefix(text(input, "path"), "wiki/") {

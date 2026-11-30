@@ -512,12 +512,14 @@ func TestSearchInProcess(t *testing.T) {
 	if err := os.Mkdir(s.Tips+".lock.d", 0o777); err != nil {
 		t.Fatal(err)
 	}
+	// wiki.sh holds a lock by its folder and a claim file inside it.
+	write(t, s.Tips+".lock.d/held", "")
 	start := time.Now()
 	call(t, s, "wiki_search", m{"word": "canary", "collection": "work"})
 	if got := read(t, s.Tips); got != "# heading\nused:find 2020-01-01\n" || time.Since(start) > time.Second {
 		t.Errorf("with the lock held, the tips file: %q, in %v", got, time.Since(start))
 	}
-	if _, err := os.Stat(s.Tips + ".lock.d"); err != nil {
+	if _, err := os.Stat(s.Tips + ".lock.d/held"); err != nil {
 		t.Errorf("another's lock was taken away")
 	}
 	// One 30 seconds old was left by a process that was killed: it is taken over.
@@ -534,6 +536,17 @@ func TestSearchInProcess(t *testing.T) {
 			t.Errorf("%s was left behind", p)
 		}
 	}
+	// A fresh lock folder with no claim file yet is another's too: it made the folder a
+	// moment ago, and the claim file comes next.
+	if err := os.Mkdir(s.Tips+".lock.d", 0o777); err != nil {
+		t.Fatal(err)
+	}
+	write(t, s.Tips, "# heading\nused:find 2020-01-01\n")
+	call(t, s, "wiki_search", m{"word": "canary", "collection": "work"})
+	if got := read(t, s.Tips); got != "# heading\nused:find 2020-01-01\n" {
+		t.Errorf("with another's lock folder, the tips file: %q", got)
+	}
+	_ = os.Remove(s.Tips + ".lock.d")
 
 	// Pages are bytes. What reaches a client is text, as Python reads it.
 	write(t, root+"/home/wikis/demo/wiki/bytes.md", "odd caf\xe9 and \xe2\x86\r\n")

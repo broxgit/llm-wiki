@@ -1,0 +1,50 @@
+# What a command line run in a session is to the wikis: a lookup, upkeep, or none.
+# Every copy of the rule gives these answers: the two in wiki.sh's report_tokens and
+# report_tokens_gemini (between the "wiki-use rule" marks), and classify with both of its
+# callers in internal/tokens. tests/smoke.sh and the Go tests read this file. When a session
+# spells a wiki command a new way, add a row here first.
+# A row is the answer, a tab, then the command. In the command, \n is a line break,
+# @WIKIS@ is the collection's folder and @REAL@ the same folder by its real path.
+none	ls
+none	echo wiki sync
+none	cd /tmp && wiki sync
+none	/usr/local/bin/wiki sync
+none	~/.claude/plugins/data/x/bin/wikis sync
+none	~/.claude/plugins/x/bin/wiki sync
+lookup	cat ~/wikis/demo/index.md
+lookup	grep -r deploy @WIKIS@/demo
+lookup	grep deploy @REAL@/demo/log.md
+lookup	less wiki.sh
+lookup	bash /x/wiki.sh find deploy
+lookup	wiki.sh find;ls
+lookup	wiki.sh start; wiki.sh which; wiki.sh news; wiki.sh tips; wiki.sh patterns; wiki.sh stats; wiki.sh report; wiki.sh standup; wiki.sh help
+lookup	wiki find x
+upkeep	/x/wiki.sh sync demo
+upkeep	wiki.sh capture 'a note'
+upkeep	wiki.sh find x && wiki.sh sync
+upkeep	wiki.sh sync; wiki.sh find x
+upkeep	wiki.sh sync&&ls
+upkeep	wiki.sh "sync"
+upkeep	wiki.sh --root x find
+upkeep	wiki.sh\nlint
+upkeep	wiki.sh Find x
+upkeep	grep -n x wiki.sh docs/using.md
+upkeep	  wiki compile
+upkeep	wiki lint demo
+lookup	~/.claude/plugins/data/x/bin/wiki find word
+upkeep	~/.claude/plugins/data/x/bin/wiki capture demo x
+upkeep	~/.claude/plugins/data/x/bin/wiki sync
+lookup	/home/a/.claude/plugins/data/llm-wiki-llm-wiki/bin/wiki start demo
+lookup	~/.claude/plugins/data/x/bin/wiki
+lookup	~/.claude/plugins/data/x/bin/wiki;ls
+upkeep	~/.claude/plugins/data/x/bin/wiki find a && ~/.claude/plugins/data/x/bin/wiki sync
+upkeep	echo done; ~/.claude/plugins/data/x/bin/wiki "lint"
+upkeep	wiki.sh find x; ~/.claude/plugins/data/x/bin/wiki compile demo
+lookup	"$HOME/.claude/plugins/data/x/bin/wiki" find word
+upkeep	"~/.claude/plugins/data/x/bin/wiki" capture demo note
+lookup	'/a/.claude/plugins/data/p/bin/wiki' start demo
+upkeep	'/a/.claude/plugins/data/p/bin/wiki' sync
+lookup	"$HOME/llm-wiki/wiki.sh" find word
+upkeep	"$HOME/llm-wiki/wiki.sh" capture demo note
+lookup	'/a/llm-wiki/wiki.sh' which
+upkeep	'/a/llm-wiki/wiki.sh' sync

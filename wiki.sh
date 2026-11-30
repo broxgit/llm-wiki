@@ -590,7 +590,7 @@ need_value() { [ $# -ge 2 ] || die "$1 needs a value"; }
 # Raise GO_PROTOCOL, with the constant in cmd/llm-wiki/main.go, whenever a ported
 # command's arguments or output change. scripts/helper.sh builds releases and writes
 # helper.lock.
-GO_PROTOCOL=27
+GO_PROTOCOL=28
 HELPER_LOCK="$REPO/helper.lock"
 HELPER_DIR="${LLM_WIKI_HELPER_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/llm-wiki/helper}"
 
@@ -5902,20 +5902,28 @@ for root in roots:
     raw = os.path.join(root, "raw")
     # Compiled: named in a log entry's `- source:` line, listed in a page's
     # `sources:`, or with a summary page from before v24. As compiled_stems.
+    # A name is cut as compiled_stems cuts it: at a final dot followed by ASCII letters and
+    # digits only, so 2026-11-15-v1.2-notes keeps its dot (code review L14).
+    def stem(n):
+        return re.sub(r"\.[A-Za-z0-9]*\Z", "", n)
     done = set()
     lp = os.path.join(root, "log.md")
     if os.path.exists(lp):
-        done |= {m for m in re.findall(r"^- source: raw/(\S+)", open(lp, encoding="utf-8", errors="replace").read(), re.M)}
+        # The rest of the line, without the spaces at its end, as compiled_stems reads it.
+        for line in open(lp, encoding="utf-8", errors="replace", newline="").read().split("\n"):
+            if line.startswith("- source: raw/"):
+                done.add(line[len("- source: raw/"):].rstrip(" \t\n\v\f\r"))
     for p in pages:
-        done |= set(re.findall(r"raw/([^\],\"\s]+)", (body_and_front(open(p, encoding="utf-8", errors="replace").read())[1] or {}).get("sources", "")))
-    done = {os.path.splitext(d)[0] for d in done}
+        done |= set(re.findall(r"raw/([^\],\"'\s]+)", (body_and_front(open(p, encoding="utf-8", errors="replace").read())[1] or {}).get("sources", "")))
+    done = {stem(d) for d in done}
     sdir = os.path.join(root, "wiki", "sources")
     # Links are passed over, as pending_files and compiled_stems pass them (code review M24).
+    # A summary page is a .md file there.
     if os.path.isdir(sdir) and not os.path.islink(sdir):
-        done |= {os.path.splitext(f)[0] for f in os.listdir(sdir)}
+        done |= {f[:-3] for f in os.listdir(sdir) if f.endswith(".md") and not f.startswith(".")}
     waiting = [f for f in (os.listdir(raw) if os.path.isdir(raw) and not os.path.islink(raw) else []) if not f.startswith(".")
                and os.path.isfile(os.path.join(raw, f)) and not os.path.islink(os.path.join(raw, f))
-               and os.path.splitext(f)[0] not in done]
+               and stem(f) not in done]
     if waiting:
         found[f"notes waiting to be compiled ({len(waiting)})"] = []
     n = sum(len(v) or 1 for v in found.values())
@@ -5949,22 +5957,26 @@ compiled_stems() {
   # By byte, whatever the caller's locale: BSD sed stops at a byte that isn't UTF-8
   # under a UTF-8 locale, and every source after it then counted as not compiled.
   {
-    LC_ALL=C sed -n 's#^- source: raw/##p' "$r/log.md" 2>/dev/null
+    # Spaces at the end of the line, a carriage return among them, aren't in the name.
+    LC_ALL=C sed -n 's#^- source: raw/##p' "$r/log.md" 2>/dev/null | LC_ALL=C sed 's/[[:space:]]*$//'
     # A log.md with no final newline leaves its last name without one, and the next
     # line of output would be joined to it.
     echo
     # The sources: line, and the list items under it when the list is one a line,
     # which is how Obsidian rewrites it. grep finds the pages, so links are followed
-    # as they always were.
+    # as they always were. A name ends at a quote of either kind, as lint reads it.
     LC_ALL=C grep -rl --include='*.md' '^sources:' "$r/wiki" 2>/dev/null | tr '\n' '\0' \
       | LC_ALL=C xargs -0 awk '/^sources:/ { print; on = 1; next } on && /^[ \t]*- / { print; next } { on = 0 }' /dev/null 2>/dev/null \
-      | LC_ALL=C grep -o 'raw/[^],"[:space:]]*' | LC_ALL=C sed 's#^raw/##' || true
+      | LC_ALL=C grep -o "raw/[^],\"'[:space:]]*" | LC_ALL=C sed 's#^raw/##' || true
   } | LC_ALL=C sed 's/\.[A-Za-z0-9]*$//'
   # A wiki/sources that is a link is not read, as the helper's copy has it (code review M24).
   [ ! -d "$r/wiki/sources" ] || [ -L "$r/wiki/sources" ] || ls "$r/wiki/sources" 2>/dev/null | LC_ALL=C sed -n 's/\.md$//p'
 }
 
-# pending_files <wiki root>: raw files not compiled yet, oldest first.
+# pending_files <wiki root>: raw files not compiled yet, oldest first. A note's name is
+# cut as compiled_stems cuts it, at a final dot followed by ASCII letters and digits
+# only, so 2026-11-15-v1.2-notes is one name to both. wiki lint and the helper's status
+# cut it the same way (code review L14).
 pending_files() {
   local f b
   # One pass, not a grep per note: this runs at every session start.
@@ -5978,7 +5990,7 @@ pending_files() {
       case "$b" in .*) continue ;; esac
       printf '%s\n' "$f"
     done
-  } | awk '$0 == "//raw//" { raw = 1; next } !raw { done_[$0] = 1; next } { b = $0; sub(/.*\//, "", b); sub(/\.[^.]*$/, "", b); if (!(b in done_)) print }'
+  } | LC_ALL=C awk '$0 == "//raw//" { raw = 1; next } !raw { done_[$0] = 1; next } { b = $0; sub(/.*\//, "", b); sub(/\.[A-Za-z0-9]*$/, "", b); if (!(b in done_)) print }'
 }
 
 # unlisted <wiki root>: the first of raw/ and wiki/sources/ that exists but can't be
@@ -9225,10 +9237,10 @@ cmd_deps() {
   [ -n "$map" ] || die "no repositories under code_dirs ($(journal_get code_dirs)). If this runs in an agent's sandbox, it may not be able to read that folder: run it outside the sandbox. Otherwise set code_dirs: $WIKI_CMD journal set code_dirs <folders>"
   out=""
   [ "$write" = 0 ] || { mkdir -p "$WIKIS_DIR/$SHARED/data"; out="$WIKIS_DIR/$SHARED/data/dependencies.csv"; }
-  DEPS_REPOS="$map" python3 - "$WIKIS_DIR" "$all" "$out" "$(journal_get exclude)" <<'PY'
+  DEPS_REPOS="$map" python3 - "$WIKIS_DIR" "$all" "$out" "$(exclude_csv)" <<'PY'
 import csv, fnmatch, json, os, re, sys
 from pathlib import Path
-wikis, all_, out, exclude = sys.argv[1], sys.argv[2] == "1", sys.argv[3], [g for g in sys.argv[4].split(",") if g]
+wikis, all_, out, exclude = sys.argv[1], sys.argv[2] == "1", sys.argv[3], [g.strip(" ") for g in sys.argv[4].split(",") if g.strip(" ")]
 
 # Names a wiki covers: every wiki's own name, and every repos.md entry.
 known = set()
@@ -10910,10 +10922,10 @@ journal_backfill() {
   # digest whole or not at all, and prints nothing when it fails, so the Python below
   # still answers.
   if bin="$(go_helper)" \
-    && "$bin" journal-backfill "$from" "$start" "$until" "$(journal_get day_starts)" "$WIKIS_DIR" "$(journal_get exclude)" "$out" "$AGY_HOME/antigravity/brain" 2>/dev/null; then
+    && "$bin" journal-backfill "$from" "$start" "$until" "$(journal_get day_starts)" "$WIKIS_DIR" "$(exclude_csv)" "$out" "$AGY_HOME/antigravity/brain" 2>/dev/null; then
     :
   else
-    python3 - "$from" "$start" "$until" "$(journal_get day_starts)" "$WIKIS_DIR" "$(journal_get exclude)" "$out" "$AGY_HOME/antigravity/brain" <<'PY'
+    python3 - "$from" "$start" "$until" "$(journal_get day_starts)" "$WIKIS_DIR" "$(exclude_csv)" "$out" "$AGY_HOME/antigravity/brain" <<'PY'
 # Digest Claude Code transcripts into one markdown file: per local day, per
 # project, the user's prompts, files changed, whether it committed, and how it ended.
 import json, os, re, subprocess, sys, fnmatch
@@ -10923,7 +10935,7 @@ from pathlib import Path
 sess_dir, start, end, day_starts, wikis, exclude, out, agy_dir = sys.argv[1:9]
 start = date.fromisoformat(start); end = date.fromisoformat(end)
 ds_h, ds_m = (int(x) for x in day_starts.split(":"))
-excl = [g for g in exclude.split(",") if g]
+excl = [g.strip(" ") for g in exclude.split(",") if g.strip(" ")]
 
 # repo -> wiki, from each wiki's repos.md
 cover = {}
@@ -11172,6 +11184,17 @@ comma_list() {
     x="$(printf '%s' "$x" | sed 's/^ *//; s/ *$//')"
     [ -z "$x" ] || printf '%s\n' "$x"
   done
+}
+
+# exclude_csv: the exclude setting as comma_list reads it, joined with commas, for the
+# Python and the helper. So `a, b` leaves out b there as it does in a standup (code
+# review L53). Each of them strips the spaces round an item too.
+exclude_csv() {
+  local x out=""
+  while IFS= read -r x; do out="${out:+$out,}$x"; done <<EOF
+$(comma_list "$(journal_get exclude)")
+EOF
+  printf '%s' "$out"
 }
 
 # exclude_patterns: what excluded leaves out, one pattern a line.
@@ -14269,17 +14292,17 @@ report_tokens_gemini() {
   fi
   # As in report_tokens, the helper prints nothing when it fails and the Python answers.
   if [ -d "$from" ] && bin="$(go_helper)" \
-    && "$bin" report-tokens-gemini "$from" "$1" "$2" "$(journal_get day_starts)" "$WIKIS_DIR" "$(journal_get exclude)" 2>/dev/null; then
+    && "$bin" report-tokens-gemini "$from" "$1" "$2" "$(journal_get day_starts)" "$WIKIS_DIR" "$(exclude_csv)" 2>/dev/null; then
     return 0
   fi
   [ -d "$from" ] && command -v python3 >/dev/null 2>&1 || return 1
-  python3 - "$from" "$1" "$2" "$(journal_get day_starts)" "$WIKIS_DIR" "$(journal_get exclude)" <<'PY'
+  python3 - "$from" "$1" "$2" "$(journal_get day_starts)" "$WIKIS_DIR" "$(exclude_csv)" <<'PY'
 import fnmatch, json, os, re, subprocess, sys
 from datetime import datetime, timedelta, date
 from pathlib import Path
 
 brain, start, end, day_starts, wikis, exclude = sys.argv[1:7]
-excl = [g for g in exclude.split(",") if g]
+excl = [g.strip(" ") for g in exclude.split(",") if g.strip(" ")]
 start = date.fromisoformat(start); end = date.fromisoformat(end)
 dh, dm = (int(x) for x in day_starts.split(":"))
 wikis_real = os.path.realpath(wikis)
@@ -14314,12 +14337,20 @@ def day_of(ts):
     return (t - timedelta(hours=dh, minutes=dm)).date()
 # What a call that touches the wikis is: a lookup, or upkeep. The same rule is in Claude's
 # Python below and in the Go, internal/tokens/class.go: change them together.
+# The block between the two marks is run by itself against tests/wiki-use-cases.tsv.
+# wiki-use rule {
 LOOKUP_TOOLS = ("wiki_read", "wiki_search", "wiki_start", "wiki_list")
 UPKEEP_TOOLS = ("wiki_capture", "wiki_status", "wiki_feedback")
 EDIT_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit", "write_file", "write_to_file", "replace_file_content", "multi_replace_file_content")
 LOOKUP_SUBS = ("find", "start", "which", "news", "tips", "patterns", "stats", "report", "standup", "help")
-SUB_AFTER = re.compile(r'''wiki\.sh\s+["']?([^\s;&|<>()"'`]+)''')
+# The plugin's command, the one its session hook names: .../plugins/data/<plugin>/bin/wiki.
+PLUGIN = r'''/plugins/data/[^\s;&|<>()"'`]*/bin/wiki'''
+PLUGIN_CMD = re.compile(PLUGIN + r'''(?:[\s;&|<>()"'`]|\Z)''')
+SUB_AFTER = re.compile(r'''(?:wiki\.sh|''' + PLUGIN + r''')["']?\s+["']?([^\s;&|<>()"'`]+)''')
 SUB_FIRST = re.compile(r'''\s*wiki\s+["']?([^\s;&|<>()"'`]+)''')
+def wiki_cmd(cmd):
+    return (wikis in cmd or wikis_real in cmd or "~/wikis" in cmd or "wiki.sh" in cmd
+            or PLUGIN_CMD.search(cmd) is not None or re.match(r"\s*wiki\s", cmd) is not None)
 def wiki_kind(name, by_path, by_cmd, cmd):
     if name.endswith(LOOKUP_TOOLS): return "lookup"
     if name.endswith(UPKEEP_TOOLS): return "upkeep"
@@ -14330,14 +14361,14 @@ def wiki_kind(name, by_path, by_cmd, cmd):
         if m: subs.append(m.group(1))
         return "upkeep" if any(x not in LOOKUP_SUBS for x in subs) else "lookup"
     return None
+# wiki-use rule }
 def touches_wiki(c):
     a = c.get("args") or {}
     name = c.get("name") if isinstance(c.get("name"), str) else ""
     p = a.get("Path") or ""
     cmd = a.get("CommandLine") or ""
     by_path = bool(p and os.path.realpath(os.path.expanduser(p)).startswith(wikis_real + os.sep))
-    by_cmd = wikis in cmd or "~/wikis" in cmd or "wiki.sh" in cmd
-    return wiki_kind(name, by_path, by_cmd, cmd)
+    return wiki_kind(name, by_path, wiki_cmd(cmd), cmd)
 
 # Which wikis' pages a tool call opened, for the report's Wiki use section.
 _tilde = wikis.replace(os.path.expanduser("~"), "~", 1)
@@ -14415,20 +14446,20 @@ report_tokens() {
   # The compiled helper prints the same table several times faster. It prints nothing
   # when it fails, so the Python below still answers.
   if [ -d "$from" ] && bin="$(go_helper)" \
-    && "$bin" report-tokens "$from" "$1" "$2" "$(journal_get day_starts)" "$WIKIS_DIR" "$(journal_get exclude)" 2>/dev/null; then
+    && "$bin" report-tokens "$from" "$1" "$2" "$(journal_get day_starts)" "$WIKIS_DIR" "$(exclude_csv)" 2>/dev/null; then
     return 0
   fi
   if [ ! -d "$from" ] || ! command -v python3 >/dev/null 2>&1; then
     echo "No Claude Code transcripts on this machine${from:+ (or no python3)}, so no token counts."
     return 0
   fi
-  python3 - "$from" "$1" "$2" "$(journal_get day_starts)" "$WIKIS_DIR" "$REPO" "$(journal_get exclude)" <<'PY'
+  python3 - "$from" "$1" "$2" "$(journal_get day_starts)" "$WIKIS_DIR" "$REPO" "$(exclude_csv)" <<'PY'
 import fnmatch, json, os, re, subprocess, sys
 from datetime import datetime, timedelta, date
 from pathlib import Path
 
 sess_dir, start, end, day_starts, wikis, repo, exclude = sys.argv[1:8]
-excl = [g for g in exclude.split(",") if g]
+excl = [g.strip(" ") for g in exclude.split(",") if g.strip(" ")]
 start = date.fromisoformat(start); end = date.fromisoformat(end)
 dh, dm = (int(x) for x in day_starts.split(":"))
 wikis_real = os.path.realpath(wikis)
@@ -14463,12 +14494,20 @@ def is_wiki_path(p):
     return isinstance(p, str) and (os.path.realpath(os.path.expanduser(p)).startswith(wikis_real + os.sep))
 # What a call that touches the wikis is: a lookup, or upkeep. The same rule is in Gemini's
 # Python above and in the Go, internal/tokens/class.go: change them together.
+# The block between the two marks is run by itself against tests/wiki-use-cases.tsv.
+# wiki-use rule {
 LOOKUP_TOOLS = ("wiki_read", "wiki_search", "wiki_start", "wiki_list")
 UPKEEP_TOOLS = ("wiki_capture", "wiki_status", "wiki_feedback")
 EDIT_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit", "write_file", "write_to_file", "replace_file_content", "multi_replace_file_content")
 LOOKUP_SUBS = ("find", "start", "which", "news", "tips", "patterns", "stats", "report", "standup", "help")
-SUB_AFTER = re.compile(r'''wiki\.sh\s+["']?([^\s;&|<>()"'`]+)''')
+# The plugin's command, the one its session hook names: .../plugins/data/<plugin>/bin/wiki.
+PLUGIN = r'''/plugins/data/[^\s;&|<>()"'`]*/bin/wiki'''
+PLUGIN_CMD = re.compile(PLUGIN + r'''(?:[\s;&|<>()"'`]|\Z)''')
+SUB_AFTER = re.compile(r'''(?:wiki\.sh|''' + PLUGIN + r''')["']?\s+["']?([^\s;&|<>()"'`]+)''')
 SUB_FIRST = re.compile(r'''\s*wiki\s+["']?([^\s;&|<>()"'`]+)''')
+def wiki_cmd(cmd):
+    return (wikis in cmd or wikis_real in cmd or "~/wikis" in cmd or "wiki.sh" in cmd
+            or PLUGIN_CMD.search(cmd) is not None or re.match(r"\s*wiki\s", cmd) is not None)
 def wiki_kind(name, by_path, by_cmd, cmd):
     if name.endswith(LOOKUP_TOOLS): return "lookup"
     if name.endswith(UPKEEP_TOOLS): return "upkeep"
@@ -14479,13 +14518,13 @@ def wiki_kind(name, by_path, by_cmd, cmd):
         if m: subs.append(m.group(1))
         return "upkeep" if any(x not in LOOKUP_SUBS for x in subs) else "lookup"
     return None
+# wiki-use rule }
 def touches_wiki(use):
     inp = use.get("input") or {}
     name = use.get("name") if isinstance(use.get("name"), str) else ""
     by_path = any(is_wiki_path(inp.get(k)) for k in ("file_path", "notebook_path", "path"))
     cmd = str(inp.get("command", ""))
-    by_cmd = wikis in cmd or wikis_real in cmd or "~/wikis" in cmd or "wiki.sh" in cmd or re.match(r"\s*wiki\s", cmd) is not None
-    return wiki_kind(name, by_path, by_cmd, cmd)
+    return wiki_kind(name, by_path, wiki_cmd(cmd), cmd)
 
 def day_of(ts):
     t = datetime.fromisoformat(ts.replace("Z", "+00:00")).astimezone()

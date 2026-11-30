@@ -339,7 +339,7 @@ func geminiCount(raw json.RawMessage) (int64, error) {
 // geminiKind is the Python's touches_wiki: what the call is to the wikis, if it touches them.
 func geminiKind(sc *scanner, tc geminiCall, wikis string) kind {
 	byPath := tc.path != "" && sc.inWikis(tc.path)
-	byCmd := strings.Contains(tc.command, wikis) || strings.Contains(tc.command, "~/wikis") || strings.Contains(tc.command, "wiki.sh")
+	byCmd := isWikiCommand(tc.command, wikis, sc.wikisReal)
 	return classify(tc.name, byPath, byCmd, tc.command)
 }
 

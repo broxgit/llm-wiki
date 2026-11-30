@@ -310,12 +310,15 @@ func journalProject(line string) string {
 type wiki struct{ name, dir string }
 
 // listWikis is `for w in "$WIKIS_DIR"/*/`, in byte order, cut down by is_wiki and the
-// filter. Hidden folders aren't in a glob.
+// filter. Hidden folders aren't in a glob. The glob sorts what it matches with the slash
+// each match ends in, so llm-wiki comes before llm, as routing.Folders has it too (code
+// review L56).
 func listWikis(root string, f *filter) ([]wiki, error) {
 	entries, err := os.ReadDir(root)
 	if err != nil {
 		return nil, nil // the glob matches nothing
 	}
+	sort.Slice(entries, func(i, j int) bool { return entries[i].Name()+"/" < entries[j].Name()+"/" })
 	var out []wiki
 	for _, e := range entries {
 		name := e.Name()

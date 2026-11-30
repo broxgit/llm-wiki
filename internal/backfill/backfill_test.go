@@ -221,3 +221,36 @@ func TestRunWritesWholeOrNothing(t *testing.T) {
 		t.Errorf("left behind %v", left)
 	}
 }
+
+// The exclude setting as a user writes it, with a space after the comma, leaves out both
+// projects, though wiki.sh passes it already split and joined (code review L53).
+func TestRunExcludesAListWithSpaces(t *testing.T) {
+	dir := t.TempDir()
+	wikis := filepath.Join(dir, "wikis")
+	sessions := filepath.Join(dir, "projects", "p")
+	for _, d := range []string{wikis, sessions} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var recs string
+	for _, p := range []string{"alpha", "beta", "gamma"} {
+		// A folder that isn't there, under the test's own: one that is would be read, and
+		// git run in it.
+		recs += `{"type":"user","timestamp":"2026-11-03T15:00:00.000Z","cwd":"` + filepath.Join(dir, "none", p) + `","sessionId":"s` + p +
+			`","message":{"role":"user","content":"work on ` + p + `"}}` + "\n"
+	}
+	if err := os.WriteFile(filepath.Join(sessions, "a.jsonl"), []byte(recs), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(dir, "backfill.md")
+	o := Options{Transcripts: filepath.Join(dir, "projects"), Start: "2026-11-01", End: "2026-11-05",
+		DayStarts: "04:00", Wikis: wikis, Exclude: "alpha, beta", Out: out, Brain: filepath.Join(dir, "none")}
+	if _, err := Run(o); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(out)
+	if !strings.Contains(string(b), "[gamma]") || strings.Contains(string(b), "[alpha]") || strings.Contains(string(b), "[beta]") {
+		t.Errorf("with alpha, beta excluded, the digest is:\n%s", b)
+	}
+}
