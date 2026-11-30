@@ -549,12 +549,23 @@ def lock_take(path):
         # yes to two at once (the Rust coreutils): the claim is what one only gets.
         try:
             os.mkdir(folder)
-            os.close(os.open(os.path.join(folder, "held"), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o666))
-            return folder
         except FileExistsError:
             pass
         except OSError:
             return None
+        else:
+            try:
+                os.close(os.open(os.path.join(folder, "held"), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o666))
+                return folder
+            except FileExistsError:
+                pass
+            except OSError:
+                # A folder that takes no file: not left behind with no claim, to be waited on.
+                try:
+                    os.rmdir(folder)
+                except OSError:
+                    pass
+                return None
         # As wiki.sh does, at once: a folder that can't be written, as in a sandbox, where a
         # lock left there can never be removed, or a file or a link in the lock's place.
         try:
@@ -566,22 +577,34 @@ def lock_take(path):
         except OSError:
             pass
         if looked % 10 == 0 and lock_stale(folder):
+            # The takeover's folder holds a claim too, as state_takeover's does in wiki.sh: a
+            # Bash command whose mkdir says yes to two at once otherwise held it beside this one.
+            got = False
             try:
                 os.mkdir(take)
+                try:
+                    os.close(os.open(os.path.join(take, "held"), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o666))
+                    got = True
+                except OSError:
+                    # Another's claim keeps it; an empty one goes, as dir_take does.
+                    try:
+                        os.rmdir(take)
+                    except OSError:
+                        pass
             except OSError:
                 if lock_stale(take):
                     try:
                         lock_drop(take)
                     except OSError:
                         pass
-            else:
+            if got:
                 try:
                     if lock_stale(folder):
                         lock_drop(folder)
                 except OSError:
                     pass
                 try:
-                    os.rmdir(take)
+                    lock_drop(take)
                 except OSError:
                     pass
                 looked += 1

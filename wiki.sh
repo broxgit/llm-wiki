@@ -993,11 +993,17 @@ STATE_LOCK_STALE=30
 # folder is there, makes it, and when making fails because a second command made it in between,
 # answers yes all the same, so two at once both "made" it: two journal settings set at once lost
 # one in CI on Ubuntu 26.04 (2026-11-30), both commands exiting 0. The claim is a file in the
-# folder, made by bash itself with noclobber, which the kernel gives to one only.
+# folder, made by bash itself with noclobber, which the kernel gives to one only. A claim that
+# fails takes away the folder if it is still empty: where a folder can be made and a file in it
+# can't, as some sandboxes answer, it was left with no claim, and waited on until it was stale.
+# One another claimed is never empty, so it stays. Every lock made of a folder takes it this way:
+# the state files', the compile lock's guard, the sync lock and an extension's run.
 # dir_give <folder>: give it back, or remove one left behind.
 dir_take() {
   mkdir "$1" 2>/dev/null || return 1
-  ( set -C; : > "$1/held" ) 2>/dev/null
+  ( set -C; : > "$1/held" ) 2>/dev/null && return 0
+  rmdir "$1" 2>/dev/null || true
+  return 1
 }
 dir_give() {
   rm -f "$1/held" 2>/dev/null || true
@@ -3267,7 +3273,7 @@ lock_odd() {
 }
 # lock_in_way <path> <what it is>: the error for something in a guard folder's place.
 lock_in_way() {
-  printf '%s is in the way of the compile lock: it is %s, where a session makes an empty folder for a moment. Nothing was written. Do: remove it, then try again' "$(tilde "$1")" "$2"
+  printf '%s is in the way of the compile lock: it is %s, where a session makes a folder for a moment. Nothing was written. Do: remove it, then try again' "$(tilde "$1")" "$2"
 }
 
 # lock_write <wiki root> <function> [<arg>...]: run the function, which reads the compile
@@ -3275,8 +3281,8 @@ lock_in_way() {
 # write to the lock goes through here: a take, a renew, a release, unlock, and a background
 # run freeing its own. Taking the lock was a read, a write and a read back, and two sessions
 # that both read "free" each read their own line back: of 30 takes started at once, 2 to 4
-# were told "locked:" (code review M12). mkdir is one step, so only one process holds the
-# folder. The function runs in a subshell, so an exit or a die in it ends only that, and the
+# were told "locked:" (code review M12). dir_take makes the folder and its claim, which only
+# one process gets. The function runs in a subshell, so an exit or a die in it ends only that, and the
 # folder is given back either way. A folder held for a minute is a killed process's, and
 # lock_takeover removes it. Fails with LOCK_BUSY when another process held the folder for two
 # seconds, and otherwise with the function's own exit code.
@@ -3292,7 +3298,7 @@ lock_write() {
   if [ -L "$root/.compile-lock" ]; then
     ( die "$(tilde "$root/.compile-lock") is a link, and the compile lock is a plain file of the wiki's own. Nothing was written through it. Do: remove the link, then try again" ) || return 1
   fi
-  while ! mkdir "$g" 2>/dev/null; do
+  while ! dir_take "$g"; do
     if [ ! -w "$root" ]; then ( "$@" ) || rc=$?; return "$rc"; fi
     if odd="$(lock_odd "$g")"; then ( die "$(lock_in_way "$g" "$odd")" ) || return 1; fi
     if [ ! -d "$g" ]; then
@@ -3309,7 +3315,7 @@ lock_write() {
     sleep 0.1
   done
   ( "$@" ) || rc=$?
-  rmdir "$g" 2>/dev/null || true
+  dir_give "$g"
   return "$rc"
 }
 
@@ -3318,18 +3324,19 @@ lock_write() {
 # at the guard's age again there. Two that both found it stale removed it in turn, the second
 # removing the fresh one the first had just made, and both went on to write. One left by a
 # process killed in the moment it held .compile-lock.take is removed after a minute too.
+# Each folder holds its claim, held, and nothing else: anything more in the guard is named.
 lock_takeover() {
   local root="$1" g="$1/.compile-lock.d" t="$1/.compile-lock.take" odd
-  if ! mkdir "$t" 2>/dev/null; then
+  if ! dir_take "$t"; then
     if odd="$(lock_odd "$t")"; then ( die "$(lock_in_way "$t" "$odd")" ) || return 1; fi
-    if [ -d "$t" ] && lock_stale "$t"; then rmdir "$t" 2>/dev/null || true; fi
+    if [ -d "$t" ] && lock_stale "$t"; then dir_give "$t"; fi
     return 0
   fi
-  if [ -d "$g" ] && [ ! -L "$g" ] && lock_stale "$g" && ! rmdir "$g" 2>/dev/null; then
-    rmdir "$t" 2>/dev/null || true
+  if [ -d "$g" ] && [ ! -L "$g" ] && lock_stale "$g" && ! { rm -f "$g/held" 2>/dev/null; rmdir "$g" 2>/dev/null; }; then
+    dir_give "$t"
     ( die "$(lock_in_way "$g" "a folder with something in it")" ) || return 1
   fi
-  rmdir "$t" 2>/dev/null || true
+  dir_give "$t"
 }
 
 # lock_now: the time for a lock's line, or a die. With set -e off inside lock_write's
@@ -4019,49 +4026,50 @@ cmd_log() {
 }
 
 # sync_lock <dir>: wait for any other session's sync of this collection, then hold
-# the lock until this process exits. A lock left for over five minutes is stale.
+# the lock until this process exits. A lock left for over five minutes is stale. The lock is
+# taken with dir_take and given back with dir_give, as every lock made of a folder is.
 sync_lock() {
   local d="$1" n=0
   [ -n "$d" ] && [ "$d" != /llm-wiki-sync.lock ] || return 0
-  while ! mkdir "$d" 2>/dev/null; do
+  while ! dir_take "$d"; do
     # Can't create it at all: .git isn't writable here, and git will say so itself.
     [ -d "$d" ] || return 0
-    if [ -n "$(find "$d" -maxdepth 0 -mmin +5 2>/dev/null)" ]; then rmdir "$d" 2>/dev/null || true; continue; fi
+    if [ -n "$(find "$d" -maxdepth 0 -mmin +5 2>/dev/null)" ]; then dir_give "$d"; continue; fi
     n=$((n + 1))
     [ "$n" -le 60 ] || die "another session has been syncing this collection for a minute. Try again shortly."
     [ "$n" -ne 1 ] || echo "waiting for another session's sync to finish..."
     sleep 1
   done
   # shellcheck disable=SC2064
-  trap "rmdir '$d' 2>/dev/null || true" EXIT
+  trap "dir_give '$d'" EXIT
 }
 
 # sync_lock_try <dir> <seconds>: take the sync lock for a moment, as session start and
 # update do around their pull, or fail when another session still holds it after that long.
-# The caller gives it back with rmdir.
+# The caller gives it back with sync_lock_back.
 sync_lock_try() {
   local d="$1" n=0
   SYNC_TRY_LOCK=""
   [ -n "$d" ] && [ "$d" != /llm-wiki-sync.lock ] || return 0
-  while ! mkdir "$d" 2>/dev/null; do
+  while ! dir_take "$d"; do
     n=$((n + 1))
     [ "$n" -le "$2" ] || return 1
     # Can't be made at all, where .git isn't writable: there is nothing to hold, and git
     # says so itself. Looked at again a moment later, in case it was only just given back.
     if [ ! -d "$d" ]; then
-      mkdir "$d" 2>/dev/null && break
+      dir_take "$d" && break
       [ -d "$d" ] || return 0
     fi
-    if [ -n "$(find "$d" -maxdepth 0 -mmin +5 2>/dev/null)" ]; then rmdir "$d" 2>/dev/null || true; fi
+    if [ -n "$(find "$d" -maxdepth 0 -mmin +5 2>/dev/null)" ]; then dir_give "$d"; fi
     sleep 1
   done
   # Given back at exit too, if this run ends before it gets there. Only a lock this run made.
   SYNC_TRY_LOCK="$d"
-  trap '[ -z "$SYNC_TRY_LOCK" ] || rmdir "$SYNC_TRY_LOCK" 2>/dev/null || true' EXIT
+  trap '[ -z "$SYNC_TRY_LOCK" ] || dir_give "$SYNC_TRY_LOCK"' EXIT
 }
 SYNC_TRY_LOCK=""
 sync_lock_back() {
-  [ -z "$SYNC_TRY_LOCK" ] || rmdir "$SYNC_TRY_LOCK" 2>/dev/null || true
+  [ -z "$SYNC_TRY_LOCK" ] || dir_give "$SYNC_TRY_LOCK"
   SYNC_TRY_LOCK=""
 }
 
@@ -5147,7 +5155,7 @@ cmd_sync() {
   SYNC_REPO=""
   SYNC_LOCK=""
   sync_do "$@"
-  [ -z "$SYNC_LOCK" ] || rmdir "${SYNC_LOCK:?}" 2>/dev/null || true
+  [ -z "$SYNC_LOCK" ] || dir_give "${SYNC_LOCK:?}"
   [ -z "$SYNC_REPO" ] || ext_sync_event "$SYNC_REPO" "$SYNC_PATH" "$SYNC_ROOT" "$SYNC_BEFORE" || true
 }
 
@@ -12866,8 +12874,9 @@ ext_run() {
   # Not set up, or missing what it is written in: `wiki status` says so, with the fix.
   if ! ext_ready "$n" >/dev/null; then echo "$n: not set up"; return 0; fi
   # A run that died without tidying up: nothing lasts past the time limit.
-  [ -z "$(find "$dir/$key.running" -maxdepth 0 -mmin "+$((EXT_EVENT_SECONDS / 60 + 2))" 2>/dev/null)" ] || rmdir "${dir:?}/${key:?}.running" 2>/dev/null || true
-  mkdir "$dir/$key.running" 2>/dev/null || { echo "$n: already running"; return 0; }
+  [ -z "$(find "$dir/$key.running" -maxdepth 0 -mmin "+$((EXT_EVENT_SECONDS / 60 + 2))" 2>/dev/null)" ] || dir_give "${dir:?}/${key:?}.running"
+  # Taken with dir_take, as every lock made of a folder is: mkdir alone can say yes to two at once.
+  dir_take "$dir/$key.running" || { echo "$n: already running"; return 0; }
   while :; do
     if [ "$ev" = sync ]; then
       mv "$dir/$key.next" "$dir/$key.taken" 2>/dev/null || break
@@ -12908,7 +12917,7 @@ ext_run() {
     echo "$n: $state"
     [ "$ev" = sync ] || break
   done
-  rmdir "${dir:?}/${key:?}.running" 2>/dev/null || true
+  dir_give "${dir:?}/${key:?}.running"
 }
 
 # ext_launch <name> <event> [wiki]: start a run that outlives this process.
