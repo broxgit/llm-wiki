@@ -20,6 +20,30 @@ func write(t *testing.T, path, text string) {
 	}
 }
 
+// The notes that wait, by name, where the copies of "is it compiled" used to differ:
+// a source line with spaces at its end, a folder in raw/, and a dot in a note's name
+// (code review L14).
+func TestPendingNamesOddCases(t *testing.T) {
+	dir := wiki(t, t.TempDir(), "w", "28")
+	// v1.md and v1.2-notes are compiled. A cut at the last dot would read v1.3-waits as v1
+	// and call it compiled too, on either side.
+	write(t, dir+"/log.md", "# Log\n\n## ingest\n- source: raw/2026-01-01-trail.md \n- source: raw/2026-01-01-crlf.md\r\n- source: raw/2026-01-01-v1.2-notes\n- source: raw/2026-01-01-v1.md\n- source: raw/2026-01-01-a.b.md\n")
+	for _, n := range []string{"2026-01-01-trail.md", "2026-01-01-crlf.md", "2026-01-01-v1.2-notes", "2026-01-01-a.b.md", "2026-01-01-v1.3-waits", "2026-01-01-plain.md", "2026-01-01-quoted.md", "2026-01-01-inline.md"} {
+		write(t, dir+"/raw/"+n, "x\n")
+	}
+	write(t, dir+"/raw/2026-01-01-folder/x.md", "x\n")
+	// Sources in single quotes, one a line and on the line itself.
+	write(t, dir+"/wiki/q.md", "---\ntitle: Q\nsources:\n  - 'raw/2026-01-01-quoted.md'\n---\n# Q\n")
+	write(t, dir+"/wiki/i.md", "---\ntitle: I\nsources: ['raw/2026-01-01-inline.md']\n---\n# I\n")
+	got, err := PendingNames(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"2026-01-01-plain.md", "2026-01-01-v1.3-waits"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("waiting: %q, want %q", got, want)
+	}
+}
+
 // wiki makes a wiki with a handbook of a version ("" for none), an index and a log.
 func wiki(t *testing.T, root, name, version string) string {
 	t.Helper()

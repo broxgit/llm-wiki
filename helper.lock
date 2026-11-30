@@ -3,8 +3,8 @@
 # downloads the helper and keeps it only if it matches. scripts/helper.sh writes this
 # file: run `scripts/helper.sh lock` after changing anything under cmd/ or internal/.
 toolchain go1.26.3
-source 4e0e820ed44f
-darwin-arm64 bb4c41c5a8f5757f02b04b0d944503e897ea67e309f3b516f29406c3cb5cdeb3
-darwin-amd64 9c0f87803e03fa4f9962afb6c15b98f1fd5adf8db2e02df6c8ce6513de41d15b
-linux-amd64 50f537718bdfb9e62836e04067c06da653e283b0b215ba1f31952834d8ceeb07
-linux-arm64 8f35e0da8704b7b6e32611623becc5d442ff4de2d9081cb036636f6be30a5444
+source 34743eeaacb6
+darwin-arm64 db15b15e165bae4b14cedaba90c6ecda870dc4296c391673a335e32a0780ef55
+darwin-amd64 ab6e1ee4b6f2caec03edaec7a06258da94bbcd0954b91e3ae427e79b1048c9f7
+linux-amd64 a2d3fa99fa996898ae6d38952c72847891de33dc08ba4fe02933f54f9abb7dd9
+linux-arm64 5cd38a4068479f1c49ec48089f70df078efc38e4c2ea2d91824628dc8f3187f6

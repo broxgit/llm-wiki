@@ -427,9 +427,10 @@ func (s *Server) statsLog(folder, wiki, result, word string) {
 // tipUsed is wiki.sh's record_use for one command: today's date against used:<command>
 // in the tips file, in place of an older one, so the tip about that command stops.
 // Bookkeeping only: nothing may fail because it can't be written. It holds the file's lock,
-// as tip_set does in wiki.sh (state_locked --try): the folder <file>.lock.d, given up at once
-// when another holds it, and taken over when 30 seconds old. A mute written while this
-// rewrote the file was lost.
+// as tip_set does in wiki.sh (state_locked --try): the folder <file>.lock.d and a claim
+// file, held, made inside it only if it isn't there, since the mkdir of some systems says
+// yes to two at once. It is given up at once when another holds it, and taken over when 30
+// seconds old. A mute written while this rewrote the file was lost.
 func (s *Server) tipUsed(command string) {
 	if s.Tips == "" {
 		return
@@ -441,8 +442,19 @@ func (s *Server) tipUsed(command string) {
 			return
 		}
 	}
-	defer os.Remove(lock)
+	held, err := os.OpenFile(lock+"/held", os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o666)
+	if err != nil {
+		return // another holds it
+	}
+	_ = held.Close()
+	defer lockRelease(lock)
 	s.tipWrite("used:" + command)
+}
+
+// lockRelease is wiki.sh's release: the claim file, then the folder.
+func lockRelease(lock string) {
+	_ = os.Remove(lock + "/held")
+	_ = os.Remove(lock)
 }
 
 // lockStale is wiki.sh's state_stale: a lock folder 30 seconds old, which no rewrite takes.
@@ -460,12 +472,16 @@ func lockTakeover(lock string) bool {
 	take := strings.TrimSuffix(lock, ".d") + ".take"
 	if os.Mkdir(take, 0o777) != nil {
 		if lockStale(take) {
-			_ = os.Remove(take)
+			lockRelease(take)
 		}
 		return false
 	}
 	defer os.Remove(take)
-	return lockStale(lock) && os.Remove(lock) == nil
+	if !lockStale(lock) {
+		return false
+	}
+	_ = os.Remove(lock + "/held")
+	return os.Remove(lock) == nil
 }
 
 func (s *Server) tipWrite(key string) {

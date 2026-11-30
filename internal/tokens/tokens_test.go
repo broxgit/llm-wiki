@@ -3,6 +3,7 @@ package tokens
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -91,5 +92,43 @@ func TestRunFailsOnATranscriptItCannotRead(t *testing.T) {
 	}
 	if out, err := Run(opts); err == nil {
 		t.Errorf("Run left an unreadable transcript out and printed:\n%s", out)
+	}
+}
+
+// The exclude setting as a user writes it, with a space after the comma, leaves out both
+// projects, though wiki.sh passes it already split and joined (code review L53).
+func TestRunExcludesAListWithSpaces(t *testing.T) {
+	dir := t.TempDir()
+	wikis := t.TempDir()
+	now := time.Now().UTC().Format("2006-01-02T15:04:05Z")
+	var lines string
+	for _, p := range []string{"alpha", "beta", "gamma"} {
+		if err := os.MkdirAll(filepath.Join(wikis, p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(wikis, p, "AGENTS.md"), []byte("x\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		// A folder that isn't there, under the test's own: one that is would be read, and
+		// git run in it.
+		lines += `{"type":"assistant","timestamp":"` + now + `","cwd":"` + filepath.Join(dir, "none", p) + `","sessionId":"s` + p +
+			`","message":{"id":"m` + p + `","usage":{"input_tokens":1000,"output_tokens":10}}}` + "\n"
+	}
+	p := filepath.Join(dir, "proj", "a.jsonl")
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte(lines), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// A range of three days round today, so the day a report starts at 04:00 is in it.
+	from := time.Now().AddDate(0, 0, -1).Format("2006-01-02")
+	to := time.Now().AddDate(0, 0, 1).Format("2006-01-02")
+	out, err := Run(Options{Transcripts: dir, Start: from, End: to, DayStarts: "04:00", Wikis: wikis, Exclude: "alpha, beta"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "| gamma |") || strings.Contains(out, "| alpha |") || strings.Contains(out, "| beta |") {
+		t.Errorf("with alpha, beta excluded:\n%s", out)
 	}
 }

@@ -58,8 +58,10 @@ func Run(o Options) (string, error) {
 		return "", err
 	}
 	var excl []*regexp.Regexp
+	// wiki.sh passes the setting as comma_list reads it, and the spaces round an item
+	// are taken off here too, as the Python's split does.
 	for _, g := range strings.Split(o.Exclude, ",") {
-		if g != "" {
+		if g = strings.Trim(g, " "); g != "" {
 			excl = append(excl, pyos.Glob(g))
 		}
 	}

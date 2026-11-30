@@ -381,7 +381,10 @@ build_helper() {
   printf '#!/bin/sh\n[ "$1" = protocol ] && { sed -n "s/^GO_PROTOCOL=//p" "%s"; exit 0; }\nexit 1\n' "$W" > "$T/bin/broken-helper"
   # And one that works, and notes each command it was run for in $T/helper-ran.
   printf '#!/bin/sh\necho "$1" >> "%s"\nexec "%s" "$@"\n' "$T/helper-ran" "$T/bin/llm-wiki" > "$T/bin/spy-helper"
-  chmod +x "$T/bin/stale-helper" "$T/bin/broken-helper" "$T/bin/spy-helper"
+  # And one that notes how each command ended, "<command> <exit code>", in $T/helper-rc:
+  # proof the helper answered, where wiki.sh would fall back without a word.
+  printf '#!/bin/sh\n"%s" "$@"\nrc=$?\necho "$1 $rc" >> "%s"\nexit $rc\n' "$T/bin/llm-wiki" "$T/helper-rc" > "$T/bin/rc-helper"
+  chmod +x "$T/bin/stale-helper" "$T/bin/broken-helper" "$T/bin/spy-helper" "$T/bin/rc-helper"
 }
 
 if section "Collection"; then
@@ -1343,6 +1346,51 @@ case "$out" in *"Run \`$W upgrade --all\`, commit and push"*|*", behind v"*) bad
 out="$("$W" start demo 2>&1)"
 case "$out" in *"handbook:"*) bad "a current handbook says nothing" "$out" ;; *) ok "a current handbook says nothing" ;; esac
 rm -r "$WIKIS_DIR/behindw"
+# One answer to "is it compiled" from pending, status, lint and the helper's status (code
+# review L14, T8). Each wiki of this collection holds one of the odd cases and at most one
+# note, so a wiki that counts one waiting names that note.
+C8="$T/compiled-cases"; rm -rf "$C8"
+t8wiki() { # <wiki> <the note in raw/, or ""> <log.md's source lines, for printf %b>
+  mkdir -p "$C8/$1/raw" "$C8/$1/wiki/sources"
+  printf '# AGENTS.md\n\nHandbook version %s.\n' "$TV" > "$C8/$1/AGENTS.md"; printf '# Index\n' > "$C8/$1/index.md"
+  printf '# Log\n\n## [2026-01-01] ingest | x\n%b' "$3" > "$C8/$1/log.md"
+  [ -z "$2" ] || printf 'Captured: 2026-01-01\n\nA note.\n' > "$C8/$1/raw/$2"
+}
+t8wiki trailing-space 2026-01-01-000001-a.md '- source: raw/2026-01-01-000001-a.md \n'
+t8wiki carriage-return 2026-01-01-000001-a.md '- source: raw/2026-01-01-000001-a.md\r\n'
+t8wiki folder "" ''; mkdir "$C8/folder/raw/2026-01-01-000001-dir"; printf 'x\n' > "$C8/folder/raw/2026-01-01-000001-dir/a.md"
+t8wiki sources-only 2026-01-01-000001-a.md ''; printf -- '---\ntitle: A\nsources: [raw/2026-01-01-000001-a.md]\n---\n# A\n' > "$C8/sources-only/wiki/a.md"
+t8wiki two-dots 2026-01-01-000001-a.b.md '- source: raw/2026-01-01-000001-a.b.md\n'
+t8wiki dot-no-extension 2026-11-15-v1.2-notes '- source: raw/2026-11-15-v1.2-notes\n'
+t8wiki summary-page 2026-01-01-000001-a.md ''; printf '# A\n' > "$C8/summary-page/wiki/sources/2026-01-01-000001-a.md"
+t8wiki single-quoted 2026-01-01-000001-a.md ''; printf -- "---\ntitle: A\nsources:\n  - 'raw/2026-01-01-000001-a.md'\n---\n# A\n" > "$C8/single-quoted/wiki/a.md"
+t8wiki single-quoted-inline 2026-01-01-000001-a.md ''; printf -- "---\ntitle: A\nsources: ['raw/2026-01-01-000001-a.md']\n---\n# A\n" > "$C8/single-quoted-inline/wiki/a.md"
+t8wiki waits 2026-01-01-000001-a.md ''
+t8wiki dot-waits 2026-11-15-v1.2-notes ''
+# Waits beside two compiled notes with the same text before a dot: a cut at the last dot,
+# on either side, would call it compiled.
+t8wiki dot-beside 2026-11-15-v1.2-notes '- source: raw/2026-11-15-v1.0-other\n- source: raw/2026-11-15-v1.md\n'
+# t8note <wiki>...: wiki/note for the note in each wiki's raw/.
+t8note() { local w f; for w in "$@"; do for f in "$C8/$w/raw/"*; do [ ! -f "$f" ] || printf '%s/%s\n' "$w" "${f##*/}"; done; done; }
+t8want="$(t8note dot-beside dot-waits waits)"
+t8pending="$(for d in "$C8"/*/; do w="${d%/}"; w="${w##*/}"; WIKIS_DIR="$C8" LLM_WIKI_NO_GO=1 "$W" pending "$w" 2>&1 | sed -n "s#^raw/\([^ ]*\)  .*#$w/\1#p"; done)"
+[ "$t8pending" = "$t8want" ] && ok "pending names the notes that wait, and only those, in the odd cases" || bad "pending names the notes that wait, and only those, in the odd cases" "$t8pending"
+t8lint="$(WIKIS_DIR="$C8" LLM_WIKI_NO_GO=1 "$W" lint --all 2>&1)"
+# shellcheck disable=SC2046
+[ "$(t8note $(printf '%s\n' "$t8lint" | awk '/^== / { w = $2; sub(/:$/, "", w) } /^  notes waiting to be compiled \(/ { print w }'))" = "$t8want" ] && ok "lint finds the same notes waiting" || bad "lint finds the same notes waiting" "$t8lint"
+t8status="$(WIKIS_DIR="$C8" LLM_WIKI_NO_GO=1 "$W" status 2>&1)"
+# shellcheck disable=SC2046
+[ "$(t8note $(printf '%s\n' "$t8status" | awk '$1 == "WIKI" { on = 1; next } on && NF == 0 { exit } on && $3 != "0" { print $1 }'))" = "$t8want" ] && ok "status counts the same notes waiting" || bad "status counts the same notes waiting" "$t8status"
+[ -x "$T/bin/llm-wiki" ] || ! command -v go >/dev/null 2>&1 || build_helper >/dev/null 2>&1
+if [ -x "$T/bin/llm-wiki" ]; then
+  t8go="$(WIKIS_DIR="$C8" LLM_WIKI_NO_GO="" LLM_WIKI_GO="$T/bin/llm-wiki" "$W" status 2>&1)"
+  # shellcheck disable=SC2046
+  [ "$(t8note $(printf '%s\n' "$t8go" | awk '$1 == "WIKI" { on = 1; next } on && NF == 0 { exit } on && $3 != "0" { print $1 }'))" = "$t8want" ] && ok "and so does the helper's status" || bad "and so does the helper's status" "$t8go"
+  check "and the helper answers for this collection, with no fall back to the Bash" "$T/bin/llm-wiki" status --wikis "$C8" --template-version "$TV" --wiki-cmd wiki
+else
+  skipped "the helper's status on the compiled cases (go isn't installed)"
+fi
+rm -rf "$C8"
 fi
 
 if section "Team skills"; then
@@ -1593,7 +1641,28 @@ if command -v go >/dev/null 2>&1; then
   expect "and the same wiki use" "- demo: pages opened in 1 session(s)" env LLM_WIKI_GO="$T/bin/llm-wiki" "$W" report
   "$W" journal set exclude 'de*' >/dev/null
   [ "$(LLM_WIKI_NO_GO=1 "$W" report 2>&1)" = "$(LLM_WIKI_GO="$T/bin/llm-wiki" "$W" report 2>&1)" ] && ok "with a project excluded too" || bad "with a project excluded too"
+  # exclude as a user writes a list, with a space after the comma: both are left out and a
+  # third project stays (code review L53). Three projects of their own, named for wikis.
+  for p in exa exb exc; do mkdir -p "$WIKIS_DIR/$p"; printf 'x\n' > "$WIKIS_DIR/$p/AGENTS.md"; done
+  for p in exa exb exc; do
+    printf '{"type":"assistant","timestamp":"%s","cwd":"%s","sessionId":"sx-%s","message":{"id":"mx-%s","usage":{"input_tokens":1000,"output_tokens":10}}}\n' "$now" "$T/no-such/$p" "$p" "$p"
+  done > "$HOME/.claude/projects/p1/sx.jsonl"
+  # extable <python|helper> <the report's part>: that part of the report from one of the two.
+  extable() {
+    if [ "$1" = python ]; then LLM_WIKI_NO_GO=1 "$W" report 2>&1; else LLM_WIKI_NO_GO="" LLM_WIKI_GO="$T/bin/rc-helper" "$W" report 2>&1; fi | sed -n "$2"
+  }
+  extab='/^## Tokens (Claude/,/^## What the wikis/p'
+  exo="$(extable python "$extab")"
+  [ "$(printf '%s\n' "$exo" | grep -c '^| ex[abc] |')" = 3 ] && ok "Claude's token table has the three projects with nothing excluded" || bad "Claude's token table has the three projects with nothing excluded" "$exo"
+  "$W" journal set exclude 'exa, exb' >/dev/null
+  for exwho in python helper; do
+    : > "$T/helper-rc"
+    exo="$(extable "$exwho" "$extab")"
+    case "$exo" in *"| exa |"*|*"| exb |"*) bad "exclude=a, b leaves both out of Claude's token table ($exwho)" "$exo" ;; *"| exc |"*) ok "exclude=a, b leaves both out of Claude's token table ($exwho)" ;; *) bad "exclude=a, b leaves both out of Claude's token table ($exwho)" "$exo" ;; esac
+  done
+  grep -qx 'report-tokens 0' "$T/helper-rc" && ok "and the helper answered, with no fall back to the Python" || bad "and the helper answered, with no fall back to the Python" "$(cat "$T/helper-rc")"
   "$W" journal set exclude "" >/dev/null
+  rm -f "$HOME/.claude/projects/p1/sx.jsonl"; rm -rf "$WIKIS_DIR/exa" "$WIKIS_DIR/exb" "$WIKIS_DIR/exc"
   [ "$(LLM_WIKI_NO_GO=1 "$W" report --since 2019-12-25 2>&1)" = "$(LLM_WIKI_GO="$T/bin/llm-wiki" "$W" report --since 2019-12-25 2>&1)" ] && ok "and over a longer range" || bad "and over a longer range"
   lacks "a helper built for another protocol is passed over" "STALE TABLE" env LLM_WIKI_GO="$T/bin/stale-helper" "$W" report
   expect "and the Python answers" "| demo | 2 | 3k | 3.0M | 2k | 3k |" env LLM_WIKI_GO="$T/bin/stale-helper" "$W" report
@@ -1633,6 +1702,10 @@ if command -v go >/dev/null 2>&1; then
   cclass "a plain grep of the collection" lookup Bash '{"command":"grep -r deploy '"$WIKIS_DIR"'/demo"}'
   cclass "a wiki command at the start of the line" upkeep Bash '{"command":"wiki capture x"}'
   cclass "a command that has nothing to do with the wikis" none Bash '{"command":"ls"}'
+  # The plugin's command, the path its session hook tells sessions to use.
+  cclass "the plugin's wiki find" lookup Bash '{"command":"~/.claude/plugins/data/x/bin/wiki find word"}'
+  cclass "the plugin's wiki capture" upkeep Bash '{"command":"~/.claude/plugins/data/x/bin/wiki capture demo x"}'
+  cclass "the plugin's wiki sync" upkeep Bash '{"command":"~/.claude/plugins/data/x/bin/wiki sync"}'
   rm -rf "$HOME/.claude/projects"; mv "$HOME/.claude/projects.keep" "$HOME/.claude/projects"
   # The Gemini table, on conversations with its edge cases. Each folder is one conversation.
   gconv() { GF="$HOME/.gemini/antigravity/brain/$1/.system_generated/logs/transcript_full.jsonl"; mkdir -p "${GF%/*}"; : > "$GF"; }
@@ -1685,6 +1758,16 @@ if command -v go >/dev/null 2>&1; then
   done
   "$W" journal set exclude 'oth*, de*,de*' >/dev/null
   [ "$(LLM_WIKI_NO_GO=1 "$W" report 2>&1)" = "$(LLM_WIKI_GO="$T/bin/llm-wiki" "$W" report 2>&1)" ] && ok "and with projects excluded" || bad "and with projects excluded"
+  # exclude as a user writes a list, with a space after the comma: both are left out and
+  # the third row stays (code review L53). The fixture's rows are demo, global and other folders.
+  gtab='/^## Tokens (Gemini/,/^## What the wikis/p'
+  "$W" journal set exclude 'global, demo' >/dev/null
+  for exwho in python helper; do
+    : > "$T/helper-rc"
+    exo="$(extable "$exwho" "$gtab")"
+    case "$exo" in *"| demo |"*|*"| global |"*) bad "exclude=a, b leaves both out of the Gemini token table ($exwho)" "$exo" ;; *"| other folders |"*) ok "exclude=a, b leaves both out of the Gemini token table ($exwho)" ;; *) bad "exclude=a, b leaves both out of the Gemini token table ($exwho)" "$exo" ;; esac
+  done
+  grep -qx 'report-tokens-gemini 0' "$T/helper-rc" && ok "and the helper answered for Gemini, with no fall back to the Python" || bad "and the helper answered for Gemini, with no fall back to the Python" "$(cat "$T/helper-rc")"
   "$W" journal set exclude '*' >/dev/null
   expect "excluding them all says so" "No Gemini conversations in this range." env LLM_WIKI_GO="$T/bin/llm-wiki" "$W" report
   "$W" journal set exclude "" >/dev/null
@@ -1722,6 +1805,10 @@ if command -v go >/dev/null 2>&1; then
   gclass "a plain cat of the collection" lookup run_command '{"CommandLine":"cat '"$WIKIS_DIR"'/demo/index.md"}'
   gclass "an MCP wiki_capture call" upkeep mcp_llm-wiki_wiki_capture '{}'
   gclass "a read outside the collection" none read_file '{"Path":"'"$T"'/projects/web/x.ts"}'
+  gclass "the plugin's wiki find" lookup run_command '{"CommandLine":"~/.claude/plugins/data/x/bin/wiki find word"}'
+  gclass "the plugin's wiki capture" upkeep run_command '{"CommandLine":"~/.claude/plugins/data/x/bin/wiki capture demo x"}'
+  gclass "the plugin's wiki sync" upkeep run_command '{"CommandLine":"~/.claude/plugins/data/x/bin/wiki sync"}'
+  gclass "a wiki command at the start of the line" upkeep run_command '{"CommandLine":"wiki capture x"}'
   rm -rf "$HOME/.gemini"; mv "$HOME/.gemini.keep" "$HOME/.gemini"
   # Steps the Python must judge: the helper refuses them, and the report is what the Python makes of them.
   gconv conv-odd
@@ -1797,7 +1884,22 @@ if command -v go >/dev/null 2>&1; then
     "$W" journal set exclude "$bx" >/dev/null
     [ "$(LLM_WIKI_NO_GO=1 bf --since 2019-12-25)" = "$(LLM_WIKI_GO="$T/bin/llm-wiki" bf --since 2019-12-25)" ] && ok "and with $bx excluded" || bad "and with $bx excluded"
   done
+  # exclude as a user writes a list, with a space after the comma: both are left out and
+  # the third project stays (code review L53).
+  mkdir -p "$BF/ex"
+  for p in exa exb exc; do brec user 25 "$T/bf-none/$p" "sx-$p" main '{"role":"user","content":"work on '"$p"'"}'; done > "$BF/ex/x.jsonl"
+  bout="$(LLM_WIKI_NO_GO=1 bf --since 2026-01-14 --until 2026-01-17)"
+  case "$bout" in *"[exa]"*) case "$bout" in *"[exb]"*) case "$bout" in *"[exc]"*) bout=3 ;; esac ;; esac ;; esac
+  [ "$bout" = 3 ] && ok "the backfill has the three projects with nothing excluded" || bad "the backfill has the three projects with nothing excluded" "$bout"
+  "$W" journal set exclude "exa, exb" >/dev/null
+  for bwho in python helper; do
+    : > "$T/helper-rc"
+    if [ "$bwho" = python ]; then bout="$(LLM_WIKI_NO_GO=1 bf --since 2026-01-14 --until 2026-01-17)"; else bout="$(LLM_WIKI_NO_GO="" LLM_WIKI_GO="$T/bin/rc-helper" bf --since 2026-01-14 --until 2026-01-17)"; fi
+    case "$bout" in *"[exa]"*|*"[exb]"*) bad "exclude=a, b leaves both out of the backfill ($bwho)" "$bout" ;; *"[exc]"*) ok "exclude=a, b leaves both out of the backfill ($bwho)" ;; *) bad "exclude=a, b leaves both out of the backfill ($bwho)" "$bout" ;; esac
+  done
+  grep -qx 'journal-backfill 0' "$T/helper-rc" && ok "and the helper answered for the backfill, with no fall back to the Python" || bad "and the helper answered for the backfill, with no fall back to the Python" "$(cat "$T/helper-rc")"
   "$W" journal set exclude "" >/dev/null
+  rm -rf "$BF/ex"
   : > "$T/helper-ran"
   printf '#!/bin/sh\n[ "$1" = protocol ] || echo "$1" >> "%s"\nexec "%s" "$@"\n' "$T/helper-ran" "$T/bin/llm-wiki" > "$T/bin/bf-spy-helper"
   chmod +x "$T/bin/bf-spy-helper"
@@ -1825,6 +1927,38 @@ if command -v go >/dev/null 2>&1; then
   rm -rf "$HOME/.gemini"
 else
   skipped "the Go helper against the Python (go isn't installed)"
+fi
+# The rule for what a command did to the wikis has three copies, held to one table.
+check "wiki.sh has the two Python copies of the wiki-use rule" test "$(grep -c '^# wiki-use rule {$' "$W")" = 2
+for n in 1 2; do
+  awk -v n="$n" '$0 == "# wiki-use rule }" { on = 0 } on { print } $0 == "# wiki-use rule {" && ++k == n { on = 1 }' "$W" > "$T/wiki-use-$n.py"
+  wuo="$(python3 - "$T/wiki-use-$n.py" "$REPO/tests/wiki-use-cases.tsv" <<'PY' 2>&1
+import os, re, sys
+wikis, wikis_real = "/w/wikis", "/w/real/wikis"
+exec(open(sys.argv[1]).read())
+rows = 0
+for line in open(sys.argv[2]).read().split("\n"):
+    if not line or line.startswith("#"):
+        continue
+    want, cmd = line.split("\t", 1)
+    cmd = cmd.replace("\\n", "\n").replace("@WIKIS@", wikis).replace("@REAL@", wikis_real)
+    got = (wiki_kind("Bash", False, True, cmd) if wiki_cmd(cmd) else None) or "none"
+    rows += 1
+    if got != want:
+        print(f"{cmd!r} is {got}, the table says {want}")
+print(f"{rows} rows")
+PY
+)"
+  [ "$n" = 1 ] && copy="report_tokens_gemini" || copy="report_tokens"
+  # Only the count of rows, and at least 30 of them: any other line is a row the copy got wrong.
+  wun="${wuo% rows}"
+  case "$wun" in '' | *[!0-9]*) wun=0 ;; esac
+  [ "$wun" -ge 30 ] && ok "the wiki-use rule in $copy gives every answer in tests/wiki-use-cases.tsv" || bad "the wiki-use rule in $copy gives every answer in tests/wiki-use-cases.tsv" "$wuo"
+done
+if command -v go >/dev/null 2>&1; then
+  check "and so do classify and both its callers, in the Go" go test -C "$REPO" -count=1 -run '^TestWikiUseCases$' ./internal/tokens
+else
+  skipped "the Go copy of the wiki-use rule against its table (go isn't installed)"
 fi
 rm -f "$HOME/.claude/projects/p1/s2.jsonl"
 case "$out" in *"## What the wikis gained"*"- demo:"*"note(s) captured"*) ok "report lists what each wiki gained" ;; *) bad "report lists what each wiki gained" "$out" ;; esac
@@ -4143,7 +4277,28 @@ if [ -x "$T/bin/llm-wiki" ]; then
   "$W" journal set authors "" >/dev/null
   "$W" journal set exclude 'Z*' >/dev/null
   ssame "journal exclude set" "${SP[@]}"
+  # As a user writes a list, with a space after the comma: both are left out (code review L53).
+  "$W" journal set exclude 'named-*, Zeta' >/dev/null
+  out="$(LLM_WIKI_NO_GO=1 "$W" standup "${SP[@]}" 2>&1)"
+  case "$out" in *"named-remote"*|*"Zeta"*) bad "exclude=a, b leaves both out of the standup" "$out" ;; *"### plain"*) ok "exclude=a, b leaves both out of the standup" ;; *) bad "exclude=a, b leaves both out of the standup" "$out" ;; esac
+  ssame "exclude=a, b" "${SP[@]}"
+  : > "$T/helper-rc"
+  LLM_WIKI_NO_GO="" LLM_WIKI_GO="$T/bin/rc-helper" "$W" standup "${SP[@]}" >/dev/null 2>&1
+  grep -qx 'standup-activity 0' "$T/helper-rc" && ok "and the helper answered, with no fall back to the Bash" || bad "and the helper answered, with no fall back to the Bash" "$(cat "$T/helper-rc")"
   "$W" journal set exclude "" >/dev/null
+  # One name the start of another: the glob sorts llm-wiki/ before llm/ (code review L56).
+  for n in llm llm-wiki; do
+    mkdir -p "$WIKIS_DIR/$n/raw"; printf 'Handbook version 1.\n' > "$WIKIS_DIR/$n/AGENTS.md"; : > "$WIKIS_DIR/$n/index.md"
+    printf '# a note in %s\n' "$n" > "$WIKIS_DIR/$n/raw/2026-01-15-120000-note.md"
+    printf '# Log\n\n## 2026-01-15 ingest: in %s\n' "$n" > "$WIKIS_DIR/$n/log.md"
+  done
+  out="$(LLM_WIKI_NO_GO=1 "$W" standup "${SP[@]}" 2>&1)"
+  case "$out" in *"### llm-wiki"*"### llm"$'\n'*"- llm-wiki: 2026-01-15 ingest"*"- llm: 2026-01-15 ingest"*) ok "the Bash lists llm-wiki before llm in a standup" ;; *) bad "the Bash lists llm-wiki before llm in a standup" "$out" ;; esac
+  ssame "wikis named llm and llm-wiki, in the same order" "${SP[@]}"
+  : > "$T/helper-rc"
+  LLM_WIKI_NO_GO="" LLM_WIKI_GO="$T/bin/rc-helper" "$W" standup "${SP[@]}" >/dev/null 2>&1
+  grep -qx 'standup-activity 0' "$T/helper-rc" && ok "and the helper answered there, with no fall back to the Bash" || bad "and the helper answered there, with no fall back to the Bash" "$(cat "$T/helper-rc")"
+  rm -rf "$WIKIS_DIR/llm" "$WIKIS_DIR/llm-wiki"
   "$W" journal set code_dirs "$T/code-empty" >/dev/null
   ssame "no repositories at all" "${SP[@]}"
   "$W" journal set code_dirs "$S:$WIKIS_DIR" >/dev/null
@@ -4273,6 +4428,13 @@ for want in "lib owns go example.com/me/lib" "app owns npm @me/web (web/package.
 done
 case "$out" in *"app owns npm inner-only"*) bad "deps counts a nested repository under its own name" "$out" ;; *) ok "deps counts a nested repository under its own name" ;; esac
 case "$out" in *"github.com/other/thing"*) bad "deps lists only uses of your own repositories' packages" "$out" ;; *) ok "deps lists only uses of your own repositories' packages" ;; esac
+# exclude as a user writes a list, with a space after the comma: both are left out, and
+# the third repository stays (code review L53).
+case "$out" in *"inner owns npm inner-only"*"lib owns go"*|*"lib owns go"*"inner owns npm inner-only"*) ok "deps lists inner and lib with nothing excluded" ;; *) bad "deps lists inner and lib with nothing excluded" "$out" ;; esac
+"$W" journal set exclude 'inner, lib' >/dev/null
+out="$("$W" deps --all 2>&1)"
+case "$out" in *"lib owns"*|*"inner owns"*) bad "exclude=a, b leaves both repositories out of deps" "$out" ;; *"app owns npm @me/web"*) ok "exclude=a, b leaves both repositories out of deps" ;; *) bad "exclude=a, b leaves both repositories out of deps" "$out" ;; esac
+"$W" journal set exclude "" >/dev/null
 lacks "by default deps leaves out repositories no wiki covers" "example.com/me/lib" "$W" deps
 # One folder nobody may read, as an agent's sandbox has, used to end every command
 # that maps repositories to wikis: nothing printed, exit 1.
