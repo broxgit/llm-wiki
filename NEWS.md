@@ -10,6 +10,15 @@ Format: one `## YYYY-MM-DD: title` section per entry, newest first. The date is 
 - `exclude=a, b` leaves out both, from the report's token tables, `wiki journal backfill` and `wiki deps` as from a standup.
 - A note with a dot in its name, or a log line with a space at its end, no longer waits for ever: pending, status and lint agree.
 - The standup lists wikis in the same order whether the compiled helper is installed or not.
+## 2026-11-30: The report counts an evening's notes on the right day
+
+- `wiki report` counts a note on the day you took it, in your time and from `day_starts`. An evening's notes west of UTC were missed.
+- `wiki stats` and the report's lookups start on the right UTC date. A footer line says when log entries can take in a few hours more.
+- `wiki report` no longer stops at a wiki with no `log.md` or `raw/`. That wiki's line counts its notes and says what is missing.
+## 2026-11-30: Setup shows a remote without its token
+
+- `wiki setup`, `setup --list` and `setup --guide` show the remote without a token or password in its URL, so neither reaches the screen or an agent.
+- Typing the remote back as setup shows it keeps the one you have, token and all.
 
 ## 2026-11-30: Setup can change the remote, and the guide starts with the collection
 
