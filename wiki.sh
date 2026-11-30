@@ -998,7 +998,10 @@ state_locked() {
   shift
   while ! mkdir "$g" 2>/dev/null; do
     if [ ! -w "$dir" ]; then ( "$@" ) || rc=$?; rm -f "$f.tmp.$$" 2>/dev/null || true; return "$rc"; fi
-    if [ -L "$g" ] || { [ -e "$g" ] && [ ! -d "$g" ]; }; then return "$STATE_ODD"; fi
+    # One look each, at what only a link or a file answers yes to. Asked as "is it there" and then
+    # "is it a folder", a lock given back between the two passed for a file, and the change was
+    # refused (seen in CI, 2026-11-30, with a dozen commands at once).
+    if [ -L "$g" ] || [ -f "$g" ]; then return "$STATE_ODD"; fi
     if [ ! -d "$g" ]; then
       # Given back between the two looks, or can't be made though the folder says it can be
       # written, as some sandboxes answer. Five times running is no holder's timing.
