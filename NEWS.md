@@ -4,7 +4,7 @@ What's new in llm-wiki outside the handbook, written for the person using it. Ha
 
 Format: one `## YYYY-MM-DD: title` section per entry, newest first. The date is the day the entry is written, in UTC, and several entries can share a day. Each title is different. Under it, one line starting `- ` for each change a user would notice, four at most, and nothing else. Leave out what they wouldn't notice: the pull request has that. Add a `- Do:` line only when there is something for them to do. `wiki update` prints these as they are, so a long entry is a long update.
 
-## 2026-11-29: Setup can change the remote, and the guide starts with the collection
+## 2026-11-30: Setup can change the remote, and the guide starts with the collection
 
 - `wiki setup git` asks whether to change a remote that is already set. No is the default, and Enter or `-` keeps it.
 - When the push check finds you can read the remote but not push to it, setup asks for another account or key there and then.
