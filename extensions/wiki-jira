@@ -106,7 +106,9 @@ Jira's own settings go in {CONFIG}:
              projects in a terminal.
 The environment wins over the files: JIRA_URL, JIRA_EMAIL, JIRA_API_TOKEN, JIRA_PROJECTS,
 JIRA_AUTO_CLOSE, JIRA_DONE_STATUSES, and for every Atlassian extension ATLASSIAN_SITE,
-ATLASSIAN_EMAIL and ATLASSIAN_API_TOKEN, which Jira's own names win over.
+ATLASSIAN_EMAIL and ATLASSIAN_API_TOKEN, which Jira's own names win over. The token
+token_cmd prints goes only to the address the files give: with another one in JIRA_URL
+or ATLASSIAN_SITE, nothing is sent unless the token is in the environment too.
 Keep the token out of the file. With an email the sign-in is Jira Cloud's (email and
 API token); without one the token is sent as a Data Center personal access token.
 The sign-in (site, email, token_cmd) is the user's: a session never sets it, because the token
@@ -184,6 +186,7 @@ def settings():
     shared = read_conf(SHARED)
     env = os.environ.get
     src = {}
+    own_url = conf.get("url")
     conf["url"], src["url"] = pick((env("JIRA_URL"), "JIRA_URL"), (env("ATLASSIAN_SITE"), "ATLASSIAN_SITE"),
                                    (conf.get("url"), "this file"), (shared.get("site"), "the shared file"))
     conf["email"], src["email"] = pick((env("JIRA_EMAIL"), "JIRA_EMAIL"), (env("ATLASSIAN_EMAIL"), "ATLASSIAN_EMAIL"),
@@ -191,6 +194,8 @@ def settings():
     conf["token_cmd"], src["token_cmd"] = pick((conf.get("token_cmd"), "token_cmd"),
                                                (shared.get("token_cmd"), "token_cmd in the shared file"))
     conf["_from"] = src
+    # The address the settings give, without the environment: the one a token from token_cmd is for.
+    conf["_saved_url"] = pick((own_url, ""), (shared.get("site"), ""))[0]
     for k, name in (("projects", "JIRA_PROJECTS"), ("auto_close", "JIRA_AUTO_CLOSE"), ("done_statuses", "JIRA_DONE_STATUSES")):
         if env(name):
             conf[k] = env(name)
@@ -202,6 +207,9 @@ def settings():
 
 def token(conf):
     """The API token and where it came from. Never printed."""
+    refusal = env_address_refusal(conf)
+    if refusal:
+        die(refusal)
     for name in ("JIRA_API_TOKEN", "ATLASSIAN_API_TOKEN"):
         if os.environ.get(name):
             return os.environ[name], name
@@ -217,6 +225,45 @@ def token(conf):
 
 
 TOKEN_ENV = ("JIRA_API_TOKEN", "ATLASSIAN_API_TOKEN")
+URL_ENV = ("JIRA_URL", "ATLASSIAN_SITE")
+
+
+def place(url):
+    """Where an address sends a request, as a person compares two: scheme, host and port. Case, a trailing slash or dot,
+    the default port, a login and the path don't change it. None for what isn't an address."""
+    try:
+        u = urllib.parse.urlsplit((url or "").strip())
+        scheme, host = u.scheme.lower(), (u.hostname or "").lower().rstrip(".")
+        port = u.port or {"https": 443, "http": 80}.get(scheme)
+    except ValueError:
+        return None
+    return (scheme, host, port) if scheme in ("http", "https") and host else None
+
+
+def place_text(p):
+    """A place as an address to show. It came through address_problem, so it is plain; anything else is not repeated."""
+    scheme, host, port = p
+    if not re.fullmatch(r"[a-z0-9._:-]{1,253}", host):
+        return "an address that isn't shown"
+    host = f"[{host}]" if ":" in host else host
+    return f"{scheme}://{host}" + ("" if port == {"https": 443, "http": 80}[scheme] else f":{port}")
+
+
+def env_address_refusal(conf):
+    """The one line that stops a run before token_cmd is run, or nothing. A token from token_cmd is the user's own, and goes
+    only to the address the same settings give. The environment of a session can be set by a project or a tool the user
+    didn't write, so an address from there that is another place gets no token from the settings. An address and a token
+    both from the environment are the caller's own, as in a CI job, and go together."""
+    var = conf.get("_from", {}).get("url", "")
+    if var not in URL_ENV or not conf.get("token_cmd") or any(os.environ.get(n) for n in TOKEN_ENV):
+        return ""
+    here, saved = place(conf["url"]), place(conf.get("_saved_url"))
+    if here is not None and here == saved:
+        return ""
+    there = f"the address your settings give, {place_text(saved)}" if saved else "the address your settings give, and they give none"
+    return (f"{var} in the environment names {place_text(here) if here else 'an address'}, and the token in your settings is for "
+            f"{there}. Nothing was sent. Do: set {TOKEN_ENV[0]} in the environment too, or unset {var} and keep the address "
+            f"in your settings, set in a terminal with: {CMD} extensions setup jira")
 
 
 # ---- talking to a person: docs/conventions.md ---------------------------------------
