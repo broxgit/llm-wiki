@@ -988,6 +988,21 @@ write_file() {
 STATE_BUSY=75
 STATE_ODD=76
 STATE_LOCK_STALE=30
+# dir_take <folder>: make the folder and claim it, or fail: another has it. mkdir alone is not
+# enough everywhere. The mkdir of the Rust coreutils (Ubuntu 25.10 and later) looks whether the
+# folder is there, makes it, and when making fails because a second command made it in between,
+# answers yes all the same, so two at once both "made" it: two journal settings set at once lost
+# one in CI on Ubuntu 26.04 (2026-11-30), both commands exiting 0. The claim is a file in the
+# folder, made by bash itself with noclobber, which the kernel gives to one only.
+# dir_give <folder>: give it back, or remove one left behind.
+dir_take() {
+  mkdir "$1" 2>/dev/null || return 1
+  ( set -C; : > "$1/held" ) 2>/dev/null
+}
+dir_give() {
+  rm -f "$1/held" 2>/dev/null || true
+  rmdir "$1" 2>/dev/null || true
+}
 state_locked() {
   local try="" f g dir n=0 gone=0 rc=0
   if [ "$1" = --try ]; then try=1; shift; fi
@@ -996,7 +1011,7 @@ state_locked() {
   # The file's folder: . for a name with no slash, / for a file at the top.
   case "$f" in */*) dir="${f%/*}"; [ -n "$dir" ] || dir=/ ;; *) dir=. ;; esac
   shift
-  while ! mkdir "$g" 2>/dev/null; do
+  while ! dir_take "$g"; do
     if [ ! -w "$dir" ]; then ( "$@" ) || rc=$?; rm -f "$f.tmp.$$" 2>/dev/null || true; return "$rc"; fi
     # One look each, at what only a link or a file answers yes to. Asked as "is it there" and then
     # "is it a folder", a lock given back between the two passed for a file, and the change was
@@ -1018,7 +1033,7 @@ state_locked() {
   done
   ( "$@" ) || rc=$?
   rm -f "$f.tmp.$$" 2>/dev/null || true
-  rmdir "$g" 2>/dev/null || true
+  dir_give "$g"
   return "$rc"
 }
 # state_stale <folder>: a lock folder held for STATE_LOCK_STALE seconds, which no rewrite takes.
@@ -1031,12 +1046,12 @@ state_stale() {
 # looks at the age again. One left by a process killed while it held that is removed when stale too.
 state_takeover() {
   local g="$1" t="${1%.d}.take"
-  if ! mkdir "$t" 2>/dev/null; then
-    if [ -d "$t" ] && [ ! -L "$t" ] && state_stale "$t"; then rmdir "$t" 2>/dev/null || true; fi
+  if ! dir_take "$t"; then
+    if [ -d "$t" ] && [ ! -L "$t" ] && state_stale "$t"; then dir_give "$t"; fi
     return 0
   fi
-  if [ -d "$g" ] && [ ! -L "$g" ] && state_stale "$g"; then rmdir "$g" 2>/dev/null || true; fi
-  rmdir "$t" 2>/dev/null || true
+  if [ -d "$g" ] && [ ! -L "$g" ] && state_stale "$g"; then dir_give "$g"; fi
+  dir_give "$t"
 }
 # state_busy <file>: the error for a change that waited for the file's lock and didn't get it.
 state_busy() {

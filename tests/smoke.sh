@@ -3966,6 +3966,32 @@ while [ "$r" -lt 5 ]; do
 done
 [ -z "$why" ] && ok "two journal settings set at once, with no settings file yet, are both kept, in five rounds" || bad "two journal settings set at once, with no settings file yet, are both kept, in five rounds" "lost in:$why"
 check "and nothing of the rewrite is left beside the file" test -z "$(find "$JF/journal" -name 'config?*' 2>/dev/null)"
+# A mkdir that answers yes to two at once. The mkdir of the Rust coreutils (Ubuntu 25.10 on)
+# looks whether the folder is there, makes it, and when a second command made it in between says
+# yes all the same: the test above lost a setting in CI on Ubuntu 26.04, both commands exiting 0.
+# This stand-in does the same, slowly, for a lock folder. The claim inside the folder is what
+# one command only gets.
+JM="$T/racy-mkdir"; mkdir -p "$JM"; why=""
+cat > "$JM/mkdir" <<'EOF2'
+#!/bin/sh
+if [ $# = 1 ]; then
+  case "$1" in *.lock.d | *.lock.take) [ ! -d "$1" ] || exit 1; sleep 0.3; /bin/mkdir "$1" 2>/dev/null || [ -d "$1" ]; exit ;; esac
+fi
+exec /bin/mkdir "$@"
+EOF2
+chmod +x "$JM/mkdir"
+r=0
+while [ "$r" -lt 3 ]; do
+  r=$((r + 1))
+  rm -rf "$JF"; mkdir -p "$JF"
+  PATH="$JM:$PATH" WIKIS_DIR="$JF" "$W" journal set format summary >"$T/jfirst.1" 2>&1 & p1=$!
+  PATH="$JM:$PATH" WIKIS_DIR="$JF" "$W" journal set depth 5 >"$T/jfirst.2" 2>&1 & p2=$!
+  r1=0; r2=0; wait "$p1" || r1=$?; wait "$p2" || r2=$?
+  grep -qx 'format=summary' "$JF/journal/config" && grep -qx 'depth=5' "$JF/journal/config" || why="$why round $r: format exit $r1 [$(tr '\n' ' ' < "$T/jfirst.1")] depth exit $r2 [$(tr '\n' ' ' < "$T/jfirst.2")] config: $(grep -n '^format=\|^depth=' "$JF/journal/config" 2>&1 | tr '\n' ' ');"
+done
+[ -z "$why" ] && ok "with a mkdir that says yes to two at once, two settings set at once are still both kept" || bad "with a mkdir that says yes to two at once, two settings set at once are still both kept" "lost in:$why"
+check "and no lock folder or claim is left" test -z "$(find "$JF/journal" -name 'config?*' 2>/dev/null)"
+rm -rf "$JM"
 # A folder that can't be written: one line that says so, and no error of the shell's or grep's.
 if [ "$(id -u)" != 0 ]; then
   rm -rf "$JF"; mkdir -p "$JF/journal"; chmod 555 "$JF/journal" "$JF"
