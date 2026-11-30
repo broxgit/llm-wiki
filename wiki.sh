@@ -993,47 +993,96 @@ STATE_LOCK_STALE=30
 # folder is there, makes it, and when making fails because a second command made it in between,
 # answers yes all the same, so two at once both "made" it: two journal settings set at once lost
 # one in CI on Ubuntu 26.04 (2026-11-30), both commands exiting 0. The claim is a file in the
-# folder, made by bash itself with noclobber, which the kernel gives to one only. A claim that
-# fails takes away the folder if it is still empty: where a folder can be made and a file in it
-# can't, as some sandboxes answer, it was left with no claim, and waited on until it was stale.
-# One another claimed is never empty, so it stays. Every lock made of a folder takes it this way:
-# the state files', the compile lock's guard, the sync lock and an extension's run.
-# dir_give <folder>: give it back, or remove one left behind.
+# folder, made by bash itself with noclobber, which the kernel gives to one only. Every lock made
+# of a folder takes it this way: the state files', the compile lock's guard, the sync lock, an
+# extension's run, and the takeover folder of each. Fails with 1 when the folder couldn't be made:
+# another has it, or it can't be made here. Fails with 2 when it was made, or said to be, and the
+# claim in it was another's: the folder is then that one's, and is left as it is. A failed claim
+# never removes the folder: a holder may have given it back and another made it since, empty for
+# a moment, and removing it then took that one's lock from under it.
+# dir_give <folder>: give back a lock this process holds. Only ever one it holds: on any other,
+# the claim it removes first is another's.
 dir_take() {
   mkdir "$1" 2>/dev/null || return 1
-  ( set -C; : > "$1/held" ) 2>/dev/null && return 0
-  rmdir "$1" 2>/dev/null || true
-  return 1
+  ( set -C; : > "$1/held" ) 2>/dev/null || return 2
 }
 dir_give() {
   rm -f "$1/held" 2>/dev/null || true
   rmdir "$1" 2>/dev/null || true
 }
+# dir_stale <folder> <seconds>: held that long or longer, by its last change.
+dir_stale() {
+  local a
+  a="$(path_age "$1")"
+  [ -n "$a" ] && [ "$a" -ge "$2" ]
+}
+# dir_clear <folder>: remove a lock folder a killed process left. The claim goes only when it is
+# all there is: removing it from a folder with more in it changed the folder's time, so it looked
+# held again for as long as a lock lasts. Fails when the folder is still there.
+dir_clear() {
+  [ "$(ls -A "$1" 2>/dev/null)" != held ] || rm -f "$1/held" 2>/dev/null || true
+  rmdir "$1" 2>/dev/null
+}
+# dir_takeover <folder> <seconds>: remove a lock folder held that long, which its holder can't
+# have: it was killed. Two that both found it stale removed it in turn, the second removing the
+# fresh one the first had just taken, and both went on. So the removal is done holding a second
+# folder, the lock's name with .d, if it has one, changed to .take, and only after a second look
+# at the age there. 0: the lock is gone, or isn't stale any more; look again. 1: it is stale and
+# has more than its claim in it, so it was left. 2: another is taking it over now. A takeover
+# folder left by a process killed while it held it is removed when stale too, without such a
+# guard of its own: two that find it stale at once may both remove it, the second the first's
+# fresh one, and both then take the lock over. That needs two kills and a meeting in a moment.
+dir_takeover() {
+  local g="$1" s="$2" t="${1%.d}.take" rc=0
+  if ! dir_take "$t"; then
+    if [ -d "$t" ] && [ ! -L "$t" ] && dir_stale "$t" "$s"; then dir_clear "$t" || true; fi
+    return 2
+  fi
+  if [ -d "$g" ] && [ ! -L "$g" ] && dir_stale "$g" "$s"; then dir_clear "$g" || rc=1; fi
+  dir_give "$t"
+  return "$rc"
+}
 state_locked() {
-  local try="" f g dir n=0 gone=0 rc=0
+  local try="" f g dir n=0 gone=0 rc=0 t
   if [ "$1" = --try ]; then try=1; shift; fi
   f="$1"
   g="$1.lock.d"
   # The file's folder: . for a name with no slash, / for a file at the top.
   case "$f" in */*) dir="${f%/*}"; [ -n "$dir" ] || dir=/ ;; *) dir=. ;; esac
   shift
-  while ! dir_take "$g"; do
+  while :; do
+    t=0
+    dir_take "$g" || t=$?
+    [ "$t" != 0 ] || break
     if [ ! -w "$dir" ]; then ( "$@" ) || rc=$?; rm -f "$f.tmp.$$" 2>/dev/null || true; return "$rc"; fi
     # One look each, at what only a link or a file answers yes to. Asked as "is it there" and then
     # "is it a folder", a lock given back between the two passed for a file, and the change was
     # refused (seen in CI, 2026-11-30, with a dozen commands at once).
     if [ -L "$g" ] || [ -f "$g" ]; then return "$STATE_ODD"; fi
     if [ ! -d "$g" ]; then
-      # Given back between the two looks, or can't be made though the folder says it can be
-      # written, as some sandboxes answer. Five times running is no holder's timing.
+      # A claim lost to a holder that has given it back since: a wait round like any other.
+      if [ "$t" = 2 ]; then
+        n=$((n + 1))
+        [ -z "$try" ] && [ "$n" -le 20 ] || return "$STATE_BUSY"
+        sleep 0.1
+        continue
+      fi
+      # Given back between the take and the look, or can't be made though the folder says it can
+      # be written, as some sandboxes answer. Five times running, a tenth of a second apart, is
+      # no holder's timing, however many take turns.
       gone=$((gone + 1))
       [ "$gone" -lt 5 ] || { ( "$@" ) || rc=$?; rm -f "$f.tmp.$$" 2>/dev/null || true; return "$rc"; }
+      sleep 0.1
       continue
     fi
     gone=0
     n=$((n + 1))
     # Its age is looked at on the first round and every tenth, not every one: a stat and a date each.
-    if { [ "$n" = 1 ] || [ $((n % 10)) = 0 ]; } && state_stale "$g"; then state_takeover "$g"; continue; fi
+    # Taken over and gone, it is looked for again at once; still there, this is a wait round.
+    if { [ "$n" = 1 ] || [ $((n % 10)) = 0 ]; } && state_stale "$g"; then
+      dir_takeover "$g" "$STATE_LOCK_STALE" || true
+      [ -e "$g" ] || [ -L "$g" ] || continue
+    fi
     [ -z "$try" ] && [ "$n" -le 20 ] || return "$STATE_BUSY"
     sleep 0.1
   done
@@ -1043,22 +1092,8 @@ state_locked() {
   return "$rc"
 }
 # state_stale <folder>: a lock folder held for STATE_LOCK_STALE seconds, which no rewrite takes.
-state_stale() {
-  local a
-  a="$(path_age "$1")"
-  [ -n "$a" ] && [ "$a" -ge "$STATE_LOCK_STALE" ]
-}
-# state_takeover <file>.lock.d: remove a stale lock folder, holding <file>.lock.take while it
-# looks at the age again. One left by a process killed while it held that is removed when stale too.
-state_takeover() {
-  local g="$1" t="${1%.d}.take"
-  if ! dir_take "$t"; then
-    if [ -d "$t" ] && [ ! -L "$t" ] && state_stale "$t"; then dir_give "$t"; fi
-    return 0
-  fi
-  if [ -d "$g" ] && [ ! -L "$g" ] && state_stale "$g"; then dir_give "$g"; fi
-  dir_give "$t"
-}
+# One is taken over with dir_takeover, under <file>.lock.take, which the hook takes too.
+state_stale() { dir_stale "$1" "$STATE_LOCK_STALE"; }
 # state_busy <file>: the error for a change that waited for the file's lock and didn't get it.
 state_busy() {
   printf "another wiki command has been changing %s for over two seconds, so this change wasn't made. Do: run it again in a moment. If it fails again and no other wiki command is running, remove the folder %s, then run it again" \
@@ -3293,19 +3328,31 @@ lock_in_way() {
 # without it. Something else in its place, a file or a link, is an error that names it.
 LOCK_BUSY=75
 lock_write() {
-  local root="$1" g="$1/.compile-lock.d" n=0 gone=0 rc=0 odd
+  local root="$1" g="$1/.compile-lock.d" n=0 gone=0 rc=0 odd t
   shift
   if [ -L "$root/.compile-lock" ]; then
     ( die "$(tilde "$root/.compile-lock") is a link, and the compile lock is a plain file of the wiki's own. Nothing was written through it. Do: remove the link, then try again" ) || return 1
   fi
-  while ! dir_take "$g"; do
+  while :; do
+    t=0
+    dir_take "$g" || t=$?
+    [ "$t" != 0 ] || break
     if [ ! -w "$root" ]; then ( "$@" ) || rc=$?; return "$rc"; fi
     if odd="$(lock_odd "$g")"; then ( die "$(lock_in_way "$g" "$odd")" ) || return 1; fi
     if [ ! -d "$g" ]; then
-      # Given back between the two looks, or can't be made though the folder says it can be
-      # written, as some sandboxes answer. Five times running is no holder's timing.
+      # A claim lost to a holder that has given it back since: a wait round like any other.
+      if [ "$t" = 2 ]; then
+        n=$((n + 1))
+        [ "$n" -le 20 ] || return "$LOCK_BUSY"
+        sleep 0.1
+        continue
+      fi
+      # Given back between the take and the look, or can't be made though the folder says it can
+      # be written, as some sandboxes answer. Five times running, a tenth of a second apart, is
+      # no holder's timing, however many take turns.
       gone=$((gone + 1))
       [ "$gone" -lt 5 ] || { ( "$@" ) || rc=$?; return "$rc"; }
+      sleep 0.1
       continue
     fi
     gone=0
@@ -3324,19 +3371,14 @@ lock_write() {
 # at the guard's age again there. Two that both found it stale removed it in turn, the second
 # removing the fresh one the first had just made, and both went on to write. One left by a
 # process killed in the moment it held .compile-lock.take is removed after a minute too.
-# Each folder holds its claim, held, and nothing else: anything more in the guard is named.
+# dir_takeover does it. Each folder holds its claim, held, and nothing else: anything more in the
+# guard is named.
 lock_takeover() {
-  local root="$1" g="$1/.compile-lock.d" t="$1/.compile-lock.take" odd
-  if ! dir_take "$t"; then
-    if odd="$(lock_odd "$t")"; then ( die "$(lock_in_way "$t" "$odd")" ) || return 1; fi
-    if [ -d "$t" ] && lock_stale "$t"; then dir_give "$t"; fi
-    return 0
-  fi
-  if [ -d "$g" ] && [ ! -L "$g" ] && lock_stale "$g" && ! { rm -f "$g/held" 2>/dev/null; rmdir "$g" 2>/dev/null; }; then
-    dir_give "$t"
-    ( die "$(lock_in_way "$g" "a folder with something in it")" ) || return 1
-  fi
-  dir_give "$t"
+  local root="$1" g="$1/.compile-lock.d" t="$1/.compile-lock.take" odd rc=0
+  if odd="$(lock_odd "$t")"; then ( die "$(lock_in_way "$t" "$odd")" ) || return 1; fi
+  dir_takeover "$g" 60 || rc=$?
+  if [ "$rc" = 1 ]; then ( die "$(lock_in_way "$g" "a folder with something in it")" ) || return 1; fi
+  return 0
 }
 
 # lock_now: the time for a lock's line, or a die. With set -e off inside lock_write's
@@ -4025,52 +4067,88 @@ cmd_log() {
   esac
 }
 
+# The sync lock, llm-wiki-sync.lock in the collection's .git, as this process holds it, or
+# nothing. Set only once it is taken, and every way of giving it back goes through it: sync's
+# own release before the extensions' event, and the exit trap. A trap that named the folder
+# gave it back a second time at exit, by then another session's, claim and all.
+SYNC_HELD=""
+# sync_lock_back: give the sync lock back, if this process holds it.
+sync_lock_back() {
+  [ -z "$SYNC_HELD" ] || dir_give "$SYNC_HELD"
+  SYNC_HELD=""
+}
+# sync_lock_hold <dir>: this process holds it now, and gives it back at exit if nothing did before.
+sync_lock_hold() {
+  SYNC_HELD="$1"
+  trap '[ -z "$SYNC_HELD" ] || dir_give "$SYNC_HELD"' EXIT
+}
+# sync_lock_gone <dir> <dir_take's code> <times running>: after a take that failed and found no
+# folder, whether to go on without the lock. A claim lost to a holder that has gone since (2) is a
+# wait round, never a sync without the lock. A folder that couldn't be made (1) where .git can't
+# be written is a sandbox's or a read-only clone's, and git says why itself. Where .git says it can
+# be written, some sandboxes still refuse the folder: five times running, a tenth of a second
+# apart, is that, not a lock given back between the take and the look, and the sync goes on as it
+# always did there. Each round that isn't the last sleeps first.
+sync_lock_gone() {
+  [ "$2" = 1 ] || { sleep 0.1; return 1; }
+  [ -w "${1%/*}" ] || return 0
+  [ "$3" -lt 5 ] || return 0
+  sleep 0.1
+  return 1
+}
+SYNC_STALE=300
+
 # sync_lock <dir>: wait for any other session's sync of this collection, then hold
-# the lock until this process exits. A lock left for over five minutes is stale. The lock is
-# taken with dir_take and given back with dir_give, as every lock made of a folder is.
+# the lock until this process exits, or until sync_lock_back. A lock left for over five minutes
+# is stale, and taken over with dir_takeover.
 sync_lock() {
-  local d="$1" n=0
+  local d="$1" n=0 gone=0 lost=0 t
   [ -n "$d" ] && [ "$d" != /llm-wiki-sync.lock ] || return 0
-  while ! dir_take "$d"; do
-    # Can't create it at all: .git isn't writable here, and git will say so itself.
-    [ -d "$d" ] || return 0
-    if [ -n "$(find "$d" -maxdepth 0 -mmin +5 2>/dev/null)" ]; then dir_give "$d"; continue; fi
+  while :; do
+    t=0
+    dir_take "$d" || t=$?
+    [ "$t" != 0 ] || break
+    if [ ! -d "$d" ]; then
+      [ "$t" = 1 ] && gone=$((gone + 1)) || { gone=0; lost=$((lost + 1)); }
+      [ "$lost" -le 50 ] || die "another session has been syncing this collection for a minute. Try again shortly."
+      ! sync_lock_gone "$d" "$t" "$gone" || return 0
+      continue
+    fi
+    gone=0
+    # Taken over and gone, it is looked for again at once. Still there, as a link or a folder
+    # with more than its claim in it is, this is a wait round like any other.
+    if dir_stale "$d" "$SYNC_STALE" && dir_takeover "$d" "$SYNC_STALE" && [ ! -e "$d" ] && [ ! -L "$d" ]; then continue; fi
     n=$((n + 1))
     [ "$n" -le 60 ] || die "another session has been syncing this collection for a minute. Try again shortly."
     [ "$n" -ne 1 ] || echo "waiting for another session's sync to finish..."
     sleep 1
   done
-  # shellcheck disable=SC2064
-  trap "dir_give '$d'" EXIT
+  sync_lock_hold "$d"
 }
 
 # sync_lock_try <dir> <seconds>: take the sync lock for a moment, as session start and
 # update do around their pull, or fail when another session still holds it after that long.
 # The caller gives it back with sync_lock_back.
 sync_lock_try() {
-  local d="$1" n=0
-  SYNC_TRY_LOCK=""
+  local d="$1" n=0 gone=0 lost=0 t
   [ -n "$d" ] && [ "$d" != /llm-wiki-sync.lock ] || return 0
-  while ! dir_take "$d"; do
+  while :; do
+    t=0
+    dir_take "$d" || t=$?
+    [ "$t" != 0 ] || break
+    if [ ! -d "$d" ]; then
+      [ "$t" = 1 ] && gone=$((gone + 1)) || { gone=0; lost=$((lost + 1)); }
+      [ "$lost" -le 50 ] || return 1
+      ! sync_lock_gone "$d" "$t" "$gone" || return 0
+      continue
+    fi
+    gone=0
+    if dir_stale "$d" "$SYNC_STALE" && dir_takeover "$d" "$SYNC_STALE" && [ ! -e "$d" ] && [ ! -L "$d" ]; then continue; fi
     n=$((n + 1))
     [ "$n" -le "$2" ] || return 1
-    # Can't be made at all, where .git isn't writable: there is nothing to hold, and git
-    # says so itself. Looked at again a moment later, in case it was only just given back.
-    if [ ! -d "$d" ]; then
-      dir_take "$d" && break
-      [ -d "$d" ] || return 0
-    fi
-    if [ -n "$(find "$d" -maxdepth 0 -mmin +5 2>/dev/null)" ]; then dir_give "$d"; fi
     sleep 1
   done
-  # Given back at exit too, if this run ends before it gets there. Only a lock this run made.
-  SYNC_TRY_LOCK="$d"
-  trap '[ -z "$SYNC_TRY_LOCK" ] || dir_give "$SYNC_TRY_LOCK"' EXIT
-}
-SYNC_TRY_LOCK=""
-sync_lock_back() {
-  [ -z "$SYNC_TRY_LOCK" ] || dir_give "$SYNC_TRY_LOCK"
-  SYNC_TRY_LOCK=""
+  sync_lock_hold "$d"
 }
 
 # Two machines changed one page, and git can't merge the two. Before, the pull that found it
@@ -5155,7 +5233,7 @@ cmd_sync() {
   SYNC_REPO=""
   SYNC_LOCK=""
   sync_do "$@"
-  [ -z "$SYNC_LOCK" ] || dir_give "${SYNC_LOCK:?}"
+  sync_lock_back
   [ -z "$SYNC_REPO" ] || ext_sync_event "$SYNC_REPO" "$SYNC_PATH" "$SYNC_ROOT" "$SYNC_BEFORE" || true
 }
 
@@ -5207,6 +5285,25 @@ sync_scan_gate() {
   [ "$marked" = 1 ] || return 0
   unlink "$mark" 2>/dev/null || true
   echo "scanned: the commits that were made with no scan. Nothing like a secret in them."
+}
+
+# lock_claims_out <repo> <path>...: take back out of the index the claim of every lock folder
+# that a sync's add took in. Git keeps no empty folder, so a lock folder was never seen; with its
+# claim in it, it is, and only a .gitignore line keeps it out. A wiki that keeps a repository of
+# its own and was made before handbook v46 has no such line until it is upgraded, so a sync while
+# another session wrote the compile lock committed .compile-lock.d/held, and pushed it. Only
+# what the add staged new: a claim already committed stays the user's to remove.
+lock_claims_out() {
+  local repo="$1" p
+  shift
+  git -C "$repo" --literal-pathspecs diff --cached --name-only -z --diff-filter=A -- "$@" 2>/dev/null \
+    | while IFS= read -r -d '' p; do
+      case "/$p" in
+        */.compile-lock.d/held | */.compile-lock.take/held | *.lock.d/held | *.lock.take/held)
+          git -C "$repo" --literal-pathspecs rm -q --cached -- "$p" >/dev/null 2>&1 || true
+          ;;
+      esac
+    done || true
 }
 
 # links_take_out <repo> <name> <path>...: the step before a commit, once the paths are
@@ -5438,6 +5535,7 @@ sync_do() {
   links_off "$repo"
   # Literal paths: a wiki folder called * or :(top) is otherwise a pattern that takes every file.
   git -C "$repo" --literal-pathspecs add -A -- "$@"
+  lock_claims_out "$repo" "$@"
   # Links in git become plain files for everyone, and a link made here is refused (code
   # review M24). Either way nothing is left staged that this sync didn't commit.
   if ! links_take_out "$repo" "${root##*/}" "$@"; then
@@ -12897,7 +12995,7 @@ ext_run() {
   # Not set up, or missing what it is written in: `wiki status` says so, with the fix.
   if ! ext_ready "$n" >/dev/null; then echo "$n: not set up"; return 0; fi
   # A run that died without tidying up: nothing lasts past the time limit.
-  [ -z "$(find "$dir/$key.running" -maxdepth 0 -mmin "+$((EXT_EVENT_SECONDS / 60 + 2))" 2>/dev/null)" ] || dir_give "${dir:?}/${key:?}.running"
+  ! dir_stale "$dir/$key.running" "$(( (EXT_EVENT_SECONDS / 60 + 2) * 60 ))" || dir_takeover "${dir:?}/${key:?}.running" "$(( (EXT_EVENT_SECONDS / 60 + 2) * 60 ))" || true
   # Taken with dir_take, as every lock made of a folder is: mkdir alone can say yes to two at once.
   dir_take "$dir/$key.running" || { echo "$n: already running"; return 0; }
   while :; do

@@ -349,17 +349,50 @@ mkskill() { mkdir -p "$1" && printf -- '---\nname: %s\ndescription: %s\n---\n\nS
 # it looks whether the folder is there, makes it, and when a second command made it in between
 # answers yes all the same. A lock that rests on mkdir alone was held by two in CI on Ubuntu
 # 26.04 (2026-11-30). For a single folder whose path matches a pattern, this one waits between
-# the look and the make until the clock reaches the next whole multiple of the seconds, so every
-# command that looked in that time makes it at the same instant and goes on together: commands
-# started together all land there however the load spreads them. Every other mkdir is the real one.
+# the look and the make, with no clock: each caller that looked and found nothing puts its mark
+# in <folder>/at and waits there until <count> callers have (or 20 seconds have passed, far more
+# than commands started together need to get there). The one that finds the count reached writes
+# <folder>/go: a moment 0.3 seconds on. Every caller, that one too, sleeps until that moment, so
+# all make the folder together, to the millisecond, each writing how many were there to
+# <folder>/met, and each is told yes. A caller that comes later, when the moment has passed,
+# goes straight on. racy_met <folder> says how many met the first time, so a test fails, not
+# passes, when the race it is for never happened. racy_reset <folder> starts a new round. Every
+# other mkdir is the real one.
 racy_mkdir() {
-  local d="$1" s="$2" pats
+  local d="$1" c="$2" pats
   shift 2
   pats="$(IFS='|'; printf '%s' "$*")"
-  mkdir -p "$d"
-  printf '#!/bin/sh\nif [ $# = 1 ]; then\n  case "$1" in %s) [ ! -d "$1" ] || exit 1; perl -MPOSIX=fmod -MTime::HiRes=time,sleep -e '"'"'sleep($ARGV[0] - fmod(time, $ARGV[0]))'"'"' %s; /bin/mkdir "$1" 2>/dev/null || [ -d "$1" ]; exit ;; esac\nfi\nexec /bin/mkdir "$@"\n' "$pats" "$s" > "$d/mkdir"
+  mkdir -p "$d/at"
+  cat > "$d/mkdir" <<EOF2
+#!/bin/sh
+if [ \$# = 1 ]; then
+  case "\$1" in
+    $pats)
+      [ ! -d "\$1" ] || exit 1
+      /bin/mkdir -p "$d/at"
+      : > "$d/at/\$\$"
+      i=0
+      while [ ! -f "$d/go" ] && [ "\$i" -lt 400 ]; do
+        if [ "\$(ls "$d/at" | wc -l)" -ge $c ]; then
+          perl -MTime::HiRes=time -e 'printf "%.3f\n", time + 0.3' > "$d/go.\$\$" && mv -f "$d/go.\$\$" "$d/go"
+          break
+        fi
+        sleep 0.05
+        i=\$((i + 1))
+      done
+      [ ! -f "$d/go" ] || perl -MTime::HiRes=time,sleep -e '\$w = \$ARGV[0] - time; sleep(\$w) if \$w > 0' "\$(cat "$d/go")"
+      ls "$d/at" | wc -l | tr -d ' ' >> "$d/met"
+      /bin/mkdir "\$1" 2>/dev/null || [ -d "\$1" ]
+      exit
+      ;;
+  esac
+fi
+exec /bin/mkdir "\$@"
+EOF2
   chmod +x "$d/mkdir"
 }
+racy_met() { head -n 1 "$1/met" 2>/dev/null || echo 0; }
+racy_reset() { rm -rf "${1:?}/at" "${1:?}/met" "${1:?}/go"; }
 # outs <file>...: each file's text on one line, in brackets, for a failure's details.
 outs() { local f; for f in "$@"; do printf '%s: [%s] ' "${f##*/}" "$(tr '\n' ' ' < "$f" 2>&1)"; done; }
 # tty_run <command...>: run it at a pseudo-terminal, as a person at a terminal would: standard
@@ -2974,25 +3007,37 @@ check "every other take is told the lock is held" test "$(cat "$LKT"/out.* | gre
 check "and no take leaves the lock's folder behind" test ! -e "$LKW/.compile-lock.d"
 # 1b. The same with a mkdir that says yes to two at once (racy_mkdir): the guard's claim, held,
 # is what one take only gets. The take's read back hides two in the guard from what it prints,
-# so a stand-in od, which a take runs inside the guard for its token, counts who is in at once:
-# with the guard mkdir alone, all five were. Five takes, three rounds; they meet at the
-# stand-in mkdir's half second, and each stays in od for 0.3 seconds, so no timing decides it.
+# so a stand-in date counts who is in at once: the first thing every take does inside the guard,
+# whatever the lock says, is ask date for the time in the lock's form (lock_now), and nothing
+# else here asks for that form. With the guard mkdir alone, all five were in at once. Five
+# takes, three rounds; all five meet at the stand-in mkdir before any makes the guard, and a
+# round where they didn't fails. Each stays in date for 0.2 seconds, so no timing decides it.
 LKM="$T/lk-racy"
-racy_mkdir "$LKM" 0.5 '*/.compile-lock.d' '*/.compile-lock.take'
-printf '#!/bin/sh\n/bin/mkdir -p %s/in\n: > %s/in/$$\nsleep 0.3\nn="$(ls %s/in | wc -l | tr -d " ")"\n[ "$n" -le 1 ] || echo "$n" >> %s/overlap\nrm -f %s/in/$$\nexec %s "$@"\n' \
-  "$LKM" "$LKM" "$LKM" "$LKM" "$LKM" "$(command -v od)" > "$LKM/od"
-chmod +x "$LKM/od"
+racy_mkdir "$LKM" 5 '*/.compile-lock.d' '*/.compile-lock.take'
+cat > "$LKM/date" <<EOF2
+#!/bin/sh
+if [ "\$*" = "-u +%Y-%m-%dT%H:%M:%SZ" ]; then
+  /bin/mkdir -p "$LKM/in"
+  : > "$LKM/in/\$\$"
+  sleep 0.2
+  n="\$(ls "$LKM/in" | wc -l | tr -d ' ')"
+  [ "\$n" -le 1 ] || echo "\$n" >> "$LKM/overlap"
+  rm -f "$LKM/in/\$\$"
+fi
+exec $(command -v date) "\$@"
+EOF2
+chmod +x "$LKM/date"
 r=0; why=""; lkpath="$PATH"
 while [ "$r" -lt 3 ]; do
   r=$((r + 1))
   "$W" unlock lk >/dev/null
-  rm -f "$LKM/overlap"
+  rm -f "$LKM/overlap"; racy_reset "$LKM"
   PATH="$LKM:$lkpath"
   lk_at_once 5
   PATH="$lkpath"
   got="$(lk_locked)"
   printed="$(cat "$LKT"/out.* | sed -n 's/^locked: .*, token \([0-9a-f]*\)\..*/\1/p')"
-  [ "$got" = 1 ] && [ "$printed" = "$(lk_tok)" ] && [ ! -e "$LKM/overlap" ] || why="$why round $r: $got told locked:, lock $(head -n 1 "$LKF"), in the guard at once: $(tr '\n' ' ' < "$LKM/overlap" 2>/dev/null); $(outs "$LKT"/out.*);"
+  [ "$(racy_met "$LKM")" -ge 5 ] && [ "$got" = 1 ] && [ "$printed" = "$(lk_tok)" ] && [ ! -e "$LKM/overlap" ] || why="$why round $r: $(racy_met "$LKM") met at the mkdir, $got told locked:, lock $(head -n 1 "$LKF"), in the guard at once: $(tr '\n' ' ' < "$LKM/overlap" 2>/dev/null); $(outs "$LKT"/out.*);"
 done
 [ -z "$why" ] && ok "with a mkdir that says yes to two at once, five takes at once: one in the guard at a time, and exactly one told locked:, in each of three rounds" || bad "with a mkdir that says yes to two at once, five takes at once: one in the guard at a time, and exactly one told locked:, in each of three rounds" "$why"
 check "and neither of the lock's folders is left" bash -c "[ ! -e '$LKW/.compile-lock.d' ] && [ ! -e '$LKW/.compile-lock.take' ]"
@@ -3141,6 +3186,15 @@ wait "$lkp" && rc=0 || rc=$?
 out="$(cat "$LKT/bounded.out")"
 case "$rc:$out" in "1:error: $LKW/.compile-lock.d is in the way of the compile lock: it is a folder with something in it,"*) ok "a stale lock folder with something in it is named, not waited on for ever" ;; *) bad "a stale lock folder with something in it is named, not waited on for ever" "exit $rc: $out" ;; esac
 check "and the takeover's own folder is given back" test ! -e "$LKW/.compile-lock.take"
+rm -rf "$LKW/.compile-lock.d"
+# The same with its claim beside the other thing: the claim stays, so the folder keeps its age,
+# and the next take is told the same, not "another session is taking the lock". Removing the
+# claim made the folder look a minute younger.
+mkdir -p "$LKW/.compile-lock.d/x" && : > "$LKW/.compile-lock.d/held" && touch -t 202001010000 "$LKW/.compile-lock.d"
+out1="$(lka lock lk 2>&1)" && rc1=0 || rc1=$?
+out2="$(lka lock lk 2>&1)" && rc2=0 || rc2=$?
+case "$rc1:$out1|$rc2:$out2" in "1:error: "*"it is a folder with something in it,"*"|1:error: "*"it is a folder with something in it,"*) ok "a stale lock folder with its claim and more in it is named, and named again by the next take" ;; *) bad "a stale lock folder with its claim and more in it is named, and named again by the next take" "exit $rc1: $out1 | exit $rc2: $out2" ;; esac
+check "and its claim is left in it" test -f "$LKW/.compile-lock.d/held"
 rm -rf "$LKW/.compile-lock.d"
 # A wiki that can't be written at all: the write says so itself.
 if [ "$(id -u)" != 0 ]; then
@@ -4358,22 +4412,40 @@ check "and nothing of the rewrite is left beside the file" test -z "$(find "$JF/
 # A mkdir that answers yes to two at once. The mkdir of the Rust coreutils (Ubuntu 25.10 on)
 # looks whether the folder is there, makes it, and when a second command made it in between says
 # yes all the same: the test above lost a setting in CI on Ubuntu 26.04, both commands exiting 0.
-# This stand-in (racy_mkdir) does the same, slowly, for a lock folder. The claim inside the
+# This stand-in (racy_mkdir) does the same for the settings file's lock folder: both commands
+# meet there before either makes it, and a round where they didn't fails. The claim inside the
 # folder is what one command only gets.
 JM="$T/racy-mkdir"; why=""
-racy_mkdir "$JM" 0.3 '*.lock.d' '*.lock.take'
+racy_mkdir "$JM" 2 '*/journal/config.lock.d'
 r=0
 while [ "$r" -lt 3 ]; do
   r=$((r + 1))
-  rm -rf "$JF"; mkdir -p "$JF"
+  rm -rf "$JF"; mkdir -p "$JF"; racy_reset "$JM"
   PATH="$JM:$PATH" WIKIS_DIR="$JF" "$W" journal set format summary >"$T/jfirst.1" 2>&1 & p1=$!
   PATH="$JM:$PATH" WIKIS_DIR="$JF" "$W" journal set depth 5 >"$T/jfirst.2" 2>&1 & p2=$!
   r1=0; r2=0; wait "$p1" || r1=$?; wait "$p2" || r2=$?
-  grep -qx 'format=summary' "$JF/journal/config" && grep -qx 'depth=5' "$JF/journal/config" || why="$why round $r: format exit $r1 [$(tr '\n' ' ' < "$T/jfirst.1")] depth exit $r2 [$(tr '\n' ' ' < "$T/jfirst.2")] config: $(grep -n '^format=\|^depth=' "$JF/journal/config" 2>&1 | tr '\n' ' ');"
+  [ "$(racy_met "$JM")" -ge 2 ] && grep -qx 'format=summary' "$JF/journal/config" && grep -qx 'depth=5' "$JF/journal/config" || why="$why round $r: $(racy_met "$JM") met at the mkdir, format exit $r1 [$(tr '\n' ' ' < "$T/jfirst.1")] depth exit $r2 [$(tr '\n' ' ' < "$T/jfirst.2")] config: $(grep -n '^format=\|^depth=' "$JF/journal/config" 2>&1 | tr '\n' ' ');"
 done
 [ -z "$why" ] && ok "with a mkdir that says yes to two at once, two settings set at once are still both kept" || bad "with a mkdir that says yes to two at once, two settings set at once are still both kept" "lost in:$why"
 check "and no lock folder or claim is left" test -z "$(find "$JF/journal" -name 'config?*' 2>/dev/null)"
 rm -rf "$JM"
+# A take whose claim another made first leaves the folder alone: it is that one's. It used to
+# remove the folder if it was empty by then, and a holder giving it back at that moment, or one
+# that had just made it again, lost it. Here mkdir says yes to a folder another holds, and the
+# holder gives it back the moment anything tries to remove the folder; wiki.sh's own dir_take.
+cat > "$T/claim-lost.sh" <<'EOF2'
+eval "$(sed -n '/^dir_take() {/,/^}/p' "$1")"
+g="$2"
+command mkdir "$g" && : > "$g/held"
+mkdir() { return 0; }
+rmdir() { rm -f "$1/held"; command rmdir "$1"; }
+rc=0; dir_take "$g" || rc=$?
+[ "$rc" = 2 ] || { echo "dir_take answered $rc, not 2 for a claim another has"; exit 1; }
+[ -f "$g/held" ] || { echo "the holder's lock was taken from under it"; exit 1; }
+EOF2
+rm -rf "$T/claim-lost.d"
+check "a take that loses the claim leaves the folder to the one that has it" bash "$T/claim-lost.sh" "$REPO/wiki.sh" "$T/claim-lost.d"
+rm -rf "$T/claim-lost.sh" "$T/claim-lost.d"
 # A folder that can't be written: one line that says so, and no error of the shell's or grep's.
 if [ "$(id -u)" != 0 ]; then
   rm -rf "$JF"; mkdir -p "$JF/journal"; chmod 555 "$JF/journal" "$JF"
@@ -4489,19 +4561,102 @@ out="$("$W" sync demo -m "demo: held lock" 2>&1)"
 case "$out" in *"waiting for another session's sync"*"synced:"*) ok "a lock with its claim in it is waited for too" ;; *) bad "a lock with its claim in it is waited for too" "$out" ;; esac
 check "and nothing of it is left" test ! -e "$L"
 # Two syncs at once, with a mkdir that says yes to two at once (racy_mkdir): one waits for the
-# other. Both went on at once when the lock was mkdir alone. The stand-in's second between look
-# and make is a wide margin: two commands started together reach the lock well within it.
-SM="$T/sync-racy"
-racy_mkdir "$SM" 1 '*/llm-wiki-sync.lock'
+# other. Both went on at once when the lock was mkdir alone. Both meet at the stand-in before
+# either makes the lock, and the test fails if they didn't.
+SYM="$T/sync-racy"
+racy_mkdir "$SYM" 2 '*/llm-wiki-sync.lock'
 echo "one" > "$WIKIS_DIR/demo/raw/2026-01-04-000006-one.md"
 echo "two" > "$WIKIS_DIR/agents/raw/2026-01-04-000007-two.md"
-PATH="$SM:$PATH" "$W" sync demo -m "demo: at once" > "$T/sync-racy.1" 2>&1 & p1=$!
-PATH="$SM:$PATH" "$W" sync agents -m "agents: at once" > "$T/sync-racy.2" 2>&1 & p2=$!
+PATH="$SYM:$PATH" "$W" sync demo -m "demo: at once" > "$T/sync-racy.1" 2>&1 & p1=$!
+PATH="$SYM:$PATH" "$W" sync agents -m "agents: at once" > "$T/sync-racy.2" 2>&1 & p2=$!
 r1=0; r2=0; wait "$p1" || r1=$?; wait "$p2" || r2=$?
 waited="$(cat "$T/sync-racy.1" "$T/sync-racy.2" | grep -c "waiting for another session's sync" || true)"
-[ "$r1:$r2:$waited" = "0:0:1" ] && ok "with a mkdir that says yes to two at once, of two syncs at once one waits for the other" || bad "with a mkdir that says yes to two at once, of two syncs at once one waits for the other" "demo exit $r1, agents exit $r2, $waited waited: $(outs "$T/sync-racy.1" "$T/sync-racy.2")"
+[ "$(racy_met "$SYM")" -ge 2 ] && [ "$r1:$r2:$waited" = "0:0:1" ] && ok "with a mkdir that says yes to two at once, of two syncs at once one waits for the other" || bad "with a mkdir that says yes to two at once, of two syncs at once one waits for the other" "$(racy_met "$SYM") met at the mkdir, demo exit $r1, agents exit $r2, $waited waited: $(outs "$T/sync-racy.1" "$T/sync-racy.2")"
 check "and they leave no lock behind" test ! -e "$L"
-rm -rf "$SM" "$T/sync-racy.1" "$T/sync-racy.2" "$T/sync-stale.out"
+# A take that fails and then finds no lock is a round more where .git can be written: the lock
+# was given back between the two, or a claim lost to one that has gone since. It was read as
+# ".git can't be written here" and the sync went on with no lock. A stand-in mkdir fails three
+# times without making it, then makes it; the sync must wait for that and hold the lock.
+cat > "$SYM/mkdir" <<EOF2
+#!/bin/sh
+if [ \$# = 1 ]; then
+  case "\$1" in
+    */llm-wiki-sync.lock)
+      n="\$(cat "$SYM/fails" 2>/dev/null || echo 0)"
+      if [ "\$n" -lt 3 ]; then echo "\$((n + 1))" > "$SYM/fails"; exit 1; fi
+      /bin/mkdir "\$1" && echo made >> "$SYM/made"
+      exit
+      ;;
+  esac
+fi
+exec /bin/mkdir "\$@"
+EOF2
+rm -f "$SYM/fails" "$SYM/made"
+echo "gone" > "$WIKIS_DIR/demo/raw/2026-01-04-000008-gone.md"
+out="$(PATH="$SYM:$PATH" "$W" sync demo -m "demo: gone" 2>&1)" && rc=0 || rc=$?
+[ "$rc" = 0 ] && [ -s "$SYM/made" ] && ok "a lock that isn't there after a failed take, where .git can be written, is taken, not passed by" || bad "a lock that isn't there after a failed take, where .git can be written, is taken, not passed by" "exit $rc, failed $(cat "$SYM/fails" 2>/dev/null) time(s), made: $(cat "$SYM/made" 2>/dev/null): $out"
+check "and is given back" test ! -e "$L"
+# Where .git says it can be written and the folder is still refused, as in some agents'
+# sandboxes, the sync goes on without the lock as it always did there, and git says why if it
+# can't write either. It used to wait five seconds and say another session was syncing.
+cat > "$SYM/mkdir" <<EOF2
+#!/bin/sh
+if [ \$# = 1 ]; then
+  case "\$1" in */llm-wiki-sync.lock) echo refused >> "$SYM/refused"; exit 1 ;; esac
+fi
+exec /bin/mkdir "\$@"
+EOF2
+rm -f "$SYM/refused"
+echo "refused" > "$WIKIS_DIR/demo/raw/2026-01-04-000011-refused.md"
+a="$(clock)"
+out="$(PATH="$SYM:$PATH" "$W" sync demo -m "demo: refused" 2>&1)" && rc=0 || rc=$?
+b="$(clock)"
+case "$rc:$out" in *"another session"*) bad "a lock folder that can't be made where .git says it can be written: the sync goes on, with no word of another session" "exit $rc: $out" ;; "0:"*"synced:"*) ok "a lock folder that can't be made where .git says it can be written: the sync goes on, with no word of another session" ;; *) bad "a lock folder that can't be made where .git says it can be written: the sync goes on, with no word of another session" "exit $rc: $out" ;; esac
+check "after five tries, within a second and a half, given three here" awk -v a="$a" -v b="$b" -v n="$(grep -c . "$SYM/refused" 2>/dev/null)" 'BEGIN { exit !(n == 5 && b - a < 3) }'
+# A lock that is a link to a folder, old enough to be stale, is never taken over (a link isn't
+# a lock folder), and is waited on like any held lock, with a bound: it went round at once, for
+# ever, with no sleep. Session start's pull waits five seconds for it, then skips; given 30.
+mkdir -p "$T/sync-link-target" && ln -s "$T/sync-link-target" "$L" && touch -h -t 202001010000 "$L"
+"$W" start demo > "$T/sync-link.out" 2>&1 &
+sp=$!
+i=0; while [ "$i" -lt 300 ] && kill -0 "$sp" 2>/dev/null; do sleep 0.1; i=$((i + 1)); done
+if kill -0 "$sp" 2>/dev/null; then pkill -P "$sp" 2>/dev/null; kill "$sp" 2>/dev/null; still=1; else still=0; fi
+wait "$sp" 2>/dev/null || true
+[ "$still" = 0 ] && ok "a stale lock that is a link to a folder is waited on with a bound, not gone round for ever" || bad "a stale lock that is a link to a folder is waited on with a bound, not gone round for ever" "still running after 30 seconds: $(head -c 400 "$T/sync-link.out")"
+check "and the link is left as it was" test -L "$L"
+rm -f "$L"; rm -rf "$T/sync-link-target" "$T/sync-link.out"
+# Sync gives the lock back before the extensions' event, so they can sync too. Its exit then gave
+# it back a second time: by then another session's, which lost it, claim and all. Here an
+# extension run for the event takes it as another session would; after sync it is still there.
+SXL="$T/sync-ext"
+mkdir -p "$SXL/ext"
+printf '#!/bin/sh\n# wiki-extension: Takes the sync lock as another session would.\n# wiki-events: sync\n[ "$1" != --wiki-event ] || { mkdir "%s" && : > "%s/held"; }\nexit 0\n' "$L" "$L" > "$SXL/ext/wiki-synclock"
+chmod +x "$SXL/ext/wiki-synclock"
+echo "ext" > "$WIKIS_DIR/demo/raw/2026-01-04-000009-ext.md"
+out="$(LLM_WIKI_EXTENSIONS_DIR="$SXL/ext" LLM_WIKI_EVENTS=wait "$W" sync demo -m "demo: ext" 2>&1)"
+if [ -d "$L" ]; then
+  check "a lock another took after sync gave its own back stays with it when sync ends" test -f "$L/held"
+else
+  bad "a lock another took after sync gave its own back stays with it when sync ends" "no lock there after sync: the extension didn't run, or sync's exit removed it. $out"
+fi
+rm -rf "$L"
+# A sync of a wiki that keeps its own repository, made before handbook v46 and not upgraded,
+# whose .gitignore doesn't name the lock's folders: a claim in one is left out of the commit.
+# Git never saw an empty lock folder; one with its claim in it is a file like any other.
+OWS="$T/own-sync"
+mkdir -p "$OWS"
+ows() { env WIKIS_DIR="$OWS" GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.com GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.com "$@"; }
+ows "$W" new ow --git >/dev/null 2>&1
+grep -v 'compile-lock' "$OWS/ow/.gitignore" > "$OWS/ow/.gitignore.new" && mv "$OWS/ow/.gitignore.new" "$OWS/ow/.gitignore"
+ows git -C "$OWS/ow" commit -qam "as before v46" >/dev/null 2>&1
+mkdir "$OWS/ow/.compile-lock.d" "$OWS/ow/.compile-lock.take" && : > "$OWS/ow/.compile-lock.d/held" && : > "$OWS/ow/.compile-lock.take/held"
+printf 'Captured: 2026-01-04\n\nA note.\n' > "$OWS/ow/raw/2026-01-04-000010-own.md"
+out="$(ows "$W" sync ow -m "ow: a note" 2>&1)" && rc=0 || rc=$?
+tracked="$(git -C "$OWS/ow" ls-files 2>&1)"
+case "$rc:$tracked" in *compile-lock*) bad "a sync leaves a lock's claim out of the commit, where no .gitignore line does" "exit $rc: $out | tracked: $(printf '%s' "$tracked" | tr '\n' ' ')" ;; "0:"*raw/2026-01-04-000010-own.md*) ok "a sync leaves a lock's claim out of the commit, where no .gitignore line does" ;; *) bad "a sync leaves a lock's claim out of the commit, where no .gitignore line does" "exit $rc: $out | tracked: $(printf '%s' "$tracked" | tr '\n' ' ')" ;; esac
+check "and the claims are where they were" bash -c "[ -f '$OWS/ow/.compile-lock.d/held' ] && [ -f '$OWS/ow/.compile-lock.take/held' ]"
+check "and nothing is left staged" test -z "$(git -C "$OWS/ow" diff --cached --name-only 2>&1)"
+rm -rf "$SYM" "$SXL" "$OWS" "$T/sync-racy.1" "$T/sync-racy.2" "$T/sync-stale.out"
 # A note that came in and also sits here uncommitted, identical: set aside, pull again.
 git -C "$T/clone2" pull -q --no-rebase --no-edit >/dev/null 2>&1
 printf 'Captured: 2026-10-30\n\nSame note.\n' > "$T/clone2/demo/raw/2026-10-30-000001-same.md"
@@ -14800,18 +14955,36 @@ touch -t 202001010000 "$SXR"
 expect "one left for longer than a run may last is taken over" "stk: ok" "$W" extensions tick
 check "and nothing of it is left" test ! -e "$SXR"
 # Two ticks at once with a mkdir that says yes to two at once (racy_mkdir): the extension runs
-# once. Both ran when the guard was mkdir alone. The stand-in's second between look and make is a
-# wide margin: two commands started together reach the guard well within it.
+# once. Both ran when the guard was mkdir alone. Both meet at the stand-in before either makes
+# the guard, and the test fails if they didn't.
 XM="$SX/racy"
-racy_mkdir "$XM" 1 '*.running'
+racy_mkdir "$XM" 2 '*/tick.running'
 n="$(grep -c tick "$SX/stk.log")"
 PATH="$XM:$PATH" "$W" extensions tick > "$SX/racy.1" 2>&1 & p1=$!
 PATH="$XM:$PATH" "$W" extensions tick > "$SX/racy.2" 2>&1 & p2=$!
 wait "$p1"; wait "$p2"
 both="$(cat "$SX/racy.1" "$SX/racy.2" | LC_ALL=C sort | tr '\n' ' ')"
-[ "$both" = "stk: already running stk: ok " ] && [ "$(grep -c tick "$SX/stk.log")" = $((n + 1)) ] && ok "with a mkdir that says yes to two at once, two ticks at once run the extension once" || bad "with a mkdir that says yes to two at once, two ticks at once run the extension once" "ran $(( $(grep -c tick "$SX/stk.log") - n )) time(s): $(outs "$SX/racy.1" "$SX/racy.2")"
+[ "$(racy_met "$XM")" -ge 2 ] && [ "$both" = "stk: already running stk: ok " ] && [ "$(grep -c tick "$SX/stk.log")" = $((n + 1)) ] && ok "with a mkdir that says yes to two at once, two ticks at once run the extension once" || bad "with a mkdir that says yes to two at once, two ticks at once run the extension once" "$(racy_met "$XM") met at the mkdir, ran $(( $(grep -c tick "$SX/stk.log") - n )) time(s): $(outs "$SX/racy.1" "$SX/racy.2")"
 check "and leave no guard behind" test ! -e "$SXR"
 rm -rf "$XM" "$SX/racy.1" "$SX/racy.2"
+# Two that both found a guard stale: the first takes it over and holds it, fresh; the second's
+# takeover, which comes after, looks at the age again under the takeover folder and leaves it.
+# It used to remove it, claim and all, and both ran. The order is set here, step by step, with
+# wiki.sh's own functions, since two commands can't be made to meet at that point.
+cat > "$SX/takeover.sh" <<'EOF2'
+eval "$(sed -n '/^path_age() {/,/^}/p; /^dir_take() {/,/^}/p; /^dir_give() {/,/^}/p; /^dir_stale() {/,/^}/p; /^dir_clear() {/,/^}/p; /^dir_takeover() {/,/^}/p' "$1")"
+g="$2"
+mkdir "$g" && : > "$g/held" && touch -t 202001010000 "$g"
+dir_stale "$g" 60 || { echo "not stale to the first"; exit 1; }
+dir_stale "$g" 60 || { echo "not stale to the second"; exit 1; }
+dir_takeover "$g" 60; dir_take "$g" || { echo "the first didn't take it"; exit 1; }
+dir_takeover "$g" 60
+[ -f "$g/held" ] || { echo "the second removed the first's lock"; exit 1; }
+[ ! -e "${g%.d}.take" ] || { echo "the takeover folder was left"; exit 1; }
+dir_give "$g"
+EOF2
+check "a second takeover of a guard another has just taken over leaves it with that one" bash "$SX/takeover.sh" "$REPO/wiki.sh" "$SX/race.running"
+rm -rf "$SX/takeover.sh" "$SX/race.running"
 check "tick without --due still runs at once, whatever the interval" bash -c "[ \"\$('$W' extensions tick 2>&1)\" = 'stk: ok' ]"
 refuse "tick --due takes nothing more" "$W" extensions tick --due now
 refuse "and --soon is no flag" "$W" extensions tick --soon

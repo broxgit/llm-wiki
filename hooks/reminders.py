@@ -529,12 +529,40 @@ def lock_stale(folder):
 
 
 def lock_drop(folder):
-    """Give a lock folder back, or remove one left behind: the claim in it, then the folder."""
+    """Give back a lock folder this process holds: the claim in it, then the folder."""
     try:
         os.unlink(os.path.join(folder, "held"))
     except OSError:
         pass
     os.rmdir(folder)
+
+
+def lock_clear(folder):
+    """Remove a lock folder a killed process left, as dir_clear does in wiki.sh: the claim only
+    when it is all there is, since removing it from a folder with more in it makes the folder
+    look held again. Raises OSError when the folder is still there."""
+    try:
+        alone = os.listdir(folder) == ["held"]
+    except OSError:
+        alone = False
+    if alone:
+        try:
+            os.unlink(os.path.join(folder, "held"))
+        except OSError:
+            pass
+    os.rmdir(folder)
+
+
+def claim(folder):
+    """Make the claim in a lock folder: True when it is this process's. False when it is
+    another's, or the folder went before it was made (given back meanwhile): either way a round
+    more. A folder whose claim fails is never removed: it may be another's, made a moment ago.
+    Raises OSError when no file can be made there."""
+    try:
+        os.close(os.open(os.path.join(folder, "held"), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o666))
+        return True
+    except (FileExistsError, FileNotFoundError):
+        return False
 
 
 def lock_take(path):
@@ -555,16 +583,9 @@ def lock_take(path):
             return None
         else:
             try:
-                os.close(os.open(os.path.join(folder, "held"), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o666))
-                return folder
-            except FileExistsError:
-                pass
+                if claim(folder):
+                    return folder
             except OSError:
-                # A folder that takes no file: not left behind with no claim, to be waited on.
-                try:
-                    os.rmdir(folder)
-                except OSError:
-                    pass
                 return None
         # As wiki.sh does, at once: a folder that can't be written, as in a sandbox, where a
         # lock left there can never be removed, or a file or a link in the lock's place.
@@ -577,30 +598,22 @@ def lock_take(path):
         except OSError:
             pass
         if looked % 10 == 0 and lock_stale(folder):
-            # The takeover's folder holds a claim too, as state_takeover's does in wiki.sh: a
+            # The takeover's folder holds a claim too, as dir_takeover's does in wiki.sh: a
             # Bash command whose mkdir says yes to two at once otherwise held it beside this one.
             got = False
             try:
                 os.mkdir(take)
-                try:
-                    os.close(os.open(os.path.join(take, "held"), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o666))
-                    got = True
-                except OSError:
-                    # Another's claim keeps it; an empty one goes, as dir_take does.
-                    try:
-                        os.rmdir(take)
-                    except OSError:
-                        pass
+                got = claim(take)
             except OSError:
                 if lock_stale(take):
                     try:
-                        lock_drop(take)
+                        lock_clear(take)
                     except OSError:
                         pass
             if got:
                 try:
                     if lock_stale(folder):
-                        lock_drop(folder)
+                        lock_clear(folder)
                 except OSError:
                     pass
                 try:
@@ -608,6 +621,10 @@ def lock_take(path):
                 except OSError:
                     pass
                 looked += 1
+                # Looked for again at once, but never past the wait: a stale folder that can't be
+                # cleared would otherwise take one round more each time.
+                if time.monotonic() >= end:
+                    return None
                 continue
         looked += 1
         if time.monotonic() >= end:
