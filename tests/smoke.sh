@@ -7289,6 +7289,14 @@ out="$(cf_setup 'y\nnofolder\n-\n')"
 case "$out" in *"No folder given, so no collection was added."*) ok "a folder of - ends the step, saying no collection was added" ;; *) bad "a folder of - ends the step, saying no collection was added" "$out" ;; esac
 check "and adds no line" cmp -s "$T/cf-before" "$CF"
 check "and setup doesn't fail" bash -c "printf 'y\nnofolder\n-\n' | (cd '$T' && python3 -I '$TTYRUN' env -u WIKIS_DIR '$W' setup collections) >/dev/null 2>&1"
+# The remote of the folder setup runs in is named as a hint for the rules, without a token.
+for u in 'https://alice:s3cr3t-tok@example.invalid/acme/x.git' 'https://s3cr3t-tok@example.invalid/acme/x.git'; do
+  rm -rf "$T/cf-token"; git init -q "$T/cf-token"; git -C "$T/cf-token" remote add origin "$u"
+  out="$(printf 'y\ntokened\n~/cf-tokened\n\n' | (cd "$T/cf-token" && tty_run env -u WIKIS_DIR "$W" setup collections) 2>&1)"
+  case "$out" in *s3cr3t-tok*) bad "setup collections names the remote here without its token" "$out" ;; *"The remote here is https://example.invalid/acme/x.git."*) ok "setup collections names the remote here without its token" ;; *) bad "setup collections names the remote here without its token" "$out" ;; esac
+done
+rm -rf "$T/cf-token" "$HOME/cf-tokened"
+check "and, with no rules given, adds no line" cmp -s "$T/cf-before" "$CF"
 cf_setup 'y\nblank\n   \n' >/dev/null
 check "a folder of spaces adds no line either" cmp -s "$T/cf-before" "$CF"
 out="$(cf_setup 'y\ntabbed\n~/a\tb\n')"
@@ -17244,6 +17252,51 @@ out="$(printf '\n\n\n' | PATH="$FC/sshbin:$PATH" fcwt "$FS" setup git.identity 2
 case "$rc:$out" in "0:"*"push failed:"*"Permission to you/wikis.git denied"*"Then run the test again: "*) ok "where the identity question asks for no key, a refused push gives the advice" ;; *) bad "where the identity question asks for no key, a refused push gives the advice" "exit $rc: $out" ;; esac
 case "$out" in *"Use another account or key"*) bad "and offers no other account" "$out" ;; *) ok "and offers no other account" ;; esac
 check "through the stand-in ssh" test -f "$FC/ssh-used"
+# A remote URL can hold a token: https://user:TOKEN@host/..., or the token as the user name. setup
+# showed it as it was, and setup --list and --guide put it in an agent's context. What is shown
+# has no token, and the host still; git is given the real URL. An ssh URL keeps its user name,
+# without a password. The same stand-in ssh serves the push check, and git may use no https.
+fcg "$FS" -C "$FS/wikis" remote set-url origin 'ssh://git:s3cr3t-tok@example.invalid/you/wikis.git'
+out="$(printf '\n\n\n\n-\nn\n' | PATH="$FC/sshbin:$PATH" GIT_ALLOW_PROTOCOL=file:ssh fcwt "$FS" setup git.identity 2>&1)"
+case "$out" in *s3cr3t-tok*) bad "an ssh URL's password is in no line of the push check" "$out" ;; *"Your normal SSH setup reaches ssh://git@example.invalid/you/wikis.git"*"Check that you can push to ssh://git@example.invalid/you/wikis.git now?"*"ssh://git@example.invalid/you/wikis.git can be read from here"*) ok "an ssh URL's password is in no line of the push check, and its user and host are" ;; *) bad "an ssh URL's password is in no line of the push check, and its user and host are" "$out" ;; esac
+# url_shown by itself, on the forms that hold a secret in odd places, and the ones that hold none.
+us() { bash -c "$(sed -n '/^url_shown() {/,/^}/p' "$W"); url_shown \"\$1\"" us "$1"; }
+while IFS='|' read -r in want; do
+  [ -n "$in" ] || continue
+  check "url_shown: $want" test "$(us "$in")" = "$want"
+done <<'EOF2'
+https://alice:s3cr3t-tok@h.example/x.git|https://h.example/x.git
+https::https://alice:s3cr3t-tok@h.example/x.git|https::https://h.example/x.git
+https://alice:s3cr3t-tok#1@h.example/x.git|https://h.example/x.git
+https://alice:s3cr3t-tok?1@h.example/x.git|https://h.example/x.git
+https://alice:s3cr3t/tok@h.example/x.git|https://h.example/x.git
+https://h.example/x.git?private_token=s3cr3t-tok|https://h.example/x.git
+https://h.example:8443/a@b/x.git|https://h.example:8443/a@b/x.git
+https://[::1]:8443/a@b/x.git|https://[::1]:8443/a@b/x.git
+ssh://git:s3cr3t-tok@h.example:2222/o/r.git|ssh://git@h.example:2222/o/r.git
+git@github.com:o/r.git|git@github.com:o/r.git
+h.example:o/r.git|h.example:o/r.git
+/srv/work@2026/a:b/x.git|/srv/work@2026/a:b/x.git
+EOF2
+fr_tok='https://alice:s3cr3t-tok@example.invalid/x.git'
+fcg "$FR" -C "$FR/wikis" remote set-url origin "$fr_tok"
+out="$(printf 'y\n\n\n\n\n\n' | GIT_ALLOW_PROTOCOL=file:ssh fcwt "$FR" setup git 2>&1)"
+case "$out" in *s3cr3t-tok*) bad "setup git shows a remote without its token" "$out" ;; *"Remote: https://example.invalid/x.git"*"New remote URL. Enter or - keeps it [https://example.invalid/x.git]"*"The remote stays https://example.invalid/x.git."*) ok "setup git shows a remote without its token, and with its host" ;; *) bad "setup git shows a remote without its token, and with its host" "$out" ;; esac
+check "and Enter keeps the token in the remote" test "$(fr_url)" = "$fr_tok"
+out="$(printf 'y\nhttps://example.invalid/x.git\n\n\n\n\n' | GIT_ALLOW_PROTOCOL=file:ssh fcwt "$FR" setup git 2>&1)"
+case "$out" in *s3cr3t-tok*) bad "the URL as shown, typed back, keeps the remote" "$out" ;; *"The remote stays https://example.invalid/x.git."*"Its URL also holds a sign-in name or token, which isn't shown. To take that out: git -C "*" remote set-url origin <URL>"*) ok "the URL as shown, typed back, keeps the remote, and says what it holds and how to take it out" ;; *) bad "the URL as shown, typed back, keeps the remote" "$out" ;; esac
+check "token and all" test "$(fr_url)" = "$fr_tok"
+out="$(printf 'y\n%s\n\n\n\n\n' 'https://s3cr3t-tok@example.invalid/y.git' | GIT_ALLOW_PROTOCOL=file:ssh fcwt "$FR" setup git 2>&1)"
+case "$out" in *s3cr3t-tok*) bad "a new remote with a token as its user name is shown without it" "$out" ;; *"changed remote origin to https://example.invalid/y.git"*) ok "a new remote with a token as its user name is shown without it" ;; *) bad "a new remote with a token as its user name is shown without it" "$out" ;; esac
+check "and git has it whole" test "$(fr_url)" = 'https://s3cr3t-tok@example.invalid/y.git'
+for a in --list --guide; do
+  out="$(fcw "$FR" setup $a 2>&1)"
+  case "$out" in *s3cr3t-tok*) bad "setup $a names the remote without its token" "$out" ;; *"remote https://example.invalid/y.git"*) ok "setup $a names the remote without its token" ;; *) bad "setup $a names the remote without its token" "$out" ;; esac
+done
+# The push check of an https remote, which git may not reach here: its question and git's own words.
+out="$(printf '\ny\n\n\n' | GIT_ALLOW_PROTOCOL=file:ssh fcwt "$FR" setup git.identity 2>&1)"
+case "$out" in *s3cr3t-tok*) bad "the push check of an https remote shows no token" "$out" ;; *"Check that you can push to https://example.invalid/y.git now?"*"push failed:"*) ok "the push check of an https remote shows no token" ;; *) bad "the push check of an https remote shows no token" "$out" ;; esac
+fcg "$FR" -C "$FR/wikis" remote set-url origin "$FR-new.git"
 rm -rf "$FC/sshbin" "$FC/ssh-used" "$FC/My Wikis"
 fi
 
