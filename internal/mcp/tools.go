@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -425,13 +426,49 @@ func (s *Server) statsLog(folder, wiki, result, word string) {
 
 // tipUsed is wiki.sh's record_use for one command: today's date against used:<command>
 // in the tips file, in place of an older one, so the tip about that command stops.
-// Bookkeeping only: nothing may fail because it can't be written.
+// Bookkeeping only: nothing may fail because it can't be written. It holds the file's lock,
+// as tip_set does in wiki.sh (state_locked --try): the folder <file>.lock.d, given up at once
+// when another holds it, and taken over when 30 seconds old. A mute written while this
+// rewrote the file was lost.
 func (s *Server) tipUsed(command string) {
 	if s.Tips == "" {
 		return
 	}
-	key := "used:" + command
 	_ = os.MkdirAll(filepath.Dir(s.Tips), 0o777)
+	lock := s.Tips + ".lock.d"
+	if err := os.Mkdir(lock, 0o777); err != nil {
+		if !errors.Is(err, fs.ErrExist) || !lockTakeover(lock) || os.Mkdir(lock, 0o777) != nil {
+			return
+		}
+	}
+	defer os.Remove(lock)
+	s.tipWrite("used:" + command)
+}
+
+// lockStale is wiki.sh's state_stale: a lock folder 30 seconds old, which no rewrite takes.
+func lockStale(dir string) bool {
+	st, err := os.Lstat(dir)
+	return err == nil && st.IsDir() && time.Since(st.ModTime()) >= 30*time.Second
+}
+
+// lockTakeover is wiki.sh's state_takeover: a stale lock folder is removed under a second
+// folder, <file>.lock.take, so two that find it stale never both go on. Whether it was removed.
+func lockTakeover(lock string) bool {
+	if !lockStale(lock) {
+		return false
+	}
+	take := strings.TrimSuffix(lock, ".d") + ".take"
+	if os.Mkdir(take, 0o777) != nil {
+		if lockStale(take) {
+			_ = os.Remove(take)
+		}
+		return false
+	}
+	defer os.Remove(take)
+	return lockStale(lock) && os.Remove(lock) == nil
+}
+
+func (s *Server) tipWrite(key string) {
 	data, err := os.ReadFile(s.Tips)
 	if errors.Is(err, fs.ErrNotExist) {
 		data, err = []byte("# Commands used, and tips shown or muted, on this machine. Written by wiki.sh.\n"), nil
@@ -451,11 +488,14 @@ func (s *Server) tipUsed(command string) {
 		b.WriteString(line + "\n")
 	}
 	b.WriteString(key + " " + time.Now().UTC().Format("2006-01-02") + "\n")
-	tmp := s.Tips + ".tmp"
+	tmp := s.Tips + ".tmp." + strconv.Itoa(os.Getpid())
 	if os.WriteFile(tmp, []byte(b.String()), 0o666) != nil {
+		_ = os.Remove(tmp)
 		return
 	}
-	_ = os.Rename(tmp, s.Tips)
+	if os.Rename(tmp, s.Tips) != nil {
+		_ = os.Remove(tmp)
+	}
 }
 
 func (s *Server) wikiRead(a args) (string, error) {

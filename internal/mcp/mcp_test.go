@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 
 	"github.com/broxgit/llm-wiki/internal/feedback"
 	"strings"
@@ -501,6 +502,37 @@ func TestSearchInProcess(t *testing.T) {
 	call(t, s, "wiki_search", m{"word": "canary", "collection": "work"})
 	if got := read(t, s.Tips); got != "# heading\nused:stats 2020-01-02\nused:find "+today+"\n" {
 		t.Errorf("the tips file, rewritten: %q", got)
+	}
+	if _, err := os.Stat(s.Tips + ".lock.d"); err == nil {
+		t.Errorf("the tips file's lock was left behind")
+	}
+	// Another holds the tips file's lock, as wiki.sh's tips --mute does while it rewrites the
+	// file: the search gives the record up, at once, and leaves the lock as it was.
+	write(t, s.Tips, "# heading\nused:find 2020-01-01\n")
+	if err := os.Mkdir(s.Tips+".lock.d", 0o777); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	call(t, s, "wiki_search", m{"word": "canary", "collection": "work"})
+	if got := read(t, s.Tips); got != "# heading\nused:find 2020-01-01\n" || time.Since(start) > time.Second {
+		t.Errorf("with the lock held, the tips file: %q, in %v", got, time.Since(start))
+	}
+	if _, err := os.Stat(s.Tips + ".lock.d"); err != nil {
+		t.Errorf("another's lock was taken away")
+	}
+	// One 30 seconds old was left by a process that was killed: it is taken over.
+	old := time.Now().Add(-time.Minute)
+	if err := os.Chtimes(s.Tips+".lock.d", old, old); err != nil {
+		t.Fatal(err)
+	}
+	call(t, s, "wiki_search", m{"word": "canary", "collection": "work"})
+	if got := read(t, s.Tips); got != "# heading\nused:find "+today+"\n" {
+		t.Errorf("with a stale lock, the tips file: %q", got)
+	}
+	for _, p := range []string{".lock.d", ".lock.take", ".tmp." + strconv.Itoa(os.Getpid())} {
+		if _, err := os.Stat(s.Tips + p); err == nil {
+			t.Errorf("%s was left behind", p)
+		}
 	}
 
 	// Pages are bytes. What reaches a client is text, as Python reads it.

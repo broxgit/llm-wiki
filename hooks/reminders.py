@@ -512,20 +512,101 @@ def project_of(cwd):
     return os.path.basename(cwd.rstrip("/")) if cwd else ""
 
 
+# The lock on a state file that wiki.sh rewrites whole (state_locked there): the folder
+# <file>.lock.d, made in one step, waited for up to two seconds, and taken over when it is 30
+# seconds old, under <file>.lock.take. wiki delegation log rewrites delegation-log.csv to fill
+# in a row this hook began, and a row added here in the middle of that was lost.
+LOCK_WAIT = 2.0
+LOCK_STALE = 30
+
+
+def lock_stale(folder):
+    try:
+        st = os.lstat(folder)
+    except OSError:
+        return False
+    return stat.S_ISDIR(st.st_mode) and time.time() - st.st_mtime >= LOCK_STALE
+
+
+def lock_take(path):
+    """Hold path's lock, and return its folder; or None when it isn't got in the wait, or
+    can't be had here at all: the folder can't be written, or something other than a folder
+    is in the lock's place. Never raises, and never waits longer than LOCK_WAIT."""
+    folder, take = path + ".lock.d", path + ".lock.take"
+    end = time.monotonic() + LOCK_WAIT
+    looked = 0
+    while True:
+        try:
+            os.mkdir(folder)
+            return folder
+        except FileExistsError:
+            pass
+        except OSError:
+            return None
+        # As wiki.sh does, at once: a folder that can't be written, as in a sandbox, where a
+        # lock left there can never be removed, or a file or a link in the lock's place.
+        try:
+            if not os.access(os.path.dirname(path) or ".", os.W_OK):
+                return None
+            st = os.lstat(folder)
+            if not stat.S_ISDIR(st.st_mode):
+                return None
+        except OSError:
+            pass
+        if looked % 10 == 0 and lock_stale(folder):
+            try:
+                os.mkdir(take)
+            except OSError:
+                if lock_stale(take):
+                    try:
+                        os.rmdir(take)
+                    except OSError:
+                        pass
+            else:
+                try:
+                    if lock_stale(folder):
+                        os.rmdir(folder)
+                except OSError:
+                    pass
+                try:
+                    os.rmdir(take)
+                except OSError:
+                    pass
+                looked += 1
+                continue
+        looked += 1
+        if time.monotonic() >= end:
+            return None
+        time.sleep(0.05)
+
+
 def log_handoff(call):
     """A handoff starts: one row in the default collection's delegation-log.csv, with
-    the result "started". Whether the work was any good is judged later, by hand."""
+    the result "started". Whether the work was any good is judged later, by hand.
+
+    The row is added under the log's lock. When the lock isn't got in two seconds it is
+    added anyway: skipped, the handoff's only record is lost for certain, and added, it is
+    lost only if the holder, which a rewrite never keeps that long, rewrites the file after
+    all. Two seconds is the most this holds the tool call up."""
     tool_input = call.get("tool_input") or {}
     kind = clean(tool_input.get("description") or tool_input.get("title"), 60) or "handoff"
     cwd = call.get("cwd") or os.environ.get("CLAUDE_PROJECT_DIR") or ""
     project = clean(project_of(cwd)) or "-"
     path = os.path.join(collections()[0], "delegation-log.csv")
-    new = not os.path.exists(path) or os.path.getsize(path) == 0
-    with open(path, "a", encoding="utf-8") as f:
-        if new:
-            f.write("date,project,kind,model,effort,result\n")
-        f.write("%s,%s,%s,%s,%s,started\n" % (time.strftime("%Y-%m-%d", time.gmtime()), project, kind,
-                                              clean(tool_input.get("model")), clean(tool_input.get("effort"))))
+    held = lock_take(path)
+    try:
+        new = not os.path.exists(path) or os.path.getsize(path) == 0
+        with open(path, "a", encoding="utf-8") as f:
+            if new:
+                f.write("date,project,kind,model,effort,result\n")
+            f.write("%s,%s,%s,%s,%s,started\n" % (time.strftime("%Y-%m-%d", time.gmtime()), project, kind,
+                                                  clean(tool_input.get("model")), clean(tool_input.get("effort"))))
+    finally:
+        if held:
+            try:
+                os.rmdir(held)
+            except OSError:
+                pass
 
 
 def is_handoff(tool):
