@@ -1,6 +1,50 @@
 package tokens
 
-import "testing"
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// TestWikiUseCases holds both callers of classify to tests/wiki-use-cases.tsv, the table
+// the Python copies of the rule are held to as well.
+func TestWikiUseCases(t *testing.T) {
+	data, err := os.ReadFile("../../tests/wiki-use-cases.tsv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	real := t.TempDir()
+	wikis := filepath.Join(t.TempDir(), "wikis")
+	if err := os.Symlink(real, wikis); err != nil {
+		t.Fatal(err)
+	}
+	sc := newScanner("2026-01-01", "2026-01-01", 0, wikis)
+	names := map[kind]string{kindNone: "none", kindLookup: "lookup", kindUpkeep: "upkeep"}
+	rows := 0
+	for _, line := range strings.Split(strings.TrimSuffix(string(data), "\n"), "\n") {
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		want, cmd, ok := strings.Cut(line, "\t")
+		if !ok {
+			t.Fatalf("a row with no tab: %q", line)
+		}
+		cmd = strings.NewReplacer(`\n`, "\n", "@WIKIS@", wikis, "@REAL@", sc.wikisReal).Replace(cmd)
+		input, _ := json.Marshal(map[string]string{"command": cmd})
+		if got := names[sc.toolUse(rawPart{Name: json.RawMessage(`"Bash"`), Input: input}).kind]; got != want {
+			t.Errorf("Claude's transcripts: %q is %s, the table says %s", cmd, got, want)
+		}
+		if got := names[geminiKind(sc, geminiCall{name: "run_command", command: cmd}, wikis)]; got != want {
+			t.Errorf("Gemini's transcripts: %q is %s, the table says %s", cmd, got, want)
+		}
+		rows++
+	}
+	if rows < 30 {
+		t.Errorf("the table has %d rows, fewer than it should", rows)
+	}
+}
 
 func TestClassify(t *testing.T) {
 	for _, c := range []struct {

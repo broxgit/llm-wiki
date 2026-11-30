@@ -8,8 +8,9 @@ import (
 )
 
 // What a tool call that touches the wikis is: a lookup, or upkeep. The Python in
-// wiki.sh's report_tokens and report_tokens_gemini has the same rule (wiki_kind), and
-// the two are kept the same.
+// wiki.sh's report_tokens and report_tokens_gemini has the same rule (wiki_cmd and
+// wiki_kind), and tests/wiki-use-cases.tsv holds every copy to one answer for each
+// command line in it: add a new spelling there.
 type kind int
 
 const (
@@ -30,11 +31,28 @@ var (
 		"patterns": true, "stats": true, "report": true, "standup": true, "help": true,
 	}
 
-	// The word after wiki.sh, and after a wiki command that starts the line.
-	subWord  = `[` + pyos.Space + `]+["']?([^` + pyos.Space + `;&|<>()"'` + "`" + `]+)`
-	subAfter = regexp.MustCompile(`wiki\.sh` + subWord)
+	// What ends a program's name: a space or one of the shell's own characters.
+	shellEnd = pyos.Space + `;&|<>()"'` + "`"
+	// The plugin's command, the one its session hook names: .../plugins/data/<plugin>/bin/wiki.
+	plugin = `/plugins/data/[^` + shellEnd + `]*/bin/wiki`
+
+	// The word after wiki.sh or the plugin's command, which may be quoted, as a path
+	// with $HOME in it often is, and after a wiki command that starts the line.
+	subWord  = `[` + pyos.Space + `]+["']?([^` + shellEnd + `]+)`
+	subAfter = regexp.MustCompile(`(?:wiki\.sh|` + plugin + `)["']?` + subWord)
 	subFirst = regexp.MustCompile(`\A[` + pyos.Space + `]*wiki` + subWord)
+
+	pluginCommand = regexp.MustCompile(plugin + `(?:[` + shellEnd + `]|\z)`)
+	wikiCommand   = regexp.MustCompile(`\A[` + pyos.Space + `]*wiki[` + pyos.Space + `]`)
 )
+
+// isWikiCommand is the Python's wiki_cmd: whether a command line touches the wikis, by
+// naming the collection, wiki.sh or the plugin's command, or by starting with wiki.
+func isWikiCommand(cmd, wikis, wikisReal string) bool {
+	return strings.Contains(cmd, wikis) || strings.Contains(cmd, wikisReal) ||
+		strings.Contains(cmd, "~/wikis") || strings.Contains(cmd, "wiki.sh") ||
+		pluginCommand.MatchString(cmd) || wikiCommand.MatchString(cmd)
+}
 
 func endsWithAny(name string, suffixes []string) bool {
 	for _, s := range suffixes {

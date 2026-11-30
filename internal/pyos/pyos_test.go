@@ -29,6 +29,16 @@ func TestGlobLikeFnmatch(t *testing.T) {
 		{"[]]", "]", true},
 		{"wikis", "wikis", true},
 		{"wik", "wikis", false},
+		// A letter outside ASCII is one character, as Python reads the pattern.
+		{"café*", "café-api", true},
+		{"café*", "cafÃ©-api", false},
+		{"caf?", "café", true},
+		{"caf?-x", "café-x", true},
+		{"[é]x", "éx", true},
+		{"*é", "cafe", false},
+		{"ca[!é]e", "cafe", true},
+		// A byte that isn't UTF-8 makes a pattern all the same, not a panic.
+		{"a\xffb", "axb", false},
 	}
 	for _, c := range cases {
 		if got := Glob(c.glob).MatchString(c.name); got != c.want {

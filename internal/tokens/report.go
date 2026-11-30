@@ -250,8 +250,10 @@ func (t totals) use() string {
 
 func table(rows map[string]*row, order []string, exclude string, words tableWords) string {
 	var globs []interface{ MatchString(string) bool }
+	// wiki.sh passes the setting as comma_list reads it, and the spaces round an item
+	// are taken off here too, as the Python's split does.
 	for _, g := range strings.Split(exclude, ",") {
-		if g != "" {
+		if g = strings.Trim(g, " "); g != "" {
 			globs = append(globs, pyos.Glob(g))
 		}
 	}

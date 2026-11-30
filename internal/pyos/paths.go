@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 )
 
 // ExpandUser is os.path.expanduser for the forms transcripts hold: ~ and ~/path.
@@ -143,7 +144,16 @@ func Glob(glob string) *regexp.Regexp {
 			b.WriteString("[" + set + "]")
 			i = j
 		default:
-			b.WriteString(regexp.QuoteMeta(string(c)))
+			// The whole character, not one byte of it: string(c) of a byte would make
+			// é (two bytes) two other letters.
+			// A byte that isn't UTF-8 is the U+FFFD regexp reads it as in a name.
+			r, size := utf8.DecodeRuneInString(glob[i:])
+			if r == utf8.RuneError && size == 1 {
+				b.WriteString(`\x{fffd}`)
+			} else {
+				b.WriteString(regexp.QuoteMeta(glob[i : i+size]))
+			}
+			i += size - 1
 		}
 	}
 	b.WriteString(`)\z`)

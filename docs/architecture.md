@@ -134,7 +134,7 @@ There are five modules: the `wiki.sh` command, the Go helper that shadows part o
 
 ### The compiled helper
 
-`wiki.sh` is being ported to Go one command at a time. The helper is optional: `wiki.sh` uses it only when it answers with the protocol number `wiki.sh` expects (27 today, set in both `cmd/llm-wiki/main.go` and `wiki.sh`), and otherwise runs its own Bash and Python. So every ported command exists twice and must print the same bytes. The MCP server is the one exception: its two versions must give the same replies compared as JSON, and their bytes differ. A helper that is unsure of an input returns an error and the Bash answers.
+`wiki.sh` is being ported to Go one command at a time. The helper is optional: `wiki.sh` uses it only when it answers with the protocol number `wiki.sh` expects (28 today, set in both `cmd/llm-wiki/main.go` and `wiki.sh`), and otherwise runs its own Bash and Python. So every ported command exists twice and must print the same bytes. The MCP server is the one exception: its two versions must give the same replies compared as JSON, and their bytes differ. A helper that is unsure of an input returns an error and the Bash answers.
 
 | Package | Ports | Notes |
 | --- | --- | --- |
@@ -242,7 +242,7 @@ A collection is a folder of wikis, `~/wikis` by default. `WIKIS_DIR` overrides i
 
 The scaffold's `.gitattributes` marks `index.md` and `log.md` for a union merge, so two people's compiles merge without a conflict.
 
-There are two more locks besides `.compile-lock`. A sync, and the pull at session start, hold `llm-wiki-sync.lock` inside the collection's `.git`, so two sessions' syncs take turns. A settings or state file that several sessions may rewrite, such as `tips`, `extensions-on` or the journal's `config`, is changed under a lock folder beside it, `<file>.lock.d`, through `state_locked` and `state_rewrite` in `wiki.sh`. The holder is the one that makes the claim file `held` inside the folder: making the folder is not proof, because the `mkdir` of some systems says yes to two commands at once. One left by a killed process is taken over after 30 seconds.
+There are two more locks besides `.compile-lock`. A sync, and the pull at session start, hold `llm-wiki-sync.lock` inside the collection's `.git`, so two sessions' syncs take turns. A settings or state file that several sessions may rewrite, such as `tips`, `extensions-on` or the journal's `config`, is changed under a lock folder beside it, `<file>.lock.d`, through `state_locked` and `state_rewrite` in `wiki.sh`. The holder is the one that makes the claim file `held` inside the folder: making the folder is not proof, because the `mkdir` of some systems says yes to two commands at once. The handoff hook and the helper's record of a `find` take the same lock the same way. One left by a killed process is taken over after 30 seconds.
 
 ### The machine
 
@@ -354,6 +354,7 @@ One large smoke suite covers the shell, the hooks, the extensions and the helper
 | Go unit tests | 15 test files across `cmd/llm-wiki` and `internal/`. | `go test ./cmd/... ./internal/...`, with `gofmt -l cmd internal` and `go vet ./cmd/... ./internal/...`. Name the packages: `tour/` holds sample Go. |
 | `tests/smoke-parts.sh` | That the four parts add up to the whole suite: every check runs in exactly one part. | `tests/smoke-parts.sh` |
 | `tests/budget.sh` | The size budget: bytes of text an agent is handed (hook output, `wiki start`, the handbook, the skill description, the MCP instructions), compared with `tests/budget.tsv`. | `tests/budget.sh` |
+| `tests/wiki-use-cases.tsv` | Command lines, each with whether it counts as a wiki lookup, upkeep or neither. It holds the three copies of that rule to one answer: two in `wiki.sh`'s Python and one in `internal/tokens`. A new spelling is added here. | The "Weekly report" section of `tests/smoke.sh`, and `go test ./internal/tokens/` |
 | `tests/ui-lint.sh` | No colour code outside `ui.sh`, and no command printing without the kit. | `tests/ui-lint.sh` |
 | `scripts/gallery.sh --check` | What each command a person reads prints, against the golden files in `tests/gallery/`. | `scripts/gallery.sh --check` |
 | `tests/obsidian-plugin.test.js` | The Obsidian plugin, with stand-ins for Obsidian's API and the wiki command. | The smoke suite runs it when `node` is installed. |
@@ -399,7 +400,7 @@ Either way `wiki update` then pulls every collection, upgrades each wiki's handb
 | Thing | Version today | Where it is set | Bump it when |
 | --- | --- | --- | --- |
 | The handbook | 46 | Top of `template/AGENTS.md` | Any change to `template/AGENTS.md` or `template/rules/`. At most one a day. |
-| The helper protocol | 27 | `cmd/llm-wiki/main.go` and `GO_PROTOCOL` in `wiki.sh` | A ported command's arguments or output change. |
+| The helper protocol | 28 | `cmd/llm-wiki/main.go` and `GO_PROTOCOL` in `wiki.sh` | A ported command's arguments or output change. |
 | The helper release | `helper-<source hash>` | `helper.lock` | Any non-test change under `cmd/` or `internal/`. |
 | The kit and conventions | 4 | `ui.sh` and `docs/conventions.md` | `ui.sh` changes. Copy it to llm-relay in the same sitting. |
 | The extension API | 4 | `EXT_API` in `wiki.sh` | The contract between `wiki.sh` and an extension changes. |

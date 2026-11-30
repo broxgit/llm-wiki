@@ -48,12 +48,8 @@ func PendingNames(dir string) ([]string, error) {
 		} else if !ok {
 			continue
 		}
-		// awk's sub(/\.[^.]*$/, ""): the last extension, whatever it is.
-		stem := name
-		if i := strings.LastIndexByte(name, '.'); i >= 0 {
-			stem = name[:i]
-		}
-		if !done[stem] {
+		// awk's sub(/\.[A-Za-z0-9]*$/, ""), the cut compiled_stems makes (code review L14).
+		if !done[stem(name)] {
 			names = append(names, name)
 		}
 	}
@@ -83,7 +79,8 @@ func compiled(dir string) (map[string]bool, error) {
 		done[stem] = true
 		return nil
 	}
-	// sed -n 's#^- source: raw/##p' log.md, which is missing without an error.
+	// sed -n 's#^- source: raw/##p' log.md | sed 's/[[:space:]]*$//', and log.md is
+	// missing without an error.
 	if ok, err := routing.IsFile(dir + "/log.md"); err != nil {
 		return nil, err
 	} else if ok {
@@ -93,7 +90,7 @@ func compiled(dir string) (map[string]bool, error) {
 		}
 		for _, line := range lines {
 			if rest, ok := strings.CutPrefix(string(line), "- source: raw/"); ok {
-				if err := add(stem(rest)); err != nil {
+				if err := add(stem(strings.TrimRight(rest, " \t\n\v\f\r"))); err != nil {
 					return nil, err
 				}
 			}
@@ -216,8 +213,9 @@ func readDir(dir string) ([]string, error) {
 	return names, nil
 }
 
-// rawNames is grep -o 'raw/[^],"[:space:]]*' | sed 's#^raw/##' under LC_ALL=C: each
-// raw/ in the line, and what follows it up to a bracket, a comma, a quote or a space.
+// rawNames is grep -o "raw/[^],\"'[:space:]]*" | sed 's#^raw/##' under LC_ALL=C: each
+// raw/ in the line, and what follows it up to a bracket, a comma, a quote of either
+// kind or a space.
 // listItem is awk's /^[ \t]*- /.
 func listItem(line string) bool {
 	return strings.HasPrefix(strings.TrimLeft(line, " \t"), "- ")
@@ -231,7 +229,7 @@ func rawNames(line string) []string {
 			return names
 		}
 		line = line[i+len("raw/"):]
-		end := strings.IndexAny(line, "],\" \t\n\v\f\r")
+		end := strings.IndexAny(line, "],\"' \t\n\v\f\r")
 		if end < 0 {
 			end = len(line)
 		}
