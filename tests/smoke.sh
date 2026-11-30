@@ -1356,12 +1356,13 @@ rm -f "$TF"
 mutes="$(sed -n 's/^TIPS_MUTABLE="$TIPS_ORDER \(.*\)"$/\1/p' "$W")"
 mutes="$(sed -n 's/^TIPS_ORDER="\(.*\)"$/\1/p' "$W") $mutes"
 pids=""
-for id in $mutes; do "$W" tips --mute "$id" >/dev/null 2>&1 & pids="$pids $!"; done
+: > "$T/tips-mutes.err"
+for id in $mutes; do "$W" tips --mute "$id" >/dev/null 2>>"$T/tips-mutes.err" & pids="$pids $!"; done
 i=0; while [ "$i" -lt 20 ]; do i=$((i + 1)); "$W" find canary >/dev/null 2>&1 & pids="$pids $!"; done
 for p in $pids; do wait "$p"; done
 miss=""
 for id in $mutes; do grep -q "^muted:$id " "$TF" || miss="$miss $id"; done
-[ -n "$mutes" ] && [ -z "$miss" ] && ok "every tip muted at once with twenty finds stays muted" || bad "every tip muted at once with twenty finds stays muted" "not muted:$miss ($mutes)
+[ -n "$mutes" ] && [ -z "$miss" ] && ok "every tip muted at once with twenty finds stays muted" || bad "every tip muted at once with twenty finds stays muted" "not muted:$miss ($mutes) the mutes said: $(cat "$T/tips-mutes.err")
 $(cat "$TF")"
 check "no temporary file or lock folder is left" test -z "$(find "${TF%/*}" -name 'tips?*' 2>/dev/null)"
 # Each find in the burst may give its record up, as bookkeeping does when another holds the
@@ -3956,10 +3957,12 @@ r=0
 while [ "$r" -lt 5 ]; do
   r=$((r + 1))
   rm -rf "$JF"; mkdir -p "$JF"
-  WIKIS_DIR="$JF" "$W" journal set format summary >/dev/null 2>&1 & p1=$!
-  WIKIS_DIR="$JF" "$W" journal set depth 5 >/dev/null 2>&1 & p2=$!
-  wait "$p1"; wait "$p2"
-  grep -qx 'format=summary' "$JF/journal/config" && grep -qx 'depth=5' "$JF/journal/config" || why="$why round $r;"
+  WIKIS_DIR="$JF" "$W" journal set format summary >"$T/jfirst.1" 2>&1 & p1=$!
+  WIKIS_DIR="$JF" "$W" journal set depth 5 >"$T/jfirst.2" 2>&1 & p2=$!
+  r1=0; r2=0; wait "$p1" || r1=$?; wait "$p2" || r2=$?
+  # A round that loses one says what each command printed and left: it failed in CI on Linux
+  # (2026-11-30) and nowhere it could be watched.
+  grep -qx 'format=summary' "$JF/journal/config" && grep -qx 'depth=5' "$JF/journal/config" || why="$why round $r: format exit $r1 [$(tr '\n' ' ' < "$T/jfirst.1")] depth exit $r2 [$(tr '\n' ' ' < "$T/jfirst.2")] left: $(ls -A "$JF/journal" 2>&1 | tr '\n' ' ') config: $(grep -n '^format=\|^depth=' "$JF/journal/config" 2>&1 | tr '\n' ' ');"
 done
 [ -z "$why" ] && ok "two journal settings set at once, with no settings file yet, are both kept, in five rounds" || bad "two journal settings set at once, with no settings file yet, are both kept, in five rounds" "lost in:$why"
 check "and nothing of the rewrite is left beside the file" test -z "$(find "$JF/journal" -name 'config?*' 2>/dev/null)"
@@ -3976,7 +3979,7 @@ if [ "$(id -u)" != 0 ]; then
 else
   skipped "a journal folder that can't be written (root can write anywhere)"
 fi
-rm -rf "$JF"
+rm -rf "$JF" "$T/jfirst.1" "$T/jfirst.2"
 fi
 
 if section "Commit distance"; then
