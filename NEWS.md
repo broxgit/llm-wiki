@@ -9,6 +9,10 @@ Format: one `## YYYY-MM-DD: title` section per entry, newest first. The date is 
 - `wiki report` counts a note on the day you took it, in your time and from `day_starts`. An evening's notes west of UTC were missed.
 - `wiki stats` and the report's lookups start on the right UTC date. A footer line says when log entries can take in a few hours more.
 - `wiki report` no longer stops at a wiki with no `log.md` or `raw/`. That wiki's line counts its notes and says what is missing.
+## 2026-11-30: Setup shows a remote without its token
+
+- `wiki setup`, `setup --list` and `setup --guide` show the remote without a token or password in its URL, so neither reaches the screen or an agent.
+- Typing the remote back as setup shows it keeps the one you have, token and all.
 
 ## 2026-11-30: Setup can change the remote, and the guide starts with the collection
 

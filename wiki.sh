@@ -988,6 +988,21 @@ write_file() {
 STATE_BUSY=75
 STATE_ODD=76
 STATE_LOCK_STALE=30
+# dir_take <folder>: make the folder and claim it, or fail: another has it. mkdir alone is not
+# enough everywhere. The mkdir of the Rust coreutils (Ubuntu 25.10 and later) looks whether the
+# folder is there, makes it, and when making fails because a second command made it in between,
+# answers yes all the same, so two at once both "made" it: two journal settings set at once lost
+# one in CI on Ubuntu 26.04 (2026-11-30), both commands exiting 0. The claim is a file in the
+# folder, made by bash itself with noclobber, which the kernel gives to one only.
+# dir_give <folder>: give it back, or remove one left behind.
+dir_take() {
+  mkdir "$1" 2>/dev/null || return 1
+  ( set -C; : > "$1/held" ) 2>/dev/null
+}
+dir_give() {
+  rm -f "$1/held" 2>/dev/null || true
+  rmdir "$1" 2>/dev/null || true
+}
 state_locked() {
   local try="" f g dir n=0 gone=0 rc=0
   if [ "$1" = --try ]; then try=1; shift; fi
@@ -996,9 +1011,12 @@ state_locked() {
   # The file's folder: . for a name with no slash, / for a file at the top.
   case "$f" in */*) dir="${f%/*}"; [ -n "$dir" ] || dir=/ ;; *) dir=. ;; esac
   shift
-  while ! mkdir "$g" 2>/dev/null; do
+  while ! dir_take "$g"; do
     if [ ! -w "$dir" ]; then ( "$@" ) || rc=$?; rm -f "$f.tmp.$$" 2>/dev/null || true; return "$rc"; fi
-    if [ -L "$g" ] || { [ -e "$g" ] && [ ! -d "$g" ]; }; then return "$STATE_ODD"; fi
+    # One look each, at what only a link or a file answers yes to. Asked as "is it there" and then
+    # "is it a folder", a lock given back between the two passed for a file, and the change was
+    # refused (seen in CI, 2026-11-30, with a dozen commands at once).
+    if [ -L "$g" ] || [ -f "$g" ]; then return "$STATE_ODD"; fi
     if [ ! -d "$g" ]; then
       # Given back between the two looks, or can't be made though the folder says it can be
       # written, as some sandboxes answer. Five times running is no holder's timing.
@@ -1015,7 +1033,7 @@ state_locked() {
   done
   ( "$@" ) || rc=$?
   rm -f "$f.tmp.$$" 2>/dev/null || true
-  rmdir "$g" 2>/dev/null || true
+  dir_give "$g"
   return "$rc"
 }
 # state_stale <folder>: a lock folder held for STATE_LOCK_STALE seconds, which no rewrite takes.
@@ -1028,12 +1046,12 @@ state_stale() {
 # looks at the age again. One left by a process killed while it held that is removed when stale too.
 state_takeover() {
   local g="$1" t="${1%.d}.take"
-  if ! mkdir "$t" 2>/dev/null; then
-    if [ -d "$t" ] && [ ! -L "$t" ] && state_stale "$t"; then rmdir "$t" 2>/dev/null || true; fi
+  if ! dir_take "$t"; then
+    if [ -d "$t" ] && [ ! -L "$t" ] && state_stale "$t"; then dir_give "$t"; fi
     return 0
   fi
-  if [ -d "$g" ] && [ ! -L "$g" ] && state_stale "$g"; then rmdir "$g" 2>/dev/null || true; fi
-  rmdir "$t" 2>/dev/null || true
+  if [ -d "$g" ] && [ ! -L "$g" ] && state_stale "$g"; then dir_give "$g"; fi
+  dir_give "$t"
 }
 # state_busy <file>: the error for a change that waited for the file's lock and didn't get it.
 state_busy() {
@@ -6151,6 +6169,56 @@ remote_shown() {
     else if (pathok) print "`" scheme host sep path "`"
     else print "`" host "`"
   }'
+}
+
+# url_shown <remote URL>: the URL as setup and its list show it, which can reach an agent. A
+# URL with a scheme loses its user part (a token is often the user name) and its query and
+# fragment, except that an ssh URL keeps its user name, without a :password, so
+# ssh://git@host/... reads as people know it. user@host:path keeps the user as well, again
+# without a :password. A folder, and host:path, are shown as they are. Control characters
+# never reach the terminal. Bytewise. The real URL is still the one git is given.
+# A helper named in front (https::https://...) is kept and what follows is cut the same way.
+# The user part ends at the last @ before the first slash, whatever is in it, so a password
+# with a # or ? goes whole. A "port" that is no number, with an @ further on, is a password
+# with a slash in it: everything up to that @ goes.
+url_shown() {
+  printf '%s' "$1" | LC_ALL=C tr -d '\000-\037\177' | LC_ALL=C awk '
+    function lastat(s,   i, j) { i = 0; while ((j = index(substr(s, i + 1), "@")) > 0) i += j; return i }
+    {
+      u = $0; pre = ""
+      while (match(u, /^[A-Za-z0-9+.-]+::/)) { pre = pre substr(u, 1, RLENGTH); u = substr(u, RLENGTH + 1) }
+      printf "%s", pre
+      if (match(u, /^[A-Za-z][A-Za-z0-9+.-]*:\/\//)) {
+        scheme = substr(u, 1, RLENGTH); rest = substr(u, RLENGTH + 1)
+        i = index(rest, "/")
+        if (i) { auth = substr(rest, 1, i - 1); path = substr(rest, i) } else { auth = rest; path = "" }
+        user = ""
+        if ((j = lastat(auth)) > 0) { user = substr(auth, 1, j - 1); auth = substr(auth, j + 1) }
+        else if (auth !~ /^\[/ && auth ~ /:/ && auth !~ /:[0-9]*$/ && (j = lastat(path)) > 0) {
+          rest = substr(path, j + 1); i = index(rest, "/")
+          if (i) { auth = substr(rest, 1, i - 1); path = substr(rest, i) } else { auth = rest; path = "" }
+        }
+        sub(/[?#].*$/, "", auth); if (auth ~ /[?#]/) path = ""
+        sub(/[?#].*$/, "", path)
+        s = tolower(scheme)
+        if (user != "" && (s == "ssh://" || s == "git+ssh://" || s == "ssh+git://")) {
+          if ((k = index(user, ":")) > 0) user = substr(user, 1, k - 1)
+          if (user != "") auth = user "@" auth
+        }
+        print scheme auth path
+      } else if (u !~ /^[\/.~]/ && (c = index(u, ":")) > 0 && index(substr(u, 1, c), "/") == 0) {
+        # user@host:path, as git reads it: a colon before any slash. The host is what comes
+        # before the last colon ahead of the first slash; the user, before the last @ in that.
+        head = u; i = index(head, "/"); if (i) head = substr(head, 1, i - 1)
+        c = 0; while ((k = index(substr(head, c + 1), ":")) > 0) c += k
+        j = lastat(substr(head, 1, c - 1))
+        if (j > 0) {
+          user = substr(u, 1, j - 1)
+          if ((k = index(user, ":")) > 0) user = substr(user, 1, k - 1)
+          print (user != "" ? user "@" : "") substr(u, j + 1)
+        } else print u
+      } else print u
+    }'
 }
 
 # harvest_remotes <file of wiki names>: a line for each remote the wikis named push to
@@ -15766,16 +15834,19 @@ setup_git() {
     fi
     url="$(git -C "$WIKIS_DIR" remote get-url origin 2>/dev/null || true)"
     if [ -n "$url" ]; then
-      ui_detail "Remote: $url"
+      ui_detail "Remote: $(url_shown "$url")"
       # A first push that fails sends people here to put the remote right, so it can be changed.
       if ask_yn "Change it?" n; then
         setup_remote_ask "New remote URL. Enter or - keeps it" "$url"
         if [ -z "$ANSWER" ] || [ "$ANSWER" = "$url" ]; then
-          ui_detail "The remote stays $url."
+          ui_detail "The remote stays $(url_shown "$url")."
+          # Kept with what its URL holds besides: said, with the way to take it out, since typing
+          # the URL as shown keeps it.
+          [ "$(url_shown "$url")" = "$url" ] || ui_detail "Its URL also holds a sign-in name or token, which isn't shown. To take that out: $(typed "git -C $(qpath "$WIKIS_DIR") remote set-url origin <URL>")"
         elif git -C "$WIKIS_DIR" remote set-url origin "$ANSWER" 2>/dev/null; then
-          ui_item ok "changed remote origin to $ANSWER"
+          ui_item ok "changed remote origin to $(url_shown "$ANSWER")"
         else
-          ui_item warn "git didn't change the remote, so it stays $url. Do: check it with $(typed "git -C $(qpath "$WIKIS_DIR") remote -v"), then run $(typed "$WIKI_CMD setup git") again"
+          ui_item warn "git didn't change the remote, so it stays $(url_shown "$url"). Do: check it with $(typed "git -C $(qpath "$WIKIS_DIR") remote -v"), then run $(typed "$WIKI_CMD setup git") again"
         fi
       fi
     else
@@ -15815,11 +15886,16 @@ setup_git() {
 
 # setup_remote_ask <question> <current>: the remote's URL, in ANSWER. Enter keeps the current
 # one and - is none, as ask has it. A new one git would read as an option, or that holds a
-# control character (by byte, whatever the locale: has_cntrl), is asked again.
+# control character (by byte, whatever the locale: has_cntrl), is asked again. The current one
+# is shown as url_shown has it, without a token; that text typed back keeps the current one,
+# token and all, so a token is never dropped by retyping what the question showed.
 setup_remote_ask() {
-  local why
+  local why shown r
+  shown="$(url_shown "$2")"
   while :; do
-    ask "$1" "$2"
+    ui_prompt "$1" "${shown:-none}"
+    IFS= read -r r || die "input ended"
+    ANSWER="$r"
     # Spaces and tabs at either end are dropped, so a stray space is Enter and " -x" is caught.
     # What is left empty keeps the current value (none, the first time), and - is none, as ask has it.
     ANSWER="${ANSWER#"${ANSWER%%[! 	]*}"}"
@@ -15828,6 +15904,7 @@ setup_remote_ask() {
     case "$ANSWER" in
       "") ANSWER="$2" ;;
       -) ANSWER="" ;;
+      "$shown") [ -z "$2" ] || ANSWER="$2" ;;
       "~/"*) ANSWER="$HOME/${ANSWER:2}" ;;
     esac
     # Enter, the current value given again, or -: kept, before any check. A remote already
@@ -15878,7 +15955,7 @@ setup_identity() {
       # question sent the person round to it again and again.
       if [ -z "$key" ] && [ -z "$SETUP_PUSH_REFUSED" ] && GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND="ssh -o BatchMode=yes -o ConnectTimeout=10" \
         git -C "$WIKIS_DIR" ls-remote origin >/dev/null 2>&1; then
-        ui_item ok "Your normal SSH setup reaches $url, so this repo needs no key of its own."
+        ui_item ok "Your normal SSH setup reaches $(url_shown "$url"), so this repo needs no key of its own."
         setup_mark git.identity
         return 0
       fi
@@ -15934,7 +16011,7 @@ setup_push_check() {
   url="$(git -C "$WIKIS_DIR" remote get-url origin 2>/dev/null || true)"
   [ -n "$url" ] || return 0
   git -C "$WIKIS_DIR" rev-parse -q --verify HEAD >/dev/null || return 0
-  ask_yn "Check that you can push to $url now?" y || return 0
+  ask_yn "Check that you can push to $(url_shown "$url") now?" y || return 0
   cmd="$(git -C "$WIKIS_DIR" config core.sshCommand 2>/dev/null || echo ssh)"
   if err="$(GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND="$cmd -o BatchMode=yes -o ConnectTimeout=10" \
     git -C "$WIKIS_DIR" push --dry-run --quiet origin HEAD 2>&1)"; then
@@ -15946,7 +16023,7 @@ setup_push_check() {
     # changed nothing, and the same question came back.
     if remote_takes_key "$url" && GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND="$cmd -o BatchMode=yes -o ConnectTimeout=10" \
       git -C "$WIKIS_DIR" ls-remote origin >/dev/null 2>&1; then
-      ui_detail "$url can be read from here, but not pushed to: the account this collection uses may not write there."
+      ui_detail "$(url_shown "$url") can be read from here, but not pushed to: the account this collection uses may not write there."
       if ask_yn "Use another account or key for this collection now?" y; then
         SETUP_PUSH_REFUSED=1
         setup_identity
@@ -15955,7 +16032,7 @@ setup_push_check() {
         return 0
       fi
     fi
-    push_advice "$err" "$url" | sed 's/^/  /'
+    push_advice "$err" "$(url_shown "$url")" | sed 's/^/  /'
     ui_detail "  Then run the test again: $(typed "$WIKI_CMD setup git.identity")"
   fi
 }
@@ -16256,7 +16333,7 @@ setup_list_rows() {
   new_note="  <- new"
   echo "collection          $(tilde "$WIKIS_DIR")$([ -d "$WIKIS_DIR" ] || echo ' (missing)')"
   if collection_repo; then
-    echo "git                 remote $(git -C "$WIKIS_DIR" remote get-url origin 2>/dev/null || echo none)"
+    echo "git                 remote $(u="$(url_shown "$(git -C "$WIKIS_DIR" remote get-url origin 2>/dev/null || true)")"; echo "${u:-none}")"
     echo "git.identity        $(git -C "$WIKIS_DIR" config user.email 2>/dev/null || echo 'no email set')"
   elif in_git_repo "$WIKIS_DIR"; then
     echo "git                 inside another repository, left alone"
@@ -16657,7 +16734,7 @@ setup_collections() {
   done <<EOF2
 $(collections)
 EOF2
-  here_url="$(git config --get remote.origin.url 2>/dev/null || true)"
+  here_url="$(url_shown "$(git config --get remote.origin.url 2>/dev/null || true)")"
   ui_detail "Rules, separated by commas. A rule starting with ~ or / matches a repository's folder, such as ~/dev/work/*."
   ui_detail "Any other rule matches its remote URL, such as *gitlab.com:acme/* or *github.com/acme/*.${here_url:+ The remote here is $here_url.}"
   ask "Rules" ""; rules="$ANSWER"
