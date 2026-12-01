@@ -35,7 +35,7 @@ The user keeps a template repo, usually named `llm-wiki`. It has a `template/` f
 
 Read `<root>/AGENTS.md` in full, then `<root>/index.md`. Do what `AGENTS.md` says. The copy in the wiki is the authority.
 
-`AGENTS.md` is the core. It names files under `rules/` for compile work, conflicts, lint, peer wikis, the journal, patterns, open items, and delegation. Read one of those only when `AGENTS.md` says the work calls for it.
+`AGENTS.md` is the core. It names files under `rules/` for compile work, conflicts, lint, peer wikis, sync, the journal, patterns, open items, delegation and more. Read one of those only when `AGENTS.md` says the work calls for it.
 
 Read and edit the files where they live. Pull a file into a scratch area only for a step that can't be done in place.
 
@@ -45,7 +45,7 @@ Don't wait to be asked. The handbook's "Act without being asked" section is the 
 
 - **Query** the wiki before answering anything it might cover.
 - **Capture** on your own at stopping points: a decision, direction from the user, an established or corrected fact, a problem solved, a research finding. Not a log of finished work. The code and its history already hold that.
-- **Compile** pending files at session start, at a pause, and whenever five are waiting, under the compile lock. Skip it if another session holds the lock.
+- **Compile** pending files at a pause, the first one after session start included, and as soon as five are waiting, under the compile lock. The user's request comes first: never stop work in progress to compile. Skip it if another session holds the lock.
 - **Check before acting.** Before you write code or publish something that depends on a wiki claim, check the claim against the code or the cited source if it is at hand. File a correction when it no longer holds.
 - **Lint** when a compile finds 10 or more ingests since the last one.
 - **Ask first** before resolving a contradiction, merging or deleting pages, or restructuring.

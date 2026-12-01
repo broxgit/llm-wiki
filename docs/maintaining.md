@@ -7,7 +7,9 @@ For whoever changes the rules, the script or the plugin. Work in a clone.
 ```
 README.md          The landing page.
 LICENSE            MIT.
-docs/              Setup guides, using it, teams, troubleshooting, this page.
+docs/              The guides. For people: claude-code, other-agents, using, obsidian, teams,
+                   extensions, troubleshooting. For maintainers: this page, architecture (the map of
+                   the codebase), conventions (how commands look and speak), agent-test.
 AGENTS.md          Tells an agent this is the template and how to start a wiki from it.
 CLAUDE.md          Imports AGENTS.md for Claude Code.
 ROADMAP.md         Planned improvements, untested areas, and what was decided against.
@@ -15,36 +17,54 @@ CHANGELOG.md       What each handbook version changed. upgrade prints the parts 
 NEWS.md            What's new outside the handbook. update and news print what this machine hasn't seen.
 wiki.sh            Setup and upkeep. Run it with no arguments for the commands.
 ui.sh              The kit: how every command looks at a terminal. llm-relay carries a copy. docs/conventions.md.
-go.mod cmd/ internal/  The compiled helper, llm-wiki, which wiki.sh uses for ported commands when it's built. See below.
+go.mod cmd/ internal/  The compiled helper, llm-wiki, which wiki.sh uses for ported commands when it has one. See below.
+helper.lock        The released helper for this commit: its compiler, source hash and a SHA-256 per platform.
+handbook-hashes.tsv  What each handbook version shipped, so upgrade can tell an edited file from an old one.
 template/          The scaffold, copied whole to start a wiki.
   AGENTS.md        The core handbook. Loaded in every session.
   rules/           The rest of the handbook. Read on demand.
   CLAUDE.md        Imports the handbook for Claude Code.
   .gitattributes   Lets git merge index.md and log.md from two people without a conflict.
+  .gitignore       Keeps the compile lock, Obsidian's settings and system files out of git.
   links.md         Shared wikis this one can fall back to.
   patterns.md      Recurring feedback, tallied toward a fix.
+  open.md          What is waiting on someone or on a date.
   repos.md         Repositories this wiki covers, when more than one.
   raw/ wiki/ data/ Sources, compiled pages, structured data.
 skills/llm-wiki/   The Claude skill that finds, runs, and scaffolds wikis.
 .claude-plugin/    The plugin manifest, and the marketplace that lists it.
-mcp/server.py      A local MCP server for sessions with no file access. wiki mcp starts it where there is no compiled helper; it runs wiki.sh.
 commands/          The plugin's slash commands. wiki.sh also makes skills from them for Antigravity, Codex and Cursor.
-tests/smoke.sh     Smoke tests for wiki.sh, the hook and the secret scan. CI runs them.
-tests/ui-lint.sh   Fails on a colour code outside ui.sh, or a command printing without the kit.
-tests/gallery/     What each command a person reads prints, kept by scripts/gallery.sh.
-.github/workflows/ CI: shellcheck, plugin validation, and the smoke tests on Linux and macOS.
-helper.lock        The released helper for this commit: its compiler, source hash and a SHA-256 per platform.
+mcp/server.py      A local MCP server for sessions with no file access. wiki mcp starts it where there is no compiled helper; it runs wiki.sh.
+extensions/        The extensions that ship with llm-wiki (jira, confluence, github, gitlab, jenkins) and their shared Python. docs/extensions.md.
+obsidian-plugin/   The Obsidian plugin that wiki obsidian --plugin copies into a vault.
+tour/              The guided tour: guide.md, the sample wikis, and a sample repository whose Go is not the helper's.
+hooks/
+  hooks.json       The plugin's hooks: session-start.sh, user-prompt.sh and pre-tool-use.sh.
+  session-start.sh Finds the session's wiki, points the session at it, keeps the wiki command current, and writes the session's reminders.
+  user-prompt.sh   At UserPromptSubmit, hands a session the pages and notes the user's message finds. wiki.sh does the search (`__recall --text`) and the once-a-session bookkeeping (`__prompt-hook`); Codex's `__codex-prompt` and Antigravity's `__agy-prompt` come through the same code.
+  pre-tool-use.sh  Hands a session the wiki reminders that apply to a tool call. reminders.py does the matching.
+  reminders.py     The matching for reminders, and the lookup and handoff logging.
+  agy-hook.sh      Antigravity's tool-call hooks, the counterpart of pre-tool-use.sh.
+  hook-note.sh     hook_note: the one line a failed hook leaves in hooks.log. Sourced, never run.
+  pre-commit       The secret scan that wiki.sh installs in wiki repos.
+  llm-wiki-gitleaks.toml  The scan's gitleaks rules, given by name so a file in the wikis can't replace them.
 scripts/
   helper.sh        Builds the helper for release and writes helper.lock. CI checks it and publishes.
   gallery.sh       Renders every command a person reads into tests/gallery/. --check compares.
+  handbook-hashes.sh  Keeps handbook-hashes.tsv. Run it as part of every handbook change.
+  ci-changes.sh    Says whether a change needs the test suite. CI's changes job runs it.
   migrate-to-plugin.sh  Moves a machine from the clone-and-line setup to the plugin.
   microsoft_copilot_setup.py  wiki setup microsoft-copilot: a read-only GitHub App and a Microsoft 365 Copilot agent. Pins Microsoft's toolkit version.
-hooks/
-  hooks.json       The plugin's hooks: session-start.sh at session start, pre-tool-use.sh before tool calls.
-  session-start.sh Finds the session's wiki, points the session at it, keeps the wiki command current, and writes the session's reminders.
-  pre-tool-use.sh  Hands a session the wiki reminders that apply to a tool call. reminders.py does the matching.
-  user-prompt.sh   At UserPromptSubmit, hands a session the pages and notes the user's message finds. wiki.sh does the search (`__recall --text`) and the once-a-session bookkeeping (`__prompt-hook`); Codex's `__codex-prompt` and Antigravity's `__agy-prompt` come through the same code.
-  pre-commit       The secret scan that wiki.sh installs in wiki repos.
+tests/
+  smoke.sh         The smoke suite: wiki.sh, the hooks, the secret scan, the extensions, the MCP servers, the helper's parity. CI runs it in four parts.
+  smoke-parts.sh   Checks that the four parts add up to the whole suite.
+  budget.sh, budget.tsv  The size budget: bytes of text an agent is handed, against the recorded sizes.
+  ui-lint.sh       Fails on a colour code outside ui.sh, or a command printing without the kit.
+  gallery/         What each command a person reads prints, kept by scripts/gallery.sh.
+  obsidian-plugin.test.js  The Obsidian plugin, with stand-ins for Obsidian. The suite runs it when node is installed.
+  tty_run.py       Runs a command at a real pseudo-terminal and types its answers, for the suite.
+  wiki-use-cases.tsv  Command lines and whether each counts as a wiki lookup, upkeep or neither.
+.github/workflows/ci.yml  CI: lint (shellcheck, plugin validation), the Go checks, the helper build and release, and the smoke parts on Linux and macOS.
 ```
 
 ## The compiled helper
@@ -55,7 +75,7 @@ hooks/
 go build -o bin/llm-wiki ./cmd/llm-wiki
 ```
 
-Nobody needs it. `wiki.sh` uses it when it's there and prints the protocol number `wiki.sh` expects, and otherwise runs the Bash and Python it always has. Plugin users don't have it yet. So for now every ported command exists twice, and the rules are:
+Nobody needs it. `wiki.sh` uses one when it finds one that prints the protocol number `wiki.sh` expects, and otherwise runs the Bash and Python it always has. Plugin users and clones get the released build without building anything: `wiki update` and session start fetch it (see Releasing the helper, below). So for now every ported command exists twice, and the rules are:
 
 - **Same output.** A port prints what the old code prints, byte for byte. `tests/smoke.sh` runs both and compares them when `go` is installed. Change both together.
 - **New features wait.** A port changes nothing a user can see. Add to a command after its port has landed, not in it.
@@ -63,7 +83,7 @@ Nobody needs it. `wiki.sh` uses it when it's there and prints the protocol numbe
 - **Fail quietly.** The helper prints a command's output only once it has all of it, so a failure leaves nothing behind and `wiki.sh` falls back.
 - **Checks.** `gofmt -l cmd internal`, `go vet ./cmd/... ./internal/...` and `go test ./cmd/... ./internal/...`. Name the packages: `tour/` holds Go too, as sample code for the tour.
 
-`LLM_WIKI_NO_GO=1` makes `wiki.sh` ignore the helper, and `LLM_WIKI_GO=<path>` points it at another build, in a command you type: it says so on stderr at a terminal or in an agent's shell. The hooks ignore `LLM_WIKI_GO` and `LLM_WIKI_EXTENSIONS_DIR` (see "How wiki.sh picks a helper" in `docs/architecture.md`), so a test of a hook gets its helper from `bin/llm-wiki` or a fetched release in a copy of the checkout, and its extensions from the usual folder under a home of its own.
+`LLM_WIKI_NO_GO=1` makes `wiki.sh` ignore the helper, and `LLM_WIKI_GO=<path>` points it at another build, in a command you type: it says so on stderr at a terminal or in an agent's shell. The hooks ignore `LLM_WIKI_GO`, `LLM_WIKI_HELPER_DIR` and `LLM_WIKI_EXTENSIONS_DIR` (see "How wiki.sh picks a helper" in `docs/architecture.md`), so a test of a hook gets its helper from `bin/llm-wiki` or a fetched release in a copy of the checkout, and its extensions from the usual folder under a home of its own.
 
 Both start the same way, `wiki.sh` at its top and the helper in `main` (`gitSafe`, `gitClean`): every git they start gets `safe.bareRepository=explicit`, and none sees `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE` or the other variables that name a repository. A dotfiles setup exports some, git exports some to its hooks, and git answers for the repository they name before it looks at the folder. The list is also in `mcp/server.py`, `hooks/session-start.sh`, `hooks/reminders.py` and `scripts/migrate-to-plugin.sh`, and a smoke test checks they agree. Code that needs one, as the history store and `links_take_out` do, sets it on that one command. The promise is narrow: nothing in the environment makes the tool act on a repository or work tree other than the one a folder belongs to. A caller who can set what runs a program (`GIT_SSH_COMMAND`, `GIT_EXEC_PATH`, `core.hooksPath` and the like) can run programs anyway, and that is not guarded against. `GIT_CONFIG_COUNT` entries are kept: git reads `core.worktree` and `core.bare` only from a repository's own config, so none of them can redirect it.
 
@@ -73,14 +93,14 @@ People who don't build the helper get it from a GitHub release. `wiki update` an
 
 That depends on the build being reproducible: the same source, compiler and flags give the same bytes on any machine. `scripts/helper.sh` builds that way, with the compiler `helper.lock` names.
 
-- **After changing anything under `cmd/` or `internal/`** (tests aside), run `scripts/helper.sh lock` and commit `helper.lock`. A smoke test fails when the lock is behind the source.
+- **After changing anything under `cmd/` or `internal/`** (tests aside), **or `scripts/helper.sh` itself**, run `scripts/helper.sh lock` and commit `helper.lock`. The script is part of the source hash, since it holds the build flags. A smoke test fails when the lock is behind the source.
 - **CI's `helper` job** builds every platform on Linux and fails unless the result is what the lock says. Its `release` job then publishes that build as the release `helper-<source hash>`, once lint, the Go tests and every smoke part have passed. It does this on the pull request, so the release exists before the merge.
 - **To move to a newer compiler,** change the `toolchain` line in `helper.lock` and run `scripts/helper.sh lock`.
 - **A pull request from a fork** can't publish. Push its branch to this repository and open a pull request from that, or run CI on the branch by hand (Actions, CI, "Run workflow"), to release it.
 
 Session start fetches too, in the background, when the release a checkout names isn't on the machine: the Claude Code hook and `wiki start` both call `helper_auto`. It is quiet, tries once in six hours, and `wiki helper auto off` turns it off. `wiki setup` asks about it once.
 
-`wiki helper` says which helper a checkout is using. `wiki.sh` looks for one built in the checkout, then the release its lock names while its bytes match the lock, then the newest older release on the machine that speaks the same protocol and was checked when it was downloaded. Downloads go under `~/.local/share/llm-wiki/helper/`, outside the plugin's folder, so a plugin update doesn't remove them. Old ones aren't cleaned up yet.
+`wiki helper` says which helper a checkout is using. `wiki.sh` looks for one built in the checkout, then the release its lock names while its bytes match the lock, then the newest older release on the machine that speaks the same protocol and was checked when it was downloaded and hasn't changed since. A folder there that `wiki.sh` didn't fetch is never run. "How wiki.sh picks a helper" in [the codebase map](architecture.md) has how a download is checked once and trusted after. Downloads go under `~/.local/share/llm-wiki/helper/`, outside the plugin's folder, so a plugin update doesn't remove them. Old ones aren't cleaned up yet.
 
 Ported so far: both token tables in `wiki report` (`report_tokens` and `report_tokens_gemini`; the rule that files a call that touches the wikis as a lookup or upkeep, `wiki_kind` in each Python and `classify` in `internal/tokens/class.go`, lives in all three copies, so change them together), the body of `wiki standup` (`standup_activity`, in `internal/standup`), the Python of `wiki journal backfill`, `wiki which`, `wiki find`, the MCP server, the table of `wiki status`, `wiki capture`, and `wiki feedback add`. Each has its paragraphs below. The Gemini table's Python stops at the first step it can't read, so its port doesn't copy each way of failing. It returns an error on anything it isn't sure of, and the Python decides. `cmd_standup` keeps the options, the dates and `--save`, runs under `LC_ALL=C` so order and matching don't depend on the locale, and passes its repositories and comma lists in final form. Anything that port isn't sure of, such as a pattern with a bracket or a file grep would call binary, is an error, and the Bash answers. The digest of `wiki journal backfill` (`journal-backfill`, in `internal/backfill`) is written to a temporary file and renamed into place, so a failed run leaves an old digest as it was. `journal_backfill` keeps the options, the dates and `--done`. Like the Gemini table, it returns an error on any record the Python might read differently or stop at, such as a line that is JSON but not an object, bad UTF-8 or a lone surrogate, and the Python answers. `internal/pyjson` holds the Python behaviours a port has to copy, such as the length of `json.dumps`, and `internal/pyos` the ones from `os.path`, `pathlib`, `fnmatch` and `datetime`, with the git lookups that name a folder's project.
 
@@ -119,12 +139,13 @@ A change to `ui.sh` itself raises the kit's version in its second line and in `d
 
 ## Change the rules
 
-The handbook is `template/AGENTS.md` plus `template/rules/`. `AGENTS.md` loads in every session, so it holds only what every session needs. The rules files are read on demand: compile, conflicts, lint, peers, journal, patterns, delegation.
+The handbook is `template/AGENTS.md` plus `template/rules/`. `AGENTS.md` loads in every session, so it holds only what every session needs. The rules files are read on demand: compile, conflicts, dependencies, delegation, extensions, feedback, journal, lint, open, patterns, peers, sync and workflows.
 
 1. Edit them.
 2. Bump the version at the top of `template/AGENTS.md`.
-3. Add a section for that version to `CHANGELOG.md`, written for the person upgrading: what changed, and `- Do:` lines for anything they need to do. `wiki upgrade` prints it.
-4. Run `wiki upgrade --all` to roll it out to your own wikis.
+3. Run `scripts/handbook-hashes.sh`, which adds the new version's files to `handbook-hashes.tsv`. `upgrade` reads it to tell a wiki's handbook file as it shipped from one somebody edited, and keeps the edited text beside the new file. A second change in the same pull request, before the version is released, uses `--replace`. A smoke test fails while the record is behind the template.
+4. Add a section for that version to `CHANGELOG.md`, written for the person upgrading: what changed, and `- Do:` lines for anything they need to do. `wiki upgrade` prints it.
+5. Run `wiki upgrade --all` to roll it out to your own wikis.
 
 The tour in `tour/guide.md` runs on the real handbook, and holds some of its steps back for later chapters. When a handbook change moves a step the tour shows, such as when to compile or propose a pattern, check the guide still fits. `tests/smoke.sh` checks that the sandbox has what the guide promises, not what an agent does with it.
 
@@ -140,10 +161,14 @@ Merging to `main` is the release. The plugin has no version number, so every com
 
 1. Work on a branch.
 2. Run the sections of the smoke tests that cover what you changed: `tests/smoke.sh --section "<name>"`, once for each, and `tests/smoke.sh --list` names them. They run in a temp folder with their own `HOME`, and never touch your wikis. Install gitleaks first, or the secret-scan tests are skipped. The whole suite, `tests/smoke.sh` with no option, is CI's job: it takes many minutes on one machine, and a change that breaks a section you didn't run shows there, on the pull request.
-3. Push the branch and open a pull request. CI runs shellcheck, `claude plugin validate`, and the smoke tests on Linux and on macOS with Apple's bash 3.2, in four parts at once on each.
-4. Merge when CI is green. GitHub enforces this: `main` is protected, so it takes a pull request with all three CI checks passing, for admins too. In an emergency, untick "Do not allow bypassing the above settings" in the repository's Settings → Branches, and tick it again afterwards.
+3. Push the branch and open a pull request. CI's `lint` job runs shellcheck on the scripts it lists by name (a new script goes on that list, and a smoke test fails until it is), checks the smoke matrix names every part, and runs `claude plugin validate .` with a pinned Claude Code. Then the `go` job runs `gofmt`, `go vet` and `go test`, the `helper` job builds every platform and compares it with `helper.lock`, and the smoke tests run on Linux and on macOS with Apple's bash 3.2, in four parts at once on each. When every one has passed, the `release` job publishes the helper if this commit names a new one. A change only to files nothing reads, such as the README, the roadmap and most guides in `docs/`, skips the `go`, `helper`, smoke and `release` jobs: `scripts/ci-changes.sh` has the list.
+4. Merge when CI is green. GitHub enforces this: `main` is protected, so it takes a pull request with the required checks passing, for admins too. The required checks are `smoke (ubuntu-latest)` and `smoke (macos-latest)`, and each stands for the whole workflow: it fails when any job that had to run didn't pass. In an emergency, untick "Do not allow bypassing the above settings" in the repository's Settings → Branches, and tick it again afterwards.
 
 Add a smoke test when you fix a bug or add a command. Each one is a line or two: see the helpers at the top of `tests/smoke.sh`.
+
+The lints CI doesn't run as jobs of their own run inside the suite: `tests/ui-lint.sh`, `scripts/gallery.sh --check`, `scripts/handbook-hashes.sh --check` and `tests/budget.sh`. Run the first yourself before a commit that touches what a command prints. It's quick.
+
+Code whose result can depend on the locale gets tested in three forms, because faults have hidden in each: the C locale (`LC_ALL=C`), a UTF-8 locale set the way a terminal sets it (`LANG=en_US.UTF-8`, with `LC_ALL` and `LC_CTYPE` unset), and a UTF-8 locale set with `LC_ALL`. CI's macOS jobs run the suite in the second, and Linux in its runner's own. A function's `local LC_ALL=C` reaches the commands it runs only when `LC_ALL` was already exported, so a function that needs it for its commands exports it.
 
 A test of something that needs a terminal runs the command at a real pseudo-terminal, through `tests/tty_run.py` (`tty_run` in the suite, `"$TTYRUN"` after `env` or in a `bash -c`). Its standard input is the answers, typed one line at a time as the command asks: give `</dev/null` for none. Nothing in the code stands in for a terminal, because anything that can set a variable, a session included, could set it too (code review M5). A smoke check fails if such a switch comes back.
 
