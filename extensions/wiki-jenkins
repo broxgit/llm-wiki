@@ -168,8 +168,8 @@ def settings():
     user, src["user"] = (env("JENKINS_USER"), "JENKINS_USER") if env("JENKINS_USER") else (own.get("user", ""), "this file" if own.get("user") else "")
     return {
         "url": url.strip().rstrip("/"), "user": user.strip(), "token_cmd": own.get("token_cmd", ""), "_from": src,
-        # The address the settings give, without the environment: the one a token from token_cmd is for.
-        "_saved_url": own.get("url", "").strip(),
+        # The address the file gives, without the environment: the one a token from token_cmd is for.
+        "_saved_urls": [own.get("url", "").strip()] if own.get("url", "").strip() else [],
         "watch": watch_entries(own),
         "job_pattern": own.get("job_pattern", "").strip(), "job_remote": own.get("job_remote", "").strip(),
         "job_auto": is_yes(own.get("job_auto", "no")),
@@ -233,10 +233,15 @@ def env_address_refusal(conf):
     both from the environment are the caller's own, as in a CI job, and go together."""
     if conf.get("_from", {}).get("url") != "JENKINS_URL" or not conf.get("token_cmd") or os.environ.get(TOKEN_ENV):
         return ""
-    here, saved = place(conf["url"]), place(conf.get("_saved_url"))
-    if here is not None and here == saved:
+    here = place(conf["url"])
+    saved = []
+    for p in (place(u) for u in conf.get("_saved_urls", [])):
+        if p is not None and p not in saved:
+            saved.append(p)
+    if here is not None and here in saved:
         return ""
-    there = f"the address your settings give, {place_text(saved)}" if saved else "the address your settings give, and they give none"
+    there = (f"the address{'' if len(saved) == 1 else 'es'} your settings give, {' or '.join(place_text(p) for p in saved)}" if saved
+             else "the address your settings give, and they give none")
     return (f"JENKINS_URL in the environment names {place_text(here) if here else 'an address'}, and the token in your settings is for "
             f"{there}. Nothing was sent. Do: set {TOKEN_ENV} in the environment too, or unset JENKINS_URL and keep the address "
             f"in your settings, set in a terminal with: {CMD} extensions setup jenkins")
@@ -1225,13 +1230,18 @@ def setup():
     print()
     print("== Step 1 of 3: sign in")
     conf = settings()
-    url = ask("Your Jenkins, such as https://ci.example.com", conf["url"])
+    own = read_conf(CONFIG)
+    # The defaults are what the file holds: Enter never saves an address or a user from the environment as the user's own.
+    if conf["_from"].get("url") == "JENKINS_URL" and place(conf["url"]) != place(own.get("url", "")):
+        print(f"  JENKINS_URL in the environment names {place_text(place(conf['url'])) if place(conf['url']) else 'an address'}. "
+              "What you answer here is saved in the file, and the token in the file goes only there.")
+    url = ask("Your Jenkins, such as https://ci.example.com", own.get("url", "").strip())
     why = url_problem(url) if url else ""
     if why:
         print(f"  What you typed {why}, so it wasn't saved.")
     else:
         set_conf(CONFIG, "url", url.rstrip("/"))
-    user = ask("Your Jenkins user name", conf["user"])
+    user = ask("Your Jenkins user name", own.get("user", "").strip())
     if user and (":" in user or unfit(user) or "#" in user):
         print("  A user name can't hold a colon, a # or a control character, so it wasn't saved.")
     elif user and "@" not in user and " " not in user and re.fullmatch(r"[A-Za-z0-9_-]{30,}", user):

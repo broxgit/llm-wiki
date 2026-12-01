@@ -9332,22 +9332,30 @@ printf 'site = http://127.0.0.1:%s\nemail = me@example.com\ntoken_cmd = %s\n' "$
 je() { env -u JIRA_URL -u JIRA_EMAIL -u JIRA_API_TOKEN -u ATLASSIAN_SITE -u ATLASSIAN_EMAIL -u ATLASSIAN_API_TOKEN -u XDG_CONFIG_HOME \
   HOME="$JE/home" WIKIS_DIR="$JW" LLM_WIKI_CMD=wiki "$@"; }
 for var in JIRA_URL ATLASSIAN_SITE; do
-  rm -f "$JE/ran" "$J2/auth.log"
+  rm -f "$JE/ran" "$J2/auth.log"; : > "$J/auth.log"
   out="$(je "$var=http://127.0.0.1:$(cat "$J2/port")" "$REPO/extensions/wiki-jira" config 2>&1)"; code=$?
   want="error: $var in the environment names http://127.0.0.1:$(cat "$J2/port"), and the token in your settings is for the address your settings give, http://127.0.0.1:$(cat "$J/port"). Nothing was sent. Do: set JIRA_API_TOKEN in the environment too, or unset $var and keep the address in your settings, set in a terminal with: wiki extensions setup jira"
   [ "$code" = 1 ] && [ "$out" = "$want" ] && ok "$var naming another host with token_cmd in the settings stops with one line, exit 1" || bad "$var naming another host with token_cmd in the settings stops with one line, exit 1" "exit $code: $out"
   check "and the other host had no request" test ! -e "$J2/auth.log"
+  check "nor the settings' own" test ! -s "$J/auth.log"
   check "and token_cmd wasn't run" test ! -e "$JE/ran"
 done
 je "$W" extensions add jira >/dev/null 2>&1
-rm -f "$JE/ran" "$J2/auth.log"
+rm -f "$JE/ran" "$J2/auth.log"; : > "$J/auth.log"
 out="$(je JIRA_URL="http://127.0.0.1:$(cat "$J2/port")" "$W" jira show PROJ-1 2>&1)"; code=$?
 case "$code $out" in "1 "*"JIRA_URL in the environment names"*) ok "so does a command that asks Jira, through wiki" ;; *) bad "so does a command that asks Jira, through wiki" "exit $code: $out" ;; esac
-check "with no request and no token_cmd" bash -c "test ! -e '$J2/auth.log' && test ! -e '$JE/ran'"
+check "with no request to either host and no token_cmd" bash -c "test ! -e '$J2/auth.log' && test ! -s '$J/auth.log' && test ! -e '$JE/ran'"
 case "$out" in *s3cr3t*) bad "and no part of the token in what it says" "$out" ;; *) ok "and no part of the token in what it says" ;; esac
 out="$(env -u JIRA_URL -u JIRA_API_TOKEN -u ATLASSIAN_SITE -u ATLASSIAN_API_TOKEN -u XDG_CONFIG_HOME HOME="$T/jenv-none" JIRA_URL="http://127.0.0.1:$(cat "$J2/port")" LLM_WIKI_CMD=wiki sh -c 'mkdir -p "$HOME/.config/llm-wiki" && printf "token_cmd = %s\n" "$0" > "$HOME/.config/llm-wiki/jira" && "$1" config' "$JE/tok.sh" "$REPO/extensions/wiki-jira" 2>&1)"
 case "$out" in *"for the address your settings give, and they give none. Nothing was sent."*) ok "with no address in the settings, the token goes nowhere either" ;; *) bad "with no address in the settings, the token goes nowhere either" "$out" ;; esac
-check "and token_cmd wasn't run" bash -c "test ! -e '$JE/ran' && test ! -e '$J2/auth.log'"
+check "and token_cmd wasn't run" bash -c "test ! -e '$JE/ran' && test ! -e '$J2/auth.log' && test ! -s '$J/auth.log'"
+# The token in the files is for every address they give Jira: its own url and the shared site.
+printf 'url = http://127.0.0.1:%s\n' "$(cat "$J2/port")" > "$JE/home/.config/llm-wiki/jira"
+: > "$J/auth.log"
+out="$(je JIRA_URL="http://127.0.0.1:$(cat "$J/port")" "$REPO/extensions/wiki-jira" config 2>&1)"
+case "$out" in *"Signed in as Smoke Tester"*) ok "the shared site in the environment, with another url in Jira's own file, is still an address the files give" ;; *) bad "the shared site in the environment, with another url in Jira's own file, is still an address the files give" "$out" ;; esac
+check "and the token went there" grep -qxF "Basic $(printf 'me@example.com:s3cr3t-tok' | base64)" "$J/auth.log"
+rm -f "$JE/home/.config/llm-wiki/jira" "$J2/auth.log" "$JE/ran"
 : > "$J/auth.log"
 out="$(je JIRA_URL="HTTP://127.0.0.1:$(cat "$J/port")/" "$REPO/extensions/wiki-jira" config 2>&1)"
 case "$out" in *"Signed in as Smoke Tester"*) ok "the same host in another spelling is the same place, and signs in" ;; *) bad "the same host in another spelling is the same place, and signs in" "$out" ;; esac
@@ -10291,31 +10299,61 @@ printf 'email = me@example.com\ntoken_cmd = %s\n' "$CE/tok.sh" > "$CE/home/.conf
 printf 'url = http://127.0.0.1:%s\n' "$(cat "$C/port")" > "$CE/home/.config/llm-wiki/confluence"
 ce() { env -u CONFLUENCE_URL -u CONFLUENCE_EMAIL -u CONFLUENCE_API_TOKEN -u ATLASSIAN_SITE -u ATLASSIAN_EMAIL -u ATLASSIAN_API_TOKEN \
   -u JIRA_URL -u JIRA_API_TOKEN -u XDG_CONFIG_HOME HOME="$CE/home" WIKIS_DIR="$CW" LLM_WIKI_CMD=wiki "$@"; }
-rm -f "$CE/ran" "$C2/auth.log"
+rm -f "$CE/ran" "$C2/auth.log"; : > "$C/auth.log"
 out="$(ce CONFLUENCE_URL="http://127.0.0.1:$(cat "$C2/port")/wiki" "$REPO/extensions/wiki-confluence" config 2>&1)"; code=$?
 want="error: CONFLUENCE_URL in the environment names http://127.0.0.1:$(cat "$C2/port"), and the token in your settings is for the address your settings give, http://127.0.0.1:$(cat "$C/port"). Nothing was sent. Do: set CONFLUENCE_API_TOKEN in the environment too, or unset CONFLUENCE_URL and keep the address in your settings, set in a terminal with: wiki extensions setup confluence"
 [ "$code" = 1 ] && [ "$(printf '%s\n' "$out" | tail -n 1)" = "$want" ] && ok "CONFLUENCE_URL naming another host with token_cmd in the settings stops with that line, exit 1" || bad "CONFLUENCE_URL naming another host with token_cmd in the settings stops with that line, exit 1" "exit $code: $out"
 check "and the other host had no request" test ! -e "$C2/auth.log"
+check "nor the settings' own" test ! -s "$C/auth.log"
 check "and token_cmd wasn't run" test ! -e "$CE/ran"
 case "$out" in *s3cr3t*) bad "and no part of the token in what it says" "$out" ;; *) ok "and no part of the token in what it says" ;; esac
 ce "$W" extensions add confluence >/dev/null 2>&1
+: > "$C/auth.log"
 out="$(ce CONFLUENCE_URL="http://127.0.0.1:$(cat "$C2/port")" CONFLUENCE_SPACE=ENG "$W" confluence publish cdemo 2>&1)"; code=$?
 case "$code $out" in "1 "*"CONFLUENCE_URL in the environment names"*) ok "so does a publish, through wiki" ;; *) bad "so does a publish, through wiki" "exit $code: $out" ;; esac
-check "with no request and no token_cmd" bash -c "test ! -e '$C2/auth.log' && test ! -e '$CE/ran'"
-# ATLASSIAN_SITE counts for Confluence only on Cloud, which no stand-in can be: the rule is read without a request.
-cat > "$T/csite.py" <<'PYC'
-import importlib.machinery, importlib.util, os, sys
+check "with no request to either host and no token_cmd" bash -c "test ! -e '$C2/auth.log' && test ! -s '$C/auth.log' && test ! -e '$CE/ran'"
+# ATLASSIAN_SITE counts for Confluence only on Cloud, which no stand-in can be. The extension runs as it would, with the
+# network shut: any connection is refused, and leaves a mark.
+cat > "$T/nonet.py" <<'PYN'
+import runpy, socket, sys
 sys.dont_write_bytecode = True
-os.environ["ATLASSIAN_SITE"] = "https://other.atlassian.net"
-ld = importlib.machinery.SourceFileLoader("ext", sys.argv[1])
-m = importlib.util.module_from_spec(importlib.util.spec_from_loader("ext", ld)); ld.exec_module(m)
-conf = m.settings()
-line = m.env_address_refusal(conf)
-os.environ["ATLASSIAN_API_TOKEN"] = "env-tok"
-sys.exit(0 if conf["_from"]["url"] == "ATLASSIAN_SITE" and line.startswith("ATLASSIAN_SITE in the environment names https://other.atlassian.net, ")
-         and not m.env_address_refusal(m.settings()) else 1)
-PYC
-check "ATLASSIAN_SITE on another Cloud site is refused the settings' token too, and not with a token of its own" ce HOME="$CE/home" python3 -I "$T/csite.py" "$REPO/extensions/wiki-confluence"
+mark = sys.argv.pop(1)
+def shut(*a, **k):
+    open(mark, "a").write("connect\n")
+    raise OSError("the network is shut in this test")
+socket.socket.connect = shut
+socket.create_connection = shut
+socket.getaddrinfo = shut
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name="__main__")
+PYN
+rm -f "$CE/ran" "$CE/net"
+out="$(ce ATLASSIAN_SITE=https://other.atlassian.net python3 -I "$T/nonet.py" "$CE/net" "$REPO/extensions/wiki-confluence" config 2>&1)"; code=$?
+case "$code $out" in "1 error: ATLASSIAN_SITE in the environment names https://other.atlassian.net, and the token in your settings is for"*"Nothing was sent."*) ok "ATLASSIAN_SITE on another Cloud site stops a run with the line, exit 1" ;; *) bad "ATLASSIAN_SITE on another Cloud site stops a run with the line, exit 1" "exit $code: $out" ;; esac
+check "with no connection tried and no token_cmd" bash -c "test ! -e '$CE/net' && test ! -e '$CE/ran'"
+out="$(ce ATLASSIAN_SITE=https://other.atlassian.net ATLASSIAN_API_TOKEN=env-tok python3 -I "$T/nonet.py" "$CE/net" "$REPO/extensions/wiki-confluence" config 2>&1)"
+check "and with a token of its own it goes on to ask, without token_cmd" bash -c "test -e '$CE/net' && test ! -e '$CE/ran'"
+rm -f "$CE/net"
+# On a server of your own the shared site counts too: Confluence at a path on the host the files give is that host.
+printf 'site = http://127.0.0.1:%s\nemail = me@example.com\ntoken_cmd = %s\n' "$(cat "$C/port")" "$CE/tok.sh" > "$CE/home/.config/llm-wiki/atlassian"
+mv "$CE/home/.config/llm-wiki/confluence" "$CE/confluence-saved"
+: > "$C/auth.log"
+out="$(ce CONFLUENCE_URL="http://127.0.0.1:$(cat "$C/port")/" "$REPO/extensions/wiki-confluence" config 2>&1)"
+case "$out" in *"Signed in as Smoke Tester"*) ok "with the site in the shared file not on Cloud, CONFLUENCE_URL on that host signs in" ;; *) bad "with the site in the shared file not on Cloud, CONFLUENCE_URL on that host signs in" "$out" ;; esac
+check "with the token from the settings" grep -qxF "Basic $(printf 'me@example.com:s3cr3t-tok' | base64)" "$C/auth.log"
+rm -f "$CE/ran" "$C2/auth.log"
+out="$(ce CONFLUENCE_URL="http://127.0.0.1:$(cat "$C2/port")" "$REPO/extensions/wiki-confluence" config 2>&1)"; code=$?
+case "$code $out" in "1 "*"is for the address your settings give, http://127.0.0.1:$(cat "$C/port"). Nothing was sent."*) ok "and another host there is still refused, naming the shared site" ;; *) bad "and another host there is still refused, naming the shared site" "exit $code: $out" ;; esac
+check "with no request and no token_cmd" bash -c "test ! -e '$C2/auth.log' && test ! -e '$CE/ran'"
+# Jira's address counts when the token is Jira's.
+printf 'email = me@example.com\n' > "$CE/home/.config/llm-wiki/atlassian"
+printf 'url = http://127.0.0.1:%s\ntoken_cmd = %s\n' "$(cat "$C/port")" "$CE/tok.sh" > "$CE/home/.config/llm-wiki/jira"
+: > "$C/auth.log"
+out="$(ce CONFLUENCE_URL="http://127.0.0.1:$(cat "$C/port")" "$REPO/extensions/wiki-confluence" config 2>&1)"
+case "$out" in *"Signed in as Smoke Tester"*) ok "with the token from Jira's settings, CONFLUENCE_URL on Jira's host signs in" ;; *) bad "with the token from Jira's settings, CONFLUENCE_URL on Jira's host signs in" "$out" ;; esac
+rm -f "$CE/home/.config/llm-wiki/jira"
+printf 'email = me@example.com\ntoken_cmd = %s\n' "$CE/tok.sh" > "$CE/home/.config/llm-wiki/atlassian"
+mv "$CE/confluence-saved" "$CE/home/.config/llm-wiki/confluence"
 : > "$C/auth.log"
 out="$(ce CONFLUENCE_URL="HTTP://127.0.0.1:$(cat "$C/port")/" "$REPO/extensions/wiki-confluence" config 2>&1)"
 case "$out" in *"Signed in as Smoke Tester"*) ok "the same host in another spelling is the same place, and signs in" ;; *) bad "the same host in another spelling is the same place, and signs in" "$out" ;; esac
@@ -10346,7 +10384,7 @@ check "a redirect to another host fails the run" test "$code" = 1
 check "and the other host had no request, so no token" test ! -e "$C2/auth.log"
 kill "$C2PID" 2>/dev/null
 wait "$C2PID" 2>/dev/null
-rm -rf "$CE" "$T/csite.py" "$T/cplace.py"
+rm -rf "$CE" "$T/nonet.py" "$T/cplace.py"
 kill "$CPID" 2>/dev/null
 wait "$CPID" 2>/dev/null
 "$W" extensions remove confluence >/dev/null
@@ -13866,10 +13904,17 @@ printf 'url = %s\nuser = smoke-user\ntoken_cmd = cat %s\nwatch = %s=team/app\n' 
 check "with the wrong token Jenkins refuses it, and the token isn't in what was said" bash -c "! env JENKINS_API_TOKEN='${JKFAKE}-wrong' WIKIS_DIR='$JKW' '$W' jenkins check '$JK/jkdemo' team/app 2>&1 | grep -q '${JKFAKE}'"
 check "the wrong token was refused, not accepted" test "$(env JENKINS_API_TOKEN="${JKFAKE}-wrong" WIKIS_DIR="$JKW" "$W" jenkins check "$JK/jkdemo" team/app >/dev/null 2>&1; echo $?)" = 1
 # Another address at the same place, with its own token: nothing answers.
-out="$(env JENKINS_URL="http://127.0.0.1:9" JENKINS_API_TOKEN="$JKFAKE" WIKIS_DIR="$JKW" "$W" jenkins check "$JK/jkdemo" team/app 2>&1)"; code=$?
-[ "$code" = 1 ] && case "$out" in *"can't reach http://127.0.0.1:9"*"Do: check the network"*) true ;; *) false ;; esac && ok "Jenkins out of reach, outside an event, exits 1, with what to do" || bad "Jenkins out of reach, outside an event, exits 1, with what to do" "exit $code: $out"
-out="$(env JENKINS_URL="http://127.0.0.1:9" JENKINS_API_TOKEN="$JKFAKE" LLM_WIKI="$W" WIKIS_DIR="$JKW" "$JKEXT" --wiki-event tick 2>&1)"; code=$?
-[ "$code" = 75 ] && case "$out" in "not now: can't reach http://127.0.0.1:9"*) true ;; *) false ;; esac && ok "and during an event it exits 75, with one line" || bad "and during an event it exits 75, with one line" "exit $code: $out"
+# The port is one this test holds bound and not listening, so nothing on the machine can answer there.
+python3 -c 'import socket, sys, time
+s = socket.socket(); s.bind(("127.0.0.1", 0)); open(sys.argv[1], "w").write(str(s.getsockname()[1])); time.sleep(600)' "$JK/closed-port" &
+JKCPID=$!
+i=0; while [ ! -s "$JK/closed-port" ] && [ "$i" -lt 300 ]; do sleep 0.1; i=$((i + 1)); done
+JKCLOSED="http://127.0.0.1:$(cat "$JK/closed-port")"
+out="$(env JENKINS_URL="$JKCLOSED" JENKINS_API_TOKEN="$JKFAKE" WIKIS_DIR="$JKW" "$W" jenkins check "$JK/jkdemo" team/app 2>&1)"; code=$?
+[ "$code" = 1 ] && case "$out" in *"can't reach $JKCLOSED"*"Do: check the network"*) true ;; *) false ;; esac && ok "Jenkins out of reach, outside an event, exits 1, with what to do" || bad "Jenkins out of reach, outside an event, exits 1, with what to do" "exit $code: $out"
+out="$(env JENKINS_URL="$JKCLOSED" JENKINS_API_TOKEN="$JKFAKE" LLM_WIKI="$W" WIKIS_DIR="$JKW" "$JKEXT" --wiki-event tick 2>&1)"; code=$?
+[ "$code" = 75 ] && case "$out" in "not now: can't reach $JKCLOSED"*) true ;; *) false ;; esac && ok "and during an event it exits 75, with one line" || bad "and during an event it exits 75, with one line" "exit $code: $out"
+kill "$JKCPID" 2>/dev/null; wait "$JKCPID" 2>/dev/null; rm -f "$JK/closed-port"
 # A plain http:// address to another machine would send the token in the clear: refused before anything is sent.
 out="$(env JENKINS_URL="http://ci.example.com" WIKIS_DIR="$JKW" "$W" jenkins check "$JK/jkdemo" team/app 2>&1)"; code=$?
 [ "$code" = 1 ] && case "$out" in *"plain http:// to another machine, where the token would cross the network in the clear: use https://"*"Do: fix it, in a terminal"*) true ;; *) false ;; esac && ok "a plain http:// address on another host exits 1, with why and what to do" || bad "a plain http:// address on another host exits 1, with why and what to do" "exit $code: $out"
@@ -14165,20 +14210,37 @@ cp "$JKCF" "$JK/config-saved"
 printf '#!/bin/sh\ntouch "%s/tok-ran"\ncat "%s/token"\n' "$JK" "$JK" > "$JK/tokmark.sh"; chmod +x "$JK/tokmark.sh"
 printf 'url = %s\nuser = smoke-user\ntoken_cmd = %s\n' "$JKURL" "$JK/tokmark.sh" > "$JKCF"
 rm -f "$JK/tok-ran"; : > "$JK/other/requests.log"; : > "$JK/other/auth.log"
+jkseen() { if [ -f "$JK/requests.log" ]; then wc -l < "$JK/requests.log" | tr -d ' '; else echo 0; fi; }
+jk_before="$(jkseen)"
 out="$(env JENKINS_URL="$JKOTHER" "$JKEXT" config 2>&1)"; code=$?
 want="error: JENKINS_URL in the environment names $JKOTHER, and the token in your settings is for the address your settings give, $JKURL. Nothing was sent. Do: set JENKINS_API_TOKEN in the environment too, or unset JENKINS_URL and keep the address in your settings, set in a terminal with: wiki extensions setup jenkins"
 [ "$code" = 1 ] && [ "$(printf '%s\n' "$out" | tail -n 1)" = "$want" ] && ok "JENKINS_URL naming another host with token_cmd in the file stops with that line, exit 1" || bad "JENKINS_URL naming another host with token_cmd in the file stops with that line, exit 1" "exit $code: $out"
 check "and the other host had no request" test ! -s "$JK/other/requests.log"
+check "nor the file's own" test "$(jkseen)" = "$jk_before"
 check "and token_cmd wasn't run" test ! -e "$JK/tok-ran"
 case "$out" in *"$JKFAKE"*) bad "and no part of the token in what it says" "$out" ;; *) ok "and no part of the token in what it says" ;; esac
 out="$(JENKINS_URL="$JKOTHER" jkw check "$JK/jkdemo" team/app 2>&1)"; code=$?
 case "$code $out" in "1 "*"JENKINS_URL in the environment names"*) ok "so does a check, through wiki" ;; *) bad "so does a check, through wiki" "exit $code: $out" ;; esac
-check "with no request and no token_cmd" bash -c "test ! -s '$JK/other/requests.log' && test ! -e '$JK/tok-ran'"
+check "with no request to either host and no token_cmd" bash -c "test ! -s '$JK/other/requests.log' && test '$(jkseen)' = '$jk_before' && test ! -e '$JK/tok-ran'"
+# setup asks with what the file holds, says the environment names another address, and saves none of it.
+out="$(printf '\n\n\n\n\n\n\n\n' | env JENKINS_URL="$JKOTHER" LLM_WIKI_TEST_OS=linux "$TTYRUN" "$JKEXT" --wiki-setup 2>&1)"
+case "$out" in *"JENKINS_URL in the environment names $JKOTHER. What you answer here is saved in the file"*"Your Jenkins, such as https://ci.example.com [$JKURL]"*) ok "setup names the environment's address, and offers the file's" ;; *) bad "setup names the environment's address, and offers the file's" "$out" ;; esac
+check "Enter keeps the file's address, not the environment's" grep -qx "url = $JKURL" "$JKCF"
+check "and setup sent nothing to the other host, and ran no token_cmd" bash -c "test ! -s '$JK/other/requests.log' && test ! -e '$JK/tok-ran'"
 out="$(env JENKINS_URL="HTTP://127.0.0.1:$(cat "$JK/port")/" "$JKEXT" config 2>&1)"
 case "$out" in *"signed in as smoke-user"*) ok "the same host in another spelling is the same place, and signs in with the file's token" ;; *) bad "the same host in another spelling is the same place, and signs in with the file's token" "$out" ;; esac
 rm -f "$JK/tok-ran"
-env JENKINS_URL="$JKOTHER" JENKINS_API_TOKEN=env-token-0123456789abcdef "$JKEXT" config >/dev/null 2>&1
-check "an address and a token both from the environment still go together" bash -c "test -s '$JK/other/requests.log' && grep -qx bad '$JK/other/auth.log' && test ! -e '$JK/tok-ran'"
+# A third stand-in that signs in only the environment's token.
+mkdir -p "$JK/envhost/fx"
+python3 "$JK/server.py" "$JK/envhost" smoke-user env-token-0123456789abcdef &
+JKEPID=$!
+i=0; while [ ! -s "$JK/envhost/port" ] && [ "$i" -lt 300 ]; do sleep 0.1; i=$((i + 1)); done
+jk_before="$(jkseen)"
+out="$(env JENKINS_URL="http://127.0.0.1:$(cat "$JK/envhost/port")" JENKINS_API_TOKEN=env-token-0123456789abcdef "$JKEXT" config 2>&1)"
+case "$out" in *"signed in as smoke-user"*) ok "an address and a token both from the environment still go together" ;; *) bad "an address and a token both from the environment still go together" "$out" ;; esac
+check "the environment's token is the one that address accepted" bash -c "grep -qx ok '$JK/envhost/auth.log' && ! grep -qvx ok '$JK/envhost/auth.log'"
+check "and the file's host and token_cmd were left alone" bash -c "test '$(jkseen)' = '$jk_before' && test ! -e '$JK/tok-ran'"
+kill "$JKEPID" 2>/dev/null; wait "$JKEPID" 2>/dev/null
 cat > "$JK/place.py" <<'PYP'
 import importlib.machinery, importlib.util, os, sys
 sys.dont_write_bytecode = True
@@ -14196,7 +14258,7 @@ sys.exit(0 if places and shape == "" and not os.path.exists(sys.argv[3]) else 1)
 PYP
 check "two addresses are one place by scheme, host and port, and setup's look at the token doesn't run token_cmd for another" python3 -I "$JK/place.py" "$JKEXT" "$JKOTHER" "$JK/tok-ran"
 mv "$JK/config-saved" "$JKCF"
-rm -f "$JK/tokmark.sh" "$JK/tok-ran" "$JK/place.py"
+rm -rf "$JK/tokmark.sh" "$JK/tok-ran" "$JK/place.py" "$JK/envhost"
 # Only GET, ever.
 check "the stand-in Jenkins saw only GET requests" test -z "$(grep -v '^GET ' "$JK/requests.log")"
 check "and the other one too" test -z "$(grep -v '^GET ' "$JK/other/requests.log" 2>/dev/null)"
