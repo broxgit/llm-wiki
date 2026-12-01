@@ -250,7 +250,7 @@ Every write to `.compile-lock` itself happens under a guard folder, `.compile-lo
 | --- | --- |
 | `~/.config/llm-wiki/` | Settings: `collections`, `setup` (which setup steps were answered), `compile`, `helper`, `feedback`, `tips`, `palette`, `theme`, `extensions-on`, `extensions-tick`, shell completion, and each extension's settings such as `atlassian` and `jira`. |
 | `~/.local/state/llm-wiki/` | State that is never synced: `hooks.log`, `reminders/` (per session), `recall/`, `compile/` (run logs and `runs.csv`), `history/` (snapshots for wikis with no git), `notices/` and `offers/` (lines waiting for a session), `feedback/`, `extensions/`, `news-seen`, `schedule.log`. |
-| `~/.local/share/llm-wiki/` | `helper/` (downloaded helper binaries) and `extensions/` (the user's own extensions). |
+| `~/.local/share/llm-wiki/` | `helper/` (downloaded helper binaries, each with a `.verified` note of what was checked) and `extensions/` (the user's own extensions). |
 | `~/.claude/plugins/data/<plugin>/bin/wiki` | A stable `wiki` command for plugin users. It survives plugin updates, which replace the plugin's own folder. |
 | Other tools' own files | What `wiki setup` puts there: the wiki line in `~/.claude/CLAUDE.md`, allow rules in `~/.claude/settings.json`, links to team skills in `~/.claude/skills`, a plugin under `~/.codex/llm-wiki` and under `~/.gemini/config/plugins/llm-wiki`, a hook in `~/.cursor/hooks.json`, the MCP entry in the Claude app's `claude_desktop_config.json`, the `wiki` link and a completion line in the shell profile, a `pre-commit` hook in the collection's `.git/hooks`, and the tick's LaunchAgent, timer or crontab line. `wiki uninstall` undoes these and says what it leaves. Wikis are kept. |
 
@@ -327,11 +327,13 @@ The flags strip everything that varies by machine: `-trimpath`, `-buildvcs=false
 ### How wiki.sh picks a helper
 
 1. One built in the checkout, at `bin/llm-wiki`.
-2. The release its `helper.lock` names, under `~/.local/share/llm-wiki/helper/`.
-3. Any older release on the machine that speaks the same protocol.
+2. The release its `helper.lock` names, under `~/.local/share/llm-wiki/helper/`, only while its bytes have the SHA-256 the lock gives.
+3. The newest older release on the machine that speaks the same protocol, by when it was downloaded, and only one that was checked against its own lock then and hasn't changed since. A folder there that `wiki.sh` didn't fetch is never run.
 4. None: the Bash and Python run instead.
 
-`LLM_WIKI_NO_GO=1` makes `wiki.sh` ignore the helper, and `LLM_WIKI_GO=<path>` points it at another build.
+A download is hashed once. `helper_fetch` writes `.verified` beside the binary: the SHA-256 it checked, and the file's size, modification time, inode and change time. A later run compares those with one `stat` (about 2 ms) and hashes again only when they differ, so a binary rewritten in place, or replaced, is checked before it runs. A release fetched before `.verified` existed is hashed against the lock on its first use. An older one with no `.verified` is no longer used. The stamp guards against a file that changed, not against a person who can write that folder: they can write the stamp too, and `wiki.sh` itself.
+
+`LLM_WIKI_NO_GO=1` makes `wiki.sh` ignore the helper, `LLM_WIKI_GO=<path>` points it at another build, and `LLM_WIKI_HELPER_DIR` at another folder of downloads. A command typed at a terminal or in an agent's shell says so on stderr, a line for each. An MCP server says it once on its own stderr, and the `wiki.sh` it runs for a tool doesn't, so no reply carries the line: `cmd_mcp` exports its own process id as `LLM_WIKI_MCP_PID`, and a `wiki.sh` whose parent has that id stays quiet. A value set ahead of time can't name a process that doesn't exist yet. The hooks don't take it: `hooks/session-start.sh` and `hooks/user-prompt.sh` unset `LLM_WIKI_GO`, `LLM_WIKI_EXTENSIONS_DIR` and `LLM_WIKI_HELPER_DIR` before they start anything, and `wiki.sh` drops them for the other agents' hook commands (`__codex-start`, `__agy-start`, `__cursor-start` and the `__*-prompt` ones), because a project's settings can add to a hook's environment. They don't make a hook safe from whoever sets its environment: `XDG_DATA_HOME` moves the helper and extension folders, `XDG_CONFIG_HOME` the compile agent's setting, and `BASH_ENV` runs code in any bash. A hook gets its helper from the checkout or the release, and its extensions from the usual folder, which is where the smoke tests put theirs, under a home of their own.
 
 ### Other generated files
 

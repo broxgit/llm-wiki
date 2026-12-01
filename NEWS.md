@@ -4,6 +4,13 @@ What's new in llm-wiki outside the handbook, written for the person using it. Ha
 
 Format: one `## YYYY-MM-DD: title` section per entry, newest first. The date is the day the entry is written, in UTC, and several entries can share a day. Each title is different. Under it, one line starting `- ` for each change a user would notice, four at most, and nothing else. Leave out what they wouldn't notice: the pull request has that. Add a `- Do:` line only when there is something for them to do. `wiki update` prints these as they are, so a long entry is a long update.
 
+
+## 2026-12-01: A downloaded helper runs only while it is the one that was checked
+
+- A downloaded helper that changed after it was checked, or that `wiki helper fetch` never fetched, isn't run: the built-in code answers.
+- Between releases, the newest older helper on this machine is used, not the first by name.
+- With `LLM_WIKI_GO`, `LLM_WIKI_HELPER_DIR` or `LLM_WIKI_EXTENSIONS_DIR` set, a command says so. Session hooks ignore all three: a project can set them.
+
 ## 2026-12-01: A saved token goes only to the saved address
 
 - Jira, Confluence and Jenkins no longer send your settings' token to an address from `JIRA_URL`, `ATLASSIAN_SITE`, `CONFLUENCE_URL` or `JENKINS_URL`.

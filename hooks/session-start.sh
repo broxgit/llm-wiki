@@ -26,6 +26,11 @@ if [ "$hook_n" -eq 0 ] || [ "$(printf '%s' "${!hook_k:-}" | LC_ALL=C tr 'A-Z' 'a
   export "GIT_CONFIG_KEY_$hook_n=safe.bareRepository" "GIT_CONFIG_VALUE_$hook_n=explicit" GIT_CONFIG_COUNT=$((hook_n + 1))
 fi
 unset hook_n hook_k hook_v
+# Nothing this hook starts runs a program the environment names: a project's settings can add
+# to it. A helper, a folder of extensions and a folder of helpers come from where they always
+# are, and a person who set these in a terminal still has them there. The same three are
+# dropped at the top of wiki.sh for the other agents' hooks: change them together.
+unset LLM_WIKI_GO LLM_WIKI_EXTENSIONS_DIR LLM_WIKI_HELPER_DIR
 
 ROOT="${CLAUDE_PLUGIN_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 WIKI_SH="$ROOT/wiki.sh"

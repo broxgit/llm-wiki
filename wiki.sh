@@ -106,6 +106,16 @@ while [ -L "$src" ]; do
   case "$src" in /*) ;; *) src="$dir/$src" ;; esac
 done
 REPO="$(cd "$(dirname "$src")" && pwd)"
+# Three variables name programs to run: LLM_WIKI_GO a helper, LLM_WIKI_EXTENSIONS_DIR and
+# LLM_WIKI_HELPER_DIR folders of them. An agent's hooks run with an environment a project's
+# settings can add to, so they take none of the three, and nothing they start does either: the
+# Claude Code hooks unset them first, and the other agents' hooks, which come straight here,
+# lose them here. A command a person or an agent types keeps them, and says so at a terminal or
+# in an agent's shell, one line each (env_named_note).
+case "${1:-}" in
+  __agy-start | __codex-start | __cursor-start | __prompt-hook | __codex-prompt | __agy-prompt)
+    unset LLM_WIKI_GO LLM_WIKI_EXTENSIONS_DIR LLM_WIKI_HELPER_DIR ;;
+esac
 TEMPLATE="$REPO/template"
 SHARED="global"
 
@@ -586,7 +596,9 @@ need_value() { [ $# -ge 2 ] || die "$1 needs a value"; }
 #   - built in this checkout:  go build -o bin/llm-wiki ./cmd/llm-wiki
 #   - the release this checkout names in helper.lock, which `wiki update` and
 #     `wiki helper fetch` download and keep only if its SHA-256 is the one in the lock
-#   - an older release still on this machine that speaks the same protocol
+#   - an older release still on this machine that speaks the same protocol, and that was
+#     checked against its own lock when it was downloaded and hasn't changed since
+# A downloaded one runs only when its bytes are the ones checked: helper_verified.
 # Raise GO_PROTOCOL, with the constant in cmd/llm-wiki/main.go, whenever a ported
 # command's arguments or output change. scripts/helper.sh builds releases and writes
 # helper.lock.
@@ -608,25 +620,137 @@ helper_platform() {
   printf '%s-%s' "$os" "$arch"
 }
 
+# helper_want: the SHA-256 helper.lock gives for this machine's build, or nothing.
+helper_want() {
+  local plat
+  plat="$(helper_platform)"
+  [ -n "$plat" ] || return 0
+  sed -n "s/^$plat //p" "$HELPER_LOCK" 2>/dev/null | head -n 1
+}
+
+# helper_locked <sha256>: whether helper.lock gives it for one of its builds. Read in the
+# shell, so a helper already checked costs no process here.
+helper_locked() {
+  local k v
+  [ -n "$1" ] && [ -f "$HELPER_LOCK" ] || return 1
+  while read -r k v || [ -n "$k" ]; do
+    case "$k" in darwin-* | linux-*) [ "$v" != "$1" ] || return 0 ;; esac
+  done < "$HELPER_LOCK"
+  return 1
+}
+
+# helper_sig <file>: its size, modification time, inode and change time, or nothing. A write to
+# the file changes the change time, which touch can't set back, and a file put in its place has
+# another inode.
+helper_sig() {
+  case "${OSTYPE:-}" in
+    darwin* | *bsd*) /usr/bin/stat -f '%z %m %i %c' "$1" 2>/dev/null || true ;;
+    *) stat -c '%s %Y %i %Z' "$1" 2>/dev/null || true ;;
+  esac
+}
+
+# helper_stamp <folder> <sha256>: note in <folder>/.verified that its llm-wiki was hashed and
+# had that SHA-256, with the file's helper_sig, so the next run need only compare the two.
+helper_stamp() {
+  local sig t="$1/.verified.$$"
+  sig="$(helper_sig "$1/llm-wiki")"
+  [ -n "$sig" ] || return 0
+  rm -f "$t" 2>/dev/null || true
+  { (set -C && printf '%s %s\n' "$2" "$sig" > "$t") && mv -f "$t" "$1/.verified"; } 2>/dev/null || rm -f "$t" 2>/dev/null || true
+  return 0
+}
+
+# helper_verified <folder> [lock | <sha256>]: whether <folder>/llm-wiki holds bytes whose
+# SHA-256 was checked, and that haven't changed since. With lock, one of helper.lock's; with a
+# SHA-256, that one; with neither, the one its stamp noted when it was downloaded, for a release
+# whose lock this checkout no longer has. The stamp is trusted while the file's helper_sig is
+# what it noted, so a helper checked once costs a stat, not a hash. Without one, or with another
+# helper_sig, the file is hashed, and a match is noted again. A stamp is a check, not a lock:
+# anyone who can write the folder can write a stamp, and could write wiki.sh as well.
+helper_verified() {
+  local f="$1/llm-wiki" line="" sum want="" sig
+  [ -f "$f" ] && [ ! -L "$f" ] || return 1
+  if [ -f "$1/.verified" ] && [ ! -L "$1/.verified" ]; then
+    { IFS= read -r line < "$1/.verified"; } 2>/dev/null || true
+  fi
+  sum="${line%% *}"
+  case "${2:-}" in
+    '') want="$sum" ;;
+    lock) helper_locked "$sum" || sum="" ;;
+    *) want="$2"; [ "$sum" = "$2" ] || sum="" ;;
+  esac
+  sig="$(helper_sig "$f")"
+  if [ -n "$sum" ] && [ -n "$sig" ] && [ "$line" = "$sum $sig" ]; then return 0; fi
+  [ "${2:-}" != lock ] || want="$(helper_want)"
+  [ -n "$want" ] && [ "$(sha256_of "$f")" = "$want" ] || return 1
+  helper_stamp "$1" "$want"
+}
+
+# helper_stamped_at <folder>: when its helper was written, from its stamp: a number, 0 if none.
+helper_stamped_at() {
+  local m=""
+  { read -r _ _ m _ < "$1/.verified"; } 2>/dev/null || true
+  case "$m" in '' | *[!0-9]*) m=0 ;; esac
+  printf '%s' "$m"
+}
+
 # go_helper: the path of the helper to use, or failure when there is none.
 go_helper() {
-  local src d
+  local src d i best n=0
+  # Given a value here: bash 4.4 and later call a declared array with none unset, under set -u.
+  local -a hp_path=() hp_time=()
   [ -z "${LLM_WIKI_NO_GO:-}" ] || return 1
-  # LLM_WIKI_GO names one outright: that one or none.
+  # LLM_WIKI_GO names one outright: that one or none. A person's own build, so not checked.
   if [ -n "${LLM_WIKI_GO:-}" ]; then
     helper_ok "$LLM_WIKI_GO" || return 1
     printf '%s' "$LLM_WIKI_GO"
     return 0
   fi
+  # Built in this checkout, by whoever can change the checkout's code.
   if helper_ok "$REPO/bin/llm-wiki"; then printf '%s' "$REPO/bin/llm-wiki"; return 0; fi
   src="$(helper_source)"
-  if [ -n "$src" ] && helper_ok "$HELPER_DIR/$src/llm-wiki"; then printf '%s' "$HELPER_DIR/$src/llm-wiki"; return 0; fi
-  # An older release beats none, as long as it speaks the protocol.
+  if [ -n "$src" ] && helper_verified "$HELPER_DIR/$src" lock && helper_ok "$HELPER_DIR/$src/llm-wiki"; then
+    printf '%s' "$HELPER_DIR/$src/llm-wiki"
+    return 0
+  fi
+  # An older release beats none: one checked when it was downloaded and the same bytes since,
+  # that speaks the protocol. The newest such, by when it was written, not the first by name.
   for d in "$HELPER_DIR"/*/; do
-    [ -d "$d" ] || continue
-    if helper_ok "${d}llm-wiki"; then printf '%s' "${d}llm-wiki"; return 0; fi
+    d="${d%/}"
+    [ -d "$d" ] && [ "$d" != "$HELPER_DIR/$src" ] || continue
+    helper_verified "$d" || continue
+    hp_path[n]="$d/llm-wiki"
+    hp_time[n]="$(helper_stamped_at "$d")"
+    n=$((n + 1))
   done
-  return 1
+  while :; do
+    best=""
+    i=0
+    while [ "$i" -lt "$n" ]; do
+      if [ -z "${hp_path[i]:-}" ]; then i=$((i + 1)); continue; fi
+      if [ -z "$best" ] || [ "${hp_time[i]}" -gt "${hp_time[best]}" ]; then best="$i"; fi
+      i=$((i + 1))
+    done
+    [ -n "$best" ] || return 1
+    if helper_ok "${hp_path[best]}"; then printf '%s' "${hp_path[best]}"; return 0; fi
+    unset "hp_path[best]" "hp_time[best]"
+  done
+}
+
+# env_named_note: a line on stderr for each variable set that makes this run use a program from
+# somewhere other than where it would look: LLM_WIKI_GO, LLM_WIKI_HELPER_DIR (a folder named
+# there can hold a binary and a stamp someone else wrote), LLM_WIKI_EXTENSIONS_DIR.
+env_named_note() {
+  if [ -n "${LLM_WIKI_GO:-}" ] && [ -z "${LLM_WIKI_NO_GO:-}" ]; then
+    say_warn_err "LLM_WIKI_GO is set, so the ported commands run $(tilde "$LLM_WIKI_GO"), not this checkout's helper. To stop, unset LLM_WIKI_GO."
+  fi
+  if [ -n "${LLM_WIKI_HELPER_DIR:-}" ] && [ -z "${LLM_WIKI_NO_GO:-}" ]; then
+    say_warn_err "LLM_WIKI_HELPER_DIR is set, so downloaded helpers are looked for in $(tilde "$LLM_WIKI_HELPER_DIR"), not $(tilde "${XDG_DATA_HOME:-$HOME/.local/share}/llm-wiki/helper"). To stop, unset LLM_WIKI_HELPER_DIR."
+  fi
+  if [ -n "${LLM_WIKI_EXTENSIONS_DIR:-}" ]; then
+    say_warn_err "LLM_WIKI_EXTENSIONS_DIR is set, so extensions are run from $(tilde "$LLM_WIKI_EXTENSIONS_DIR"), not $(tilde "${XDG_DATA_HOME:-$HOME/.local/share}/llm-wiki/extensions"). To stop, unset LLM_WIKI_EXTENSIONS_DIR."
+  fi
+  return 0
 }
 
 # sha256_of <file>: its SHA-256, by sha256sum, else shasum, else openssl, or nothing. hb_hashes
@@ -659,30 +783,43 @@ helper_fetch() {
   want="$(sed -n "s/^$plat //p" "$HELPER_LOCK" | head -n 1)"
   [ -n "$want" ] || { echo "helper.lock lists no build for $plat"; return 1; }
   dir="$HELPER_DIR/$src"
-  if [ -x "$dir/llm-wiki" ] && [ "$(sha256_of "$dir/llm-wiki")" = "$want" ]; then
+  if [ -x "$dir/llm-wiki" ] && helper_verified "$dir" "$want"; then
     echo "helper $src is already here"
     return 0
   fi
   command -v curl >/dev/null 2>&1 || { echo "downloading the helper needs curl"; return 1; }
   url="$(helper_base)/helper-$src/llm-wiki-$plat"
   mkdir -p "$dir" 2>/dev/null || { cant_write "$dir"; echo; return 1; }
-  tmp="$dir/.download.$$"
+  # A download a signal cut short is removed on the way out, and one a kill left is removed by
+  # the next fetch once it is an hour old. A download can be alive at ten minutes: three tries of
+  # two minutes, a server's Retry-After between them, or a laptop asleep halfway.
+  find "$dir" -maxdepth 1 -type f -name '.download.*' -mmin +60 -exec rm -f {} + 2>/dev/null || true
+  tmp="$(mktemp "$dir/.download.XXXXXX" 2>/dev/null)" || { cant_write "$dir"; echo; return 1; }
+  trap 'rm -f -- "$tmp" 2>/dev/null; exit 1' INT TERM HUP
   if ! curl -fsSL --retry 2 --connect-timeout 10 --max-time 120 -o "$tmp" "$url" 2>/dev/null; then
     rm -f "$tmp"
+    trap - INT TERM HUP
     echo "the helper couldn't be downloaded from $url"
     return 1
   fi
   got="$(sha256_of "$tmp")"
   if [ "$got" != "$want" ]; then
     rm -f "$tmp"
+    trap - INT TERM HUP
     echo "the download from $url doesn't match helper.lock, so it was thrown away (its SHA-256 is $got)"
     return 1
   fi
-  if ! chmod +x "$tmp" || ! mv -f "$tmp" "$dir/llm-wiki"; then
+  # The mode the umask allows, as curl's own file with +x had: mktemp's is 0600. Its owner can
+  # always read and run it, whatever the umask: a helper that can't be run is fetched for ever.
+  if ! chmod "$(printf '%o' $((0500 | (0777 & ~0$(umask)))))" "$tmp" || ! mv -f "$tmp" "$dir/llm-wiki"; then
     rm -f "$tmp"
+    trap - INT TERM HUP
     cant_write "$dir/llm-wiki"; echo
     return 1
   fi
+  trap - INT TERM HUP
+  # What was checked, so a run doesn't hash it again: helper_verified.
+  helper_stamp "$dir" "$want"
   echo "helper $src installed for $plat"
 }
 
@@ -692,8 +829,10 @@ helper_fetch() {
 HELPER_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/llm-wiki/helper"
 helper_auto_on() { [ "$(sed -n 's/^auto=//p' "$HELPER_FILE" 2>/dev/null | head -n 1)" != off ]; }
 helper_auto_set() {
-  mkdir -p "$(dirname "$HELPER_FILE")" || return 1
-  printf '# Whether session start downloads the llm-wiki helper when it is missing or out of date: on or off.\n# Written by %s helper auto.\nauto=%s\n' "$WIKI_CMD" "$1" > "$HELPER_FILE"
+  # Written whole and put in place, so a run reading it at the same time sees the old or the new.
+  # On a failure, write_file's one line says which file and why, and this prints it.
+  mkdir -p "$(dirname "$HELPER_FILE")" 2>/dev/null || true
+  write_file "$HELPER_FILE" printf '# Whether session start downloads the llm-wiki helper when it is missing or out of date: on or off.\n# Written by %s helper auto.\nauto=%s\n' "$WIKI_CMD" "$1"
 }
 
 # helper_auto: at session start, fetch this checkout's release in the background when
@@ -712,7 +851,7 @@ helper_auto() {
   # One that is, and still doesn't run here, would be no better the second time.
   want="$(sed -n "s/^$(helper_platform) //p" "$HELPER_LOCK" 2>/dev/null | head -n 1)"
   [ -n "$want" ] || return 0
-  if [ -x "$dir/llm-wiki" ] && [ "$(sha256_of "$dir/llm-wiki")" = "$want" ]; then return 0; fi
+  if [ -x "$dir/llm-wiki" ] && helper_verified "$dir" "$want"; then return 0; fi
   mkdir -p "$dir" 2>/dev/null || return 0
   [ -z "$(find "$dir/.tried" -mmin -360 2>/dev/null)" ] || return 0
   : 2>/dev/null > "$dir/.tried" || return 0
@@ -722,12 +861,12 @@ helper_auto() {
 # helper [fetch | auto on|off]: which helper this checkout uses, downloading its
 # release, and whether session start does that by itself.
 cmd_helper() {
-  local b src
+  local b src k
   case "${1:-}" in
     fetch) helper_fetch || exit 1; return 0 ;;
     auto)
       case "${2:-}" in
-        on | off) helper_auto_set "$2" || die "can't write $(tilde "$HELPER_FILE")"; setup_mark helper ;;
+        on | off) k="$(helper_auto_set "$2")" || die "$k"; setup_mark helper ;;
         *) die "helper auto takes: on, off" ;;
       esac
       if [ "$2" = on ]; then ui_item ok "helper auto: on. Session start fetches the helper in the background when it is missing or out of date."
@@ -10160,11 +10299,11 @@ setup_helper() {
   ui_detail "$WIKI_CMD update downloads it from this project's GitHub releases, and keeps it only if it matches a"
   ui_detail "fingerprint that came with llm-wiki, so nothing else can take its place. It can also be fetched when a"
   ui_detail "conversation starts, in the background, whenever it is missing or out of date."
-  if ask_yn "Fetch it automatically at session start?" "$(helper_auto_on && echo y || echo n)"; then
-    helper_auto_set on && ui_item ok "helper auto: on"
-  else
-    helper_auto_set off && ui_detail "  helper auto: off"
-  fi
+  local k a=off
+  ask_yn "Fetch it automatically at session start?" "$(helper_auto_on && echo y || echo n)" && a=on
+  # Asked again next time when the answer couldn't be kept.
+  if ! k="$(helper_auto_set "$a")"; then ui_item warn "$k"; return 0; fi
+  if [ "$a" = on ]; then ui_item ok "helper auto: on"; else ui_detail "  helper auto: off"; fi
   setup_mark helper
 }
 
@@ -10392,7 +10531,9 @@ $list
 EOF2
   # Apps started from the desktop get a short PATH, without Homebrew's tools.
   PATH="$PATH:/opt/homebrew/bin:/usr/local/bin"
-  # The helper or the Python, chosen once: a server that is up can't fall back.
+  # The helper or the Python, chosen once: a server that is up can't fall back. Either is this
+  # process once exec'd, so the wiki.sh it runs for a tool has this id for its parent.
+  export LLM_WIKI_MCP_PID="$$"
   if bin="$(go_helper)"; then
     ctype="$(mcp_ctype || true)"
     [ -z "$ctype" ] || export LC_CTYPE="$ctype"
@@ -18305,6 +18446,21 @@ record_use "$cmd" "${1:-}"
 # forced on: an agent's shell can be a pseudo-terminal. docs/conventions.md lists them.
 case "$cmd" in
   start | capture | sync | find | which | pending | patterns | lint | index | log | lock | compile | mcp | journal | standup | tour | report | stats | __*) style_off ;;
+esac
+# A variable that names a program to run is honoured in a command a person or an agent types,
+# and never silently: one line on stderr for each, at a terminal or in an agent's shell. The
+# hooks never see them (the top of this file). Not for the commands wiki.sh and the hooks run,
+# nor for the wiki.sh an MCP server runs for a tool: its reply carries what wiki.sh printed, and
+# the server said it once itself when it started. That one is told apart by its parent, the
+# process cmd_mcp became, whose id it is given: a value set ahead of time can't know it.
+case "$cmd" in
+  __* | completion) ;;
+  *)
+    if [ -n "${LLM_WIKI_GO:-}${LLM_WIKI_HELPER_DIR:-}${LLM_WIKI_EXTENSIONS_DIR:-}" ] \
+      && [ "${LLM_WIKI_MCP_PID:-}" != "$PPID" ] && { [ -t 2 ] || un_agent_shell; }; then
+      env_named_note
+    fi
+    ;;
 esac
 # Before anything is read: git writes a link in the collection as a plain file (code review
 # M24). Not for tab completion, which runs at every key and reads only names.

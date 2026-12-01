@@ -20232,6 +20232,199 @@ out="$("$HW" helper)"
 case "$out" in *"(report, standup)"*) bad "and doesn't list which commands are ported, a list that goes stale" "$out" ;; *) ok "and doesn't list which commands are ported, a list that goes stale" ;; esac
 out="$("$HW" helper fetch 2>&1)" && bad "fetch fails when the release isn't published" "$out" || case "$out" in *"couldn't be downloaded"*) ok "fetch fails when the release isn't published" ;; *) bad "fetch fails when the release isn't published" "$out" ;; esac
 check "and installs nothing" test ! -e "$HDIR/$HSRC/llm-wiki"
+# Which downloaded helper runs (W0-3-F2, W0-3-F7), and what the hooks take from the
+# environment (W0-1-F4). No Go and no network: the "helpers" are scripts that answer the
+# protocol, note each run in a file of their own under $HVM, and fail, so the Bash answers. A
+# copy of the checkout has a helper.lock that names their SHA-256, as a release's names its
+# binary's. Everything is in folders of its own: data, settings and state.
+if [ -n "$HPLAT" ]; then
+  HV="$T/hv"
+  mkdir -p "$HV"
+  (cd "$REPO" && git ls-files -co --exclude-standard -z | tar --null -T - -cf - 2>/dev/null) | tar -xf - -C "$HV"
+  HVM="$T/hvmarks"
+  HVD="$T/hvdata/llm-wiki/helper"
+  mkdir -p "$HVM" "$T/hvcfg/llm-wiki" "$T/hvfake"
+  # No fetch in the background while these run: each fetch here is asked for.
+  printf 'auto=off\n' > "$T/hvcfg/llm-wiki/helper"
+  hv() { env XDG_DATA_HOME="$T/hvdata" XDG_CONFIG_HOME="$T/hvcfg" XDG_STATE_HOME="$T/hvstate" "$@"; }
+  hvp="$(sed -n 's/^GO_PROTOCOL=//p' "$W")"
+  # hvstand <name> <file>: a stand-in that notes its runs in $HVM/<name>.
+  hvstand() { mkdir -p "${2%/*}"; printf '#!/bin/sh\necho "$1" >> "%s/%s"\n[ "$1" = protocol ] && { echo %s; exit 0; }\nexit 1\n' "$HVM" "$1" "$hvp" > "$2"; chmod +x "$2"; }
+  # hvrelease <source> <name>: publish a stand-in as that release, point the copy's lock at it,
+  # and fetch it, as wiki update does.
+  hvrelease() {
+    hvstand "$2" "$T/release/helper-$1/llm-wiki-$HPLAT"
+    sed -e "s/^source .*/source $1/" -e "s/^$HPLAT .*/$HPLAT $(sha "$T/release/helper-$1/llm-wiki-$HPLAT")/" "$REPO/helper.lock" > "$HV/helper.lock"
+    hv "$HV/wiki.sh" helper fetch >/dev/null 2>&1
+  }
+  hvran() { test -s "$HVM/$1"; }
+  hvclear() { rm -f "$HVM"/*; }
+  # A download a kill cut short, long ago, is cleared by the next fetch (W0-3-F6).
+  mkdir -p "$HVD/5a5a5a5a5a5a"
+  : > "$HVD/5a5a5a5a5a5a/.download.12345"
+  touch -t 202001010000 "$HVD/5a5a5a5a5a5a/.download.12345"
+  # One half an hour old may be a download still going: a laptop asleep halfway, say.
+  : > "$HVD/5a5a5a5a5a5a/.download.live"
+  touch -t "$(date -v-30M +%Y%m%d%H%M 2>/dev/null || date -d '30 minutes ago' +%Y%m%d%H%M)" "$HVD/5a5a5a5a5a5a/.download.live"
+  (umask 077; hvrelease 5a5a5a5a5a5a current)
+  check "a fetch clears a download an earlier one left" test ! -e "$HVD/5a5a5a5a5a5a/.download.12345"
+  check "but not one that may still be going" test -e "$HVD/5a5a5a5a5a5a/.download.live"
+  rm -f "$HVD/5a5a5a5a5a5a/.download.live"
+  check "a fetched helper takes the mode the umask allows, as curl's file did" test "$(ls -l "$HVD/5a5a5a5a5a5a/llm-wiki" | cut -c 1-10)" = "-rwx------"
+  rm -rf "$HVD/5a5a5a5a5a5a"
+  (umask 022; hvrelease 5a5a5a5a5a5a current)
+  check "under the usual umask too" test "$(ls -l "$HVD/5a5a5a5a5a5a/llm-wiki" | cut -c 1-10)" = "-rwxr-xr-x"
+  # Only the fetch runs under it: a folder made under that umask couldn't be entered.
+  rm -rf "$HVD/5a5a5a5a5a5a" && mkdir -p "$HVD/5a5a5a5a5a5a"
+  (umask 0177; hv "$HV/wiki.sh" helper fetch >/dev/null 2>&1)
+  check "and its owner can run it whatever the umask" test "$(ls -l "$HVD/5a5a5a5a5a5a/llm-wiki" | cut -c 1-10)" = "-rwx------"
+  check "a fetched release is kept with a note of what was checked" test -s "$HVD/5a5a5a5a5a5a/.verified"
+  expect "and is the helper used" "helper: release 5a5a5a5a5a5a" hv "$HV/wiki.sh" helper
+  # A helper checked once is not hashed again at every run, nor at every session start, where
+  # a fetch tried in the background would hash it out of sight: so no try either.
+  for hx in sha256sum shasum openssl; do printf '#!/bin/sh\necho %s >> "%s/hash"\nexit 1\n' "$hx" "$HVM" > "$T/hvfake/$hx"; chmod +x "$T/hvfake/$hx"; done
+  hvclear
+  rm -f "$HVD/5a5a5a5a5a5a/.tried" "$HVD/5a5a5a5a5a5a/.fetch.log"
+  check "with a helper checked, a run succeeds" hv env PATH="$T/hvfake:$PATH" "$HV/wiki.sh" helper
+  check "and helper auto on succeeds" hv env PATH="$T/hvfake:$PATH" "$HV/wiki.sh" helper auto on
+  expect "so session start fetches by itself" "Fetched automatically at session start: on" hv "$HV/wiki.sh" helper
+  check "and session start succeeds" hv env PATH="$T/hvfake:$PATH" "$HV/wiki.sh" __helper-auto
+  check "without trying a fetch" bash -c "! test -e '$HVD/5a5a5a5a5a5a/.tried' && ! test -e '$HVD/5a5a5a5a5a5a/.fetch.log'"
+  printf 'auto=off\n' > "$T/hvcfg/llm-wiki/helper"
+  check "a helper already checked isn't hashed again, at a run or at session start" test ! -e "$HVM/hash"
+  check "and it ran" hvran current
+  # A setting that can't be written says which file and why, from helper auto and from setup.
+  if [ "$(id -u)" != 0 ]; then
+    mkdir -p "$T/hvro/llm-wiki" && chmod 500 "$T/hvro/llm-wiki"
+    out="$(env XDG_CONFIG_HOME="$T/hvro" "$HV/wiki.sh" helper auto on 2>&1)" && bad "helper auto that can't write its file fails" "$out" || case "$out" in *"helper wasn't changed: its folder can't be written. Do: "*) ok "helper auto that can't write its file fails, and says why" ;; *) bad "helper auto that can't write its file fails, and says why" "$out" ;; esac
+    out="$(printf 'y\n' | tty_run env XDG_CONFIG_HOME="$T/hvro" "$HV/wiki.sh" setup helper 2>&1)"
+    case "$out" in *"helper auto: on"*) bad "and so does setup, without saying it was set" "$out" ;; *"helper wasn't changed: its folder can't be written. Do: "*) ok "and so does setup, without saying it was set" ;; *) bad "and so does setup, without saying it was set" "$out" ;; esac
+    chmod 700 "$T/hvro/llm-wiki"
+  else
+    ok "helper auto that can't write its file fails, and says why (not checked as root)"
+    ok "and so does setup (not checked as root)"
+  fi
+  # The answer the Bash gives, to compare with.
+  hvwant="$(hv env LLM_WIKI_NO_GO=1 "$HV/wiki.sh" which web 2>&1)"
+  # Changed after it was checked: not run at all, not even to ask its protocol.
+  printf '\n# changed\n' >> "$HVD/5a5a5a5a5a5a/llm-wiki"
+  hvclear
+  check "a helper whose bytes changed after the download isn't run" test "$(hv "$HV/wiki.sh" which web 2>&1)" = "$hvwant"
+  check "not even to ask its protocol: the Bash answers" bash -c "! test -e '$HVM/current'"
+  expect "and wiki helper says there is none" "helper: none" hv "$HV/wiki.sh" helper
+  # The same size, rewritten in place a second later: the same file, other bytes.
+  hvrelease 5a5a5a5a5a5a current
+  hv "$HV/wiki.sh" helper >/dev/null 2>&1
+  sleep 1
+  hvsz="$(wc -c < "$HVD/5a5a5a5a5a5a/llm-wiki" | tr -d ' ')"
+  printf 'exit 2' | dd of="$HVD/5a5a5a5a5a5a/llm-wiki" bs=1 seek=$((hvsz - 7)) conv=notrunc 2>/dev/null
+  hvclear
+  check "nor one rewritten in place at the same size" test "$(hv "$HV/wiki.sh" which web 2>&1)" = "$hvwant"
+  check "which isn't run either" bash -c "! test -e '$HVM/current' && test \"\$(wc -c < '$HVD/5a5a5a5a5a5a/llm-wiki' | tr -d ' ')\" = $hvsz"
+  # One put in a folder of its own that speaks the protocol and was never checked, with the
+  # release the lock names gone, so it is all there is.
+  cp "$HVD/5a5a5a5a5a5a/.verified" "$T/hv-note" 2>/dev/null || : > "$T/hv-note"
+  rm -rf "$HVD/5a5a5a5a5a5a"
+  hvstand planted "$HVD/000000000000/llm-wiki"
+  hvclear
+  hv "$HV/wiki.sh" which web >/dev/null 2>&1
+  check "a folder of helpers whose helper was never checked isn't run" bash -c "! test -e '$HVM/planted'"
+  # A note copied from a checked release is no check of other bytes.
+  cp "$T/hv-note" "$HVD/000000000000/.verified"
+  hv "$HV/wiki.sh" which web >/dev/null 2>&1
+  check "nor with another release's note beside it" bash -c "! test -e '$HVM/planted'"
+  rm -rf "$HVD/000000000000"
+  # Two older releases, both checked when they were fetched: the newer one is used, not the
+  # first by name. The older is named to come first.
+  hvrelease 000000000aaa older
+  hvrelease fffffffffbbb newer
+  touch -t 202001010000 "$HVD/000000000aaa/llm-wiki"
+  sed "s/^source .*/source 5a5a5a5a5a5a/" "$HV/helper.lock" > "$HV/helper.lock.new" && mv "$HV/helper.lock.new" "$HV/helper.lock"
+  hvclear
+  expect "between releases the newest one checked is used" "fffffffffbbb/llm-wiki, an older release" hv "$HV/wiki.sh" helper
+  check "and the older one isn't run" bash -c "! test -e '$HVM/older'"
+  rm -f "$HVD/fffffffffbbb/.verified"
+  expect "an older release with no note of a check isn't used" "000000000aaa/llm-wiki, an older release" hv "$HV/wiki.sh" helper
+  rm -rf "$HVD/000000000aaa" "$HVD/fffffffffbbb"
+  # The hooks take no program from the environment. A stand-in at LLM_WIKI_GO, a folder of
+  # helpers at LLM_WIKI_HELPER_DIR holding a release checked when it was fetched (into that
+  # folder, by a command typed with it set), and an extension in LLM_WIKI_EXTENSIONS_DIR that
+  # would be offered and asks for the tick.
+  hvstand named "$T/hvnamed/llm-wiki"
+  hvrelease 0000000000ee elsewhere
+  mkdir -p "$T/hvother"
+  mv "$HVD/0000000000ee" "$T/hvother/"
+  hvrelease 5a5a5a5a5a5a current
+  mkdir -p "$T/hvext" "$T/hvproj"
+  printf '#!/bin/sh\n# wiki-extension: Notes its runs.\n# wiki-detect: Probefile\n# wiki-events: tick\necho "$*" >> "%s/ext"\nexit 1\n' "$HVM" > "$T/hvext/wiki-probe"
+  chmod +x "$T/hvext/wiki-probe"
+  git -C "$T/hvproj" init -q && git -C "$T/hvproj" remote add origin https://example.com/team/web.git && : > "$T/hvproj/Probefile"
+  # Typed with LLM_WIKI_HELPER_DIR set, that folder is used, and said.
+  hvclear
+  rm -rf "$HVD/5a5a5a5a5a5a"
+  out="$(hv env CLAUDECODE=1 LLM_WIKI_HELPER_DIR="$T/hvother" "$HV/wiki.sh" helper 2>&1)"
+  case "$out" in *"LLM_WIKI_HELPER_DIR is set, so downloaded helpers are looked for in $T/hvother"*"hvother/0000000000ee/llm-wiki"*) ok "a typed command with LLM_WIKI_HELPER_DIR set uses that folder and says so" ;; *) bad "a typed command with LLM_WIKI_HELPER_DIR set uses that folder and says so" "$out" ;; esac
+  hvrelease 5a5a5a5a5a5a current
+  hvhook() { hv env LLM_WIKI_GO="$T/hvnamed/llm-wiki" LLM_WIKI_HELPER_DIR="$T/hvother" LLM_WIKI_EXTENSIONS_DIR="$T/hvext" "$@"; }
+  hvclear
+  printf '%s' '{"source":"startup"}' | hvhook env CLAUDE_PLUGIN_ROOT="$HV" CLAUDE_PLUGIN_DATA="$T/hvpdata" CLAUDE_PROJECT_DIR="$T/hvproj" bash "$HV/hooks/session-start.sh" >/dev/null 2>&1
+  check "the session hook doesn't run the helper LLM_WIKI_GO names" bash -c "! test -e '$HVM/named'"
+  check "nor one checked into the folder LLM_WIKI_HELPER_DIR names" bash -c "! test -e '$HVM/elsewhere'"
+  check "nor an extension from LLM_WIKI_EXTENSIONS_DIR" bash -c "! test -e '$HVM/ext'"
+  check "it uses the release its lock names, as it would with none set" hvran current
+  # The other agents' hooks go straight to wiki.sh, which drops the three before anything: what
+  # it starts first, a python3 that reads the hook's JSON, is shown the environment it got.
+  hvpy="$(command -v python3)"
+  mkdir -p "$T/hvpy"
+  printf '#!/bin/sh\necho ran >> "%s/py"\nenv | grep "^LLM_WIKI_\\(GO\\|HELPER_DIR\\|EXTENSIONS_DIR\\)=" >> "%s/pyenv"\nexec "%s" "$@"\n' "$HVM" "$HVM" "$hvpy" > "$T/hvpy/python3"
+  chmod +x "$T/hvpy/python3"
+  for hc in __codex-prompt __agy-prompt __codex-start; do
+    hvclear
+    rm -rf "$T/hvstate/llm-wiki/extensions/probe"
+    out="$(printf '{"cwd":"%s","hook_event_name":"SessionStart","source":"startup","prompt":"deploy flow"}' "$T/hvproj" \
+      | hvhook env PATH="$T/hvpy:$PATH" "$HV/wiki.sh" "$hc" 2>&1)" && hcode=0 || hcode=$?
+    check "$hc succeeds" test "$hcode" = 0
+    check "and was started without LLM_WIKI_GO, LLM_WIKI_HELPER_DIR or LLM_WIKI_EXTENSIONS_DIR" bash -c "test -s '$HVM/py' && ! test -s '$HVM/pyenv'"
+  done
+  sleep 2
+  check "nor does another agent's session hook run any of them" bash -c "! test -e '$HVM/named' && ! test -e '$HVM/elsewhere' && ! test -e '$HVM/ext'"
+  # hooks/user-prompt.sh runs wiki.sh: a stand-in for it in a copy of the hooks shows what it got.
+  mkdir -p "$T/hvup/hooks"
+  cp "$HV/hooks/user-prompt.sh" "$HV/hooks/hook-note.sh" "$T/hvup/hooks/"
+  printf '#!/bin/sh\necho ran >> "%s/up"\nenv | grep "^LLM_WIKI_\\(GO\\|HELPER_DIR\\|EXTENSIONS_DIR\\)=" >> "%s/upenv"\nexit 0\n' "$HVM" "$HVM" > "$T/hvup/wiki.sh"
+  chmod +x "$T/hvup/wiki.sh"
+  hvclear
+  printf '%s' '{"prompt":"deploy flow"}' | hvhook env CLAUDE_PLUGIN_ROOT="$T/hvup" sh "$T/hvup/hooks/user-prompt.sh" >/dev/null 2>&1
+  check "the message hook starts wiki.sh without any of the three" bash -c "test -s '$HVM/up' && ! test -s '$HVM/upenv'"
+  # A command typed in an agent's shell or at a terminal honours them, and says so.
+  hvclear
+  out="$(hv env CLAUDECODE=1 LLM_WIKI_GO="$T/hvnamed/llm-wiki" "$HV/wiki.sh" which web 2>&1)"
+  case "$out" in *"LLM_WIKI_GO is set, so the ported commands run $T/hvnamed/llm-wiki"*) ok "a command typed in an agent's shell says that LLM_WIKI_GO names its helper" ;; *) bad "a command typed in an agent's shell says that LLM_WIKI_GO names its helper" "$out" ;; esac
+  check "and runs it" hvran named
+  hvclear
+  rm -rf "$T/hvstate/llm-wiki/extensions/probe"
+  out="$(hv env CLAUDECODE=1 LLM_WIKI_EXTENSIONS_DIR="$T/hvext" "$HV/wiki.sh" start web 2>&1)"
+  case "$out" in *"LLM_WIKI_EXTENSIONS_DIR is set, so extensions are run from $T/hvext"*) ok "and that LLM_WIKI_EXTENSIONS_DIR names where extensions come from" ;; *) bad "and that LLM_WIKI_EXTENSIONS_DIR names where extensions come from" "$out" ;; esac
+  hvi=0; while [ "$hvi" -lt 50 ] && ! hvran ext; do sleep 0.1; hvi=$((hvi + 1)); done
+  check "and runs one from there" hvran ext
+  expect "at a terminal too" "LLM_WIKI_GO is set" tty_run env XDG_DATA_HOME="$T/hvdata" XDG_CONFIG_HOME="$T/hvcfg" XDG_STATE_HOME="$T/hvstate" LLM_WIKI_GO="$T/hvnamed/llm-wiki" "$HV/wiki.sh" helper
+  lacks "but not in a pipe outside an agent's shell, where a program reads it" "LLM_WIKI_GO is set" hv env LLM_WIKI_GO="$T/hvnamed/llm-wiki" "$HV/wiki.sh" which web
+  # An MCP server says it once, on its own stderr, and the wiki.sh it runs for a tool doesn't, so
+  # a reply doesn't carry it: wiki_capture's reply ends with sync's last line. A collection of its
+  # own, and a named helper that isn't there, so the Python server answers.
+  hv env WIKIS_DIR="$T/hvwikis" LLM_WIKI_NO_GO=1 "$HV/wiki.sh" init >/dev/null 2>&1
+  hv env WIKIS_DIR="$T/hvwikis" LLM_WIKI_NO_GO=1 "$HV/wiki.sh" new demo >/dev/null 2>&1
+  hvmcp="$(printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}' \
+    '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"wiki_capture","arguments":{"wiki":"demo","slug":"hv-note","note":"a note"}}}' \
+    | hv env WIKIS_DIR="$T/hvwikis" CLAUDECODE=1 LLM_WIKI_GO="$T/hvnone/llm-wiki" "$HV/wiki.sh" mcp 2>"$T/hvmcp.err")"
+  expect "an MCP server's tool still answers with LLM_WIKI_GO set" "Saved on this machine only" printf '%s' "$hvmcp"
+  lacks "and its reply doesn't carry the line" "LLM_WIKI_GO is set" printf '%s' "$hvmcp"
+  expect "the server says it once, on its stderr" "LLM_WIKI_GO is set" cat "$T/hvmcp.err"
+  check "only once" test "$(grep -c 'LLM_WIKI_GO is set' "$T/hvmcp.err")" = 1
+  rm -rf "$HVD" "$T/hvother"
+else
+  skipped "which downloaded helper runs (no platform here)"
+fi
 if command -v go >/dev/null 2>&1 && [ -n "$HPLAT" ]; then
   REL="$T/release/helper-$HSRC"
   check "the release build for this platform builds" "$REPO/scripts/helper.sh" build "$REL" "$HPLAT"
@@ -20263,12 +20456,23 @@ if command -v go >/dev/null 2>&1 && [ -n "$HPLAT" ]; then
   out="$("$HW" helper fetch 2>&1)" && bad "a download that doesn't match the lock is refused" "$out" || case "$out" in *"doesn't match helper.lock"*) ok "a download that doesn't match the lock is refused" ;; *) bad "a download that doesn't match the lock is refused" "$out" ;; esac
   check "and thrown away" test ! -e "$HDIR/$HSRC/llm-wiki"
   check "leaving no partial file" test -z "$(find "$HDIR/$HSRC" -name '.download*' 2>/dev/null)"
-  # An older release that speaks the protocol is better than none.
-  mkdir -p "$HDIR/0000older"
-  cp "$T/release-good" "$HDIR/0000older/llm-wiki"
+  # An older release that speaks the protocol is better than none. Older: fetched while the
+  # lock named it.
+  hrolder() {
+    mkdir -p "$T/release/helper-$1"
+    cp "$2" "$T/release/helper-$1/llm-wiki-$HPLAT"
+    cp "$HR/helper.lock" "$T/hr-lock"
+    sed -e "s/^source .*/source $1/" -e "s/^$HPLAT .*/$HPLAT $(sha "$2")/" "$T/hr-lock" > "$HR/helper.lock"
+    "$HW" helper fetch >/dev/null 2>&1
+    cp "$T/hr-lock" "$HR/helper.lock"
+  }
+  hrolder 0000older "$T/release-good"
   expect "an older release that speaks the protocol is used meanwhile" "an older release that still speaks protocol" "$HW" helper
-  printf '#!/bin/sh\necho 0\n' > "$HDIR/0000older/llm-wiki"
+  rm -rf "$HDIR/0000older"
+  printf '#!/bin/sh\necho 0\n' > "$T/hr-other"
+  hrolder 0000other "$T/hr-other"
   expect "but not one that speaks another" "helper: none" "$HW" helper
+  rm -rf "$HDIR/0000other"
   cp "$T/release-good" "$REL/llm-wiki-$HPLAT"
   out="$("$HW" update --wikis-only 2>&1)"
   case "$out" in *"HELPER  "*"- helper $HSRC installed for $HPLAT"*) ok "wiki update fetches the helper for its version" ;; *) bad "wiki update fetches the helper for its version" "$out" ;; esac
