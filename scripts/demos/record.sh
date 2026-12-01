@@ -98,6 +98,23 @@ done
 (HOME="$SH" WIKIS_DIR="$SH/wikis" XDG_CONFIG_HOME="$SH/.config" XDG_STATE_HOME="$SH/.state" LLM_WIKI_NO_GO=1 \
   "$REPO/wiki.sh" sync harbor-api -m "harbor-api: compile" >/dev/null 2>&1) || true
 
+# Pinned to the sandbox. The agent's wiki command runs with your real HOME, since claude
+# needs it to sign in, so nothing in the sandbox may lean on HOME: links.md names the shared
+# wiki as ~/wikis/global, which wiki start opens with $HOME, and would read your own. Each
+# becomes the sandbox's full path. And the tips are muted, since some read ~/.claude, such
+# as the skills that live only there, and the session hook hands one to the agent.
+for f in "$SH"/wikis/*/links.md; do
+  LC_ALL=C sed "s#: ~/#: $SH/#" "$f" > "$f.tmp" && mv "$f.tmp" "$f"
+done
+git -C "$SH/wikis" commit -qam "The demo's links, pinned to the sandbox" >/dev/null 2>&1 || true
+tips="$(HOME="$SH" WIKIS_DIR="$SH/wikis" XDG_CONFIG_HOME="$SH/.config" XDG_STATE_HOME="$SH/.state" LLM_WIKI_NO_GO=1 \
+  "$REPO/wiki.sh" tips --mute '?' 2>&1 | sed -n 's/.*Tips: //p')"
+for t in $tips; do
+  HOME="$SH" WIKIS_DIR="$SH/wikis" XDG_CONFIG_HOME="$SH/.config" XDG_STATE_HOME="$SH/.state" LLM_WIKI_NO_GO=1 \
+    "$REPO/wiki.sh" tips --mute "$t" >/dev/null 2>&1
+done
+[ -n "$tips" ] || { echo "error: couldn't list the tips to mute them" >&2; exit 1; }
+
 # The agent's `wiki`: the plugin's own command. Its session hook writes it under the plugin's
 # data folder, and tells the agent to run plain `wiki` only when `wiki` on the PATH is that
 # file. Otherwise it gives the full path, which the allow rule doesn't match, and offers to
@@ -129,7 +146,16 @@ tidy() { LC_ALL=C sed "s#$SH#~#g; s#$S#~#g" "$1"; }
 
 # The check before any question: what the agent will read first names the sandbox alone.
 echo "The sandbox is built. Checking what the agent will see first."
-(cd "$SH/code/harbor-api" && agent_env "$S/bin/wiki" start && agent_env "$S/bin/wiki" status) > "$T0/first.raw" 2>&1
+# Three things: wiki start and wiki status, run by the agent's own wiki command, and what
+# the plugin's session hook hands the agent, run as claude runs it.
+pdata="${SHIM%/bin/wiki}"
+[ -n "$SHIM" ] || pdata="$T0/plugin-data"
+{
+  (cd "$SH/code/harbor-api" && agent_env "$S/bin/wiki" start && agent_env "$S/bin/wiki" status)
+  printf '{"session_id":"record-check","cwd":"%s","hook_event_name":"SessionStart","source":"startup"}' "$SH/code/harbor-api" \
+    | (cd "$SH/code/harbor-api" && agent_env CLAUDE_PLUGIN_ROOT="$REPO" CLAUDE_PLUGIN_DATA="$pdata" bash "$REPO/hooks/session-start.sh") \
+    | python3 -c 'import json, sys; print(json.load(sys.stdin)["hookSpecificOutput"]["additionalContext"])'
+} > "$T0/first.raw" 2>&1
 tidy "$T0/first.raw" > "$T0/first"
 bad="$(leaks "$T0/first")"
 wikis="$(agent_env "$S/bin/wiki" list --names 2>/dev/null | sort | tr '\n' ' ')"
@@ -139,7 +165,7 @@ if [ -n "$bad" ] || [ "$wikis" != "billing global harbor-api " ]; then
   [ "$wikis" = "billing global harbor-api " ] || echo "  the wikis it would see: $wikis" >&2
   exit 1
 fi
-echo "ok: wiki start and wiki status name only billing, global and harbor-api, in the sandbox."
+echo "ok: wiki start, wiki status and the session hook name only billing, global and harbor-api, in the sandbox."
 pend="$(cd "$SH/code/harbor-api" && agent_env "$S/bin/wiki" pending 2>/dev/null | grep -v 'nothing waiting' || true)"
 if [ -n "$pend" ]; then echo "error: notes still wait to be compiled: $pend" >&2; exit 1; fi
 echo "ok: no notes wait to be compiled."
