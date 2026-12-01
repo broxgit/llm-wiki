@@ -26,8 +26,10 @@
 # - This checkout as its only plugin (--plugin-dir), no MCP servers (--strict-mcp-config).
 # - `wiki` on the PATH is the plugin's own command, as on a machine set up with the plugin,
 #   so the session hook tells the agent to run `wiki` and has nothing to offer to set up.
-# - Read, Grep, Glob, and Bash for the wiki command alone; anything else is refused
-#   (--permission-mode dontAsk). No edits, no web.
+# - Read, Grep and Glob in its working folders alone, the sandbox's code/harbor-api and
+#   wikis, and Bash for the wiki command alone; anything else is refused. No edits, no web.
+#   The sandbox holds no file that names this checkout or your home folder: the tour's own
+#   command and marker, which do, are taken out of it.
 # Before any question, `wiki start`, `wiki status` and the session hook run in the agent's
 # environment and in a bare one (the sandbox's own variables and a minimal PATH), and the
 # recording stops on any difference, or if they name anything outside the sandbox.
@@ -103,6 +105,16 @@ redact() {
 REAL_HOME="$HOME"
 REAL_USER="${USER:-$(id -un 2>/dev/null || true)}"
 REAL_EMAIL="$(git config --global user.email 2>/dev/null || true)"
+# This checkout and, when it is a worktree, the main one, in full and as ~ paths.
+MAIN="$(cd "$REPO" && cd "$(git rev-parse --git-common-dir 2>/dev/null)/.." 2>/dev/null && pwd -P || true)"
+CHECKOUTS=""
+for c in "$REPO" "$MAIN"; do
+  [ -n "$c" ] || continue
+  CHECKOUTS="$CHECKOUTS
+$c"
+  case "$c" in "$HOME"/*) CHECKOUTS="$CHECKOUTS
+~${c#"$HOME"}" ;; esac
+done
 # Your own wikis' names, other than the ones the sandbox has too.
 REAL_WIKIS=""
 for d in "${WIKIS_DIR:-$HOME/wikis}"/*/; do
@@ -141,15 +153,18 @@ done
 (HOME="$SH" WIKIS_DIR="$SH/wikis" XDG_CONFIG_HOME="$SH/.config" XDG_STATE_HOME="$SH/.state" LLM_WIKI_NO_GO=1 \
   "$REPO/wiki.sh" sync harbor-api -m "harbor-api: compile" >/dev/null 2>&1) || true
 
-# Pinned to the sandbox. The agent's wiki command runs with your real HOME, since claude
-# needs it to sign in, so nothing in the sandbox may lean on HOME: links.md names the shared
-# wiki as ~/wikis/global, which wiki start opens with $HOME, and would read your own. Each
-# becomes the sandbox's full path. And the tips are muted, since some read ~/.claude, such
-# as the skills that live only there, and the session hook hands one to the agent.
-for f in "$SH"/wikis/*/links.md; do
-  LC_ALL=C sed "s#: ~/#: $SH/#" "$f" > "$f.tmp" && mv "$f.tmp" "$f"
-done
-git -C "$SH/wikis" commit -qam "The demo's links, pinned to the sandbox" >/dev/null 2>&1 || true
+# What only the tour needs, and names this checkout: its own command, ~/wiki, which runs
+# this checkout's wiki.sh by its full path, and its marker. An agent that finds them goes
+# for that path. The demos' made-up session transcripts go too, as no question here reads
+# them and they hold the sandbox's full path. The tips are muted: a session hook hands one
+# to the agent, and it would talk about the tip.
+rm -f "$SH/wiki" "$SH/.llm-wiki-tour"
+# The journal's settings were written with the tour's command and the code's full path:
+# as plain `wiki` and ~/code they mean the same here.
+j="$SH/wikis/journal/config"
+LC_ALL=C sed "s#$SH/wiki #wiki #g; s#=$SH/#=~/#" "$j" > "$j.tmp" && mv "$j.tmp" "$j"
+git -C "$SH/wikis" commit -qam "The demo's settings, without the sandbox's full path" >/dev/null 2>&1 || true
+rm -rf "$SH/.claude"
 tips="$(HOME="$SH" WIKIS_DIR="$SH/wikis" XDG_CONFIG_HOME="$SH/.config" XDG_STATE_HOME="$SH/.state" LLM_WIKI_NO_GO=1 \
   "$REPO/wiki.sh" tips --mute '?' 2>&1 | sed -n 's/.*Tips: //p')"
 for t in $tips; do
@@ -197,7 +212,12 @@ bare_env() {
 leaks() {
   local w
   [ -z "$REAL_HOME" ] || ! grep -qF -- "$REAL_HOME" "$1" || echo "your home folder, $REAL_HOME"
-  ! grep -qF -- "$REPO" "$1" || echo "this checkout's path, $REPO"
+  local c
+  while IFS= read -r c; do
+    [ -z "$c" ] || ! grep -qF -- "$c" "$1" || echo "this checkout's path, $c"
+  done <<EOF
+$CHECKOUTS
+EOF
   [ -z "$REAL_EMAIL" ] || ! grep -qiF -- "$REAL_EMAIL" "$1" || echo "your git email"
   [ -z "$REAL_USER" ] || ! grep -qw -- "$REAL_USER" "$1" || echo "your user name, $REAL_USER"
   ! grep -qE '(/Users/|/home/|/private/|/var/folders/)' "$1" || echo "a path outside the sandbox: $(grep -oE '(/Users/|/home/|/private/|/var/folders/)[^ )`"]*' "$1" | head -n 1)"
@@ -246,6 +266,24 @@ echo "ok: wiki start, wiki status and the session hook name only billing, global
 pend="$(cd "$SH/code/harbor-api" && agent_env "$S/bin/wiki" pending 2>/dev/null | grep -v 'nothing waiting' || true)"
 if [ -n "$pend" ]; then echo "error: notes still wait to be compiled: $pend" >&2; exit 1; fi
 echo "ok: no notes wait to be compiled."
+# No file in the sandbox, git's own folders aside, may name this checkout or your home
+# folder, which the sandbox lives under: an agent that reads one goes for that path.
+named=""
+while IFS= read -r c; do
+  [ -n "$c" ] || continue
+  f="$(grep -rIlF --exclude-dir=.git -- "$c" "$SH" 2>/dev/null | head -n 3)"
+  [ -z "$f" ] || named="$named$(printf '%s\n' "$f" | tidy /dev/stdin)
+"
+done <<EOF
+$CHECKOUTS
+$REAL_HOME
+EOF
+if [ -n "$named" ]; then
+  echo "error: stopped before asking anything. These sandbox files name this checkout or your home folder:" >&2
+  printf '%s' "$named" | sort -u | sed 's/^/  /' >&2
+  exit 1
+fi
+echo "ok: no file in the sandbox names this checkout or your home folder."
 if [ -n "$SHIM" ]; then
   echo "ok: wiki on the agent's PATH is the plugin's own command."
 else
@@ -261,10 +299,14 @@ for n in "${names[@]}"; do
   # Bash(wiki *) matches `wiki` with or without arguments. Bash(*/bin/wiki *) is the full
   # path the hook gives when it can't say `wiki`: an answer that needed it is still refused
   # below, for offering to set wiki up, but its numbers come from the real command.
+  # Reading needs no rule in the working folders, and is refused outside them. Bash(wiki *)
+  # matches `wiki` with any arguments or redirections, and each part of `a && b` must match
+  # on its own. The permission mode is left alone: CLAUDE_CODE_SUBPROCESS_ENV_SCRUB forces
+  # the default one, which in -p refuses what no rule allows, and reports it.
   set -- claude -p "$q" --model "$MODEL" --output-format json --plugin-dir "$REPO" --strict-mcp-config \
-    --tools "Read,Grep,Glob,Bash" --allowedTools "Read" "Grep" "Glob" "Bash(wiki *)" "Bash(*/bin/wiki *)" \
-    --permission-mode dontAsk --add-dir "$SH/wikis" --no-session-persistence
-  shown="cd ~/code/harbor-api && claude -p \"$q\" --model $MODEL --output-format json --plugin-dir <this checkout> --strict-mcp-config --tools \"Read,Grep,Glob,Bash\" --allowedTools Read Grep Glob \"Bash(wiki *)\" \"Bash(*/bin/wiki *)\" --permission-mode dontAsk --add-dir ~/wikis --no-session-persistence"
+    --tools "Read,Grep,Glob,Bash" --allowedTools "Bash(wiki *)" "Bash(*/bin/wiki *)" \
+    --add-dir "$SH/wikis" --no-session-persistence
+  shown="cd ~/code/harbor-api && claude -p \"$q\" --model $MODEL --output-format json --plugin-dir <this checkout> --strict-mcp-config --tools \"Read,Grep,Glob,Bash\" --allowedTools \"Bash(wiki *)\" \"Bash(*/bin/wiki *)\" --add-dir ~/wikis --no-session-persistence"
   if [ "$dry" = yes ]; then
     printf '\n%s: %s\n  %s\n  with CLAUDE_CONFIG_DIR=%s, and CLAUDE_CODE_OAUTH_TOKEN from your environment\n' "$n" "$q" "$shown" "$CFG"
     continue
@@ -275,22 +317,23 @@ for n in "${names[@]}"; do
   # The single quotes are for the inner bash to expand.
   # shellcheck disable=SC2016
   printf '%s' "$TOKEN" | (cd "$SH/code/harbor-api" && agent_env CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1 \
-    bash -c 'CLAUDE_CODE_OAUTH_TOKEN="$(cat)"; export CLAUDE_CODE_OAUTH_TOKEN; exec "$@" </dev/null' record "$@") > "$T0/$n.raw" 2>&1
+    bash -c 'CLAUDE_CODE_OAUTH_TOKEN="$(cat)"; export CLAUDE_CODE_OAUTH_TOKEN; exec "$@" </dev/null' record "$@") > "$T0/$n.raw" 2> "$T0/$n.err"
   rc=$?
-  if has_token "$T0/$n.raw"; then
+  # The JSON is on standard output alone. Warnings go to standard error, shown only on failure.
+  if has_token "$T0/$n.raw" || has_token "$T0/$n.err"; then
     printf 'error: not saved: what claude printed for %s holds your sign-in token. Nothing of it is shown.\n' "$n" >&2
     status=1
     continue
   fi
   # A failed run, by its exit or its JSON, whose words are about signing in.
   if { [ "$rc" != 0 ] || grep -qE '"is_error": *true' "$T0/$n.raw"; } \
-    && grep -qiE 'not logged in|please run /login|failed to authenticate|invalid.*(token|api key)|oauth|401|unauthori' "$T0/$n.raw"; then
+    && cat "$T0/$n.raw" "$T0/$n.err" | grep -qiE 'not logged in|please run /login|failed to authenticate|invalid.*(token|api key)|oauth|401|unauthori'; then
     echo "error: claude didn't accept the token in CLAUDE_CODE_OAUTH_TOKEN. Make a new one with claude setup-token, export it, and run this again." >&2
     exit 3
   fi
   if [ "$rc" != 0 ] || [ ! -s "$T0/$n.raw" ]; then
     printf 'error: claude stopped (exit %s) on %s:\n' "$rc" "$n" >&2
-    tidy "$T0/$n.raw" | sed 's/^/  /' | head -n 10 >&2
+    cat "$T0/$n.err" "$T0/$n.raw" | tidy /dev/stdin | sed 's/^/  /' | head -n 10 >&2
     status=1
     continue
   fi
@@ -311,7 +354,7 @@ sys.exit(2 if r.get("is_error") else 0)
 PY
   then
     printf 'error: claude gave no usable answer to %s:\n' "$n" >&2
-    tidy "$T0/$n.raw" | sed 's/^/  /' | head -n 10 >&2
+    cat "$T0/$n.err" "$T0/$n.raw" | tidy /dev/stdin | sed 's/^/  /' | head -n 10 >&2
     status=1
     continue
   fi
