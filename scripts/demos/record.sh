@@ -17,8 +17,12 @@
 #   each run: the tour's wikis and code, the demos' made-up week, every note compiled.
 # - Claude Code's folder, CLAUDE_CONFIG_DIR, is the demo's own, at $DEMO_CLAUDE_CONFIG or
 #   ~/.local/state/llm-wiki/demo-claude-config, kept between runs, so your CLAUDE.md, memory,
-#   settings, plugins and MCP servers aren't loaded. Claude Code keys its sign-in to that
-#   folder. It signs in once, with the sandbox as HOME: the first run says how.
+#   settings, plugins and MCP servers aren't loaded.
+# - It signs in with a token you make once with `claude setup-token`, in your own terminal,
+#   and export as CLAUDE_CODE_OAUTH_TOKEN. Only the claude process gets it: never the checks,
+#   never a file, never this script's output. claude runs with
+#   CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1, which strips credentials from the environments of its
+#   hooks and Bash commands. An answer or output that holds the token is not saved.
 # - This checkout as its only plugin (--plugin-dir), no MCP servers (--strict-mcp-config).
 # - `wiki` on the PATH is the plugin's own command, as on a machine set up with the plugin,
 #   so the session hook tells the agent to run `wiki` and has nothing to offer to set up.
@@ -68,6 +72,32 @@ for n in "${names[@]}"; do
 done
 [ "$dry" = yes ] || command -v claude >/dev/null 2>&1 || { echo "error: claude isn't on your PATH" >&2; exit 2; }
 command -v python3 >/dev/null 2>&1 || { echo "error: the demo sandbox needs python3" >&2; exit 2; }
+
+# The sign-in token: taken out of this script's environment at once, so nothing it starts
+# but claude can see it. Kept in TOKEN, which nothing prints.
+TOKEN="${CLAUDE_CODE_OAUTH_TOKEN:-}"
+unset CLAUDE_CODE_OAUTH_TOKEN
+if [ "$dry" = no ] && [ -z "$TOKEN" ]; then
+  cat >&2 <<'EOF'
+error: record.sh signs the agent in with a token in CLAUDE_CODE_OAUTH_TOKEN, and it isn't set.
+In your own terminal, not in an agent's:
+  1. claude setup-token
+     It opens your browser to approve, then prints a token that lasts a year. It saves it nowhere.
+  2. export CLAUDE_CODE_OAUTH_TOKEN=<the token it printed>
+  3. scripts/demos/record.sh
+The token stays in that terminal only. Close it when you're done. Claude Code's docs don't say
+how to revoke one; claude.ai's settings are the place to look for it.
+EOF
+  exit 2
+fi
+# has_token <file>: whether a file holds the token. It reaches awk through its environment,
+# never a command line.
+has_token() { [ -n "$TOKEN" ] && TOK="$TOKEN" LC_ALL=C awk 'index($0, ENVIRON["TOK"]) { f = 1 } END { exit !f }' "$1"; }
+# redact: standard input with the token as <token>, for anything printed or saved.
+redact() {
+  if [ -z "$TOKEN" ]; then cat; return; fi
+  TOK="$TOKEN" LC_ALL=C awk '{ t = ENVIRON["TOK"]; while ((i = index($0, t)) > 0) $0 = substr($0, 1, i - 1) "<token>" substr($0, i + length(t)); print }'
+}
 
 # What must never be in an answer, read before anything else runs.
 REAL_HOME="$HOME"
@@ -174,7 +204,7 @@ leaks() {
   for w in $REAL_WIKIS; do ! grep -qw -- "$w" "$1" || echo "the name of one of your wikis, $w"; done
 }
 # tidy <file>: the sandbox's folder as ~, as the demos show it.
-tidy() { LC_ALL=C sed "s#$SH#~#g; s#$S#~#g" "$1"; }
+tidy() { LC_ALL=C sed "s#$SH#~#g; s#$S#~#g" "$1" | redact; }
 
 # The check before any question: what the agent will read first names the sandbox alone.
 echo "The sandbox is built. Checking what the agent will see first."
@@ -236,20 +266,31 @@ for n in "${names[@]}"; do
     --permission-mode dontAsk --add-dir "$SH/wikis" --no-session-persistence
   shown="cd ~/code/harbor-api && claude -p \"$q\" --model $MODEL --output-format json --plugin-dir <this checkout> --strict-mcp-config --tools \"Read,Grep,Glob,Bash\" --allowedTools Read Grep Glob \"Bash(wiki *)\" \"Bash(*/bin/wiki *)\" --permission-mode dontAsk --add-dir ~/wikis --no-session-persistence"
   if [ "$dry" = yes ]; then
-    printf '\n%s: %s\n  %s\n  with CLAUDE_CONFIG_DIR=%s\n' "$n" "$q" "$shown" "$CFG"
+    printf '\n%s: %s\n  %s\n  with CLAUDE_CONFIG_DIR=%s, and CLAUDE_CODE_OAUTH_TOKEN from your environment\n' "$n" "$q" "$shown" "$CFG"
     continue
   fi
   printf '\nAsking: %s\n' "$q"
-  (cd "$SH/code/harbor-api" && agent_env "$@" </dev/null) > "$T0/$n.raw" 2>&1
+  # The token goes to claude through a pipe, so it is on no command line, and into the
+  # environment of claude alone. The scrub keeps it from claude's hooks and Bash commands.
+  # The single quotes are for the inner bash to expand.
+  # shellcheck disable=SC2016
+  printf '%s' "$TOKEN" | (cd "$SH/code/harbor-api" && agent_env CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1 \
+    bash -c 'CLAUDE_CODE_OAUTH_TOKEN="$(cat)"; export CLAUDE_CODE_OAUTH_TOKEN; exec "$@" </dev/null' record "$@") > "$T0/$n.raw" 2>&1
   rc=$?
-  if grep -qiE 'not logged in|please run /login|failed to authenticate|oauth' "$T0/$n.raw"; then
-    echo "The demo's own Claude Code folder isn't signed in. Sign in there once, then run this again:" >&2
-    printf '  env HOME=%s CLAUDE_CONFIG_DIR=%s claude auth login\n' "$SH" "$CFG" >&2
+  if has_token "$T0/$n.raw"; then
+    printf 'error: not saved: what claude printed for %s holds your sign-in token. Nothing of it is shown.\n' "$n" >&2
+    status=1
+    continue
+  fi
+  # A failed run, by its exit or its JSON, whose words are about signing in.
+  if { [ "$rc" != 0 ] || grep -qE '"is_error": *true' "$T0/$n.raw"; } \
+    && grep -qiE 'not logged in|please run /login|failed to authenticate|invalid.*(token|api key)|oauth|401|unauthori' "$T0/$n.raw"; then
+    echo "error: claude didn't accept the token in CLAUDE_CODE_OAUTH_TOKEN. Make a new one with claude setup-token, export it, and run this again." >&2
     exit 3
   fi
   if [ "$rc" != 0 ] || [ ! -s "$T0/$n.raw" ]; then
     printf 'error: claude stopped (exit %s) on %s:\n' "$rc" "$n" >&2
-    sed 's/^/  /' "$T0/$n.raw" | head -n 10 >&2
+    tidy "$T0/$n.raw" | sed 's/^/  /' | head -n 10 >&2
     status=1
     continue
   fi
