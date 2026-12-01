@@ -1,0 +1,20 @@
+# Recorded 2026-12-01 by scripts/demos/record.sh, with 2.1.316 (Claude Code), model sonnet.
+# Command, in the demo sandbox: cd ~/code/harbor-api && claude -p "Give me today's stand-up update" --model sonnet --output-format json --plugin-dir <this checkout> --strict-mcp-config --tools "Read,Grep,Glob,Bash" --allowedTools "Bash(wiki *)" "Bash(*/bin/wiki *)" --add-dir ~/wikis --no-session-persistence
+# The answer below is as the agent gave it. The sandbox's folder is written as ~.
+# Question: Give me today's stand-up update
+**Yesterday**
+- **harbor-api:** Reviewed merge request 31 and asked for errors to be wrapped with context. Paired with the on-call engineer on the retry backoff.
+
+**Today**
+- **harbor-api:**
+  - Done: Failed webhook deliveries now retry with backoff. I raised the retry cap to 8, because big customers' outages last longer than 6 attempts.
+  - Done: Traced slow retries to one customer's endpoint. No fix needed on our side.
+  - In progress, inferred from the working tree: a README edit that documents the backoff (starts at 30s and doubles each time). It isn't committed yet.
+- **billing:** Agreed the invoice event fields with the billing team.
+
+**Blockers**
+- None.
+
+The standup script showed no open checks or conflicts, so I wrote "None" under Blockers. Today's 16:19 timestamps on the two commits and the wiki notes look like a batch, so check them against what you actually did when.
+
+I didn't write anything to the wiki or the journal this turn.

@@ -74,7 +74,9 @@ sandbox() {
   env -u CLAUDE_PLUGIN_ROOT -u XDG_DATA_HOME -u XDG_CACHE_HOME HOME="$h" TMPDIR="$d" LLM_WIKI_NO_GO=1 \
     "$REPO/wiki.sh" tour --dir "$h" >/dev/null 2>&1 || { echo "the tour couldn't build a sandbox in $d" >&2; return 1; }
   printf '#!/bin/sh\nexec %s "$@"\n' "$REPO/wiki.sh" > "$d/bin/wiki"
-  chmod +x "$d/bin/wiki"
+  # chat: replays a recorded answer from scripts/demos/transcripts/. No agent is called.
+  printf '#!/bin/sh\nexec python3 %s "$@"\n' "$HERE/chat.py" > "$d/bin/chat"
+  chmod +x "$d/bin/wiki" "$d/bin/chat"
   # The variables are for the demo's shell to expand, so they are in single quotes.
   # shellcheck disable=SC2016
   {
@@ -125,16 +127,27 @@ steps() {
 # dry <name>: run a tape's commands one after another in one shell, as vhs would, and
 # check each Wait against what the commands since the last one printed.
 dry() {
-  local n="$1" d="$T/$1" kind text out=0 fails=0 pat
+  local n="$1" d="$T/$1" kind text out=0 fails=0 pat chat=""
   sandbox "$d" || return 1
   : > "$d/script.sh"
   : > "$d/waits"
   while IFS="$(printf '\t')" read -r kind text; do
     case "$kind" in
       cmd)
-        printf '%s\n' "$text" >> "$d/script.sh"
+        # What a tape types after starting `chat` is the question at chat's prompt, so it
+        # goes to chat's input, not to the shell.
+        if [ -n "$chat" ]; then
+          printf 'printf "%%s\\n" %q | { %s; }\n' "$text" "$chat" >> "$d/script.sh"
+          chat=""
+        else
+          case "$text" in
+            chat\ * | *[\;\&]\ chat\ * | *"&& chat "*) chat="$text" ;;
+            *) printf '%s\n' "$text" >> "$d/script.sh" ;;
+          esac
+        fi
         ;;
       wait)
+        [ -z "$chat" ] || { printf '%s </dev/null\n' "$chat" >> "$d/script.sh"; chat=""; }
         out=$((out + 1))
         printf 'echo "@@wait %d"\n' "$out" >> "$d/script.sh"
         printf '%s\t%s\n' "$out" "$text" >> "$d/waits"

@@ -1,7 +1,7 @@
 # Shared by every demo: one width, font, speed and theme, so the demos match. Each tape
 # sets its own height, before it sources this. build.sh renders each tape with this file
-# beside it. About 136 columns: the widest line any demo prints, other than wiki report's
-# prose, which its tape folds.
+# beside it. About 136 columns: wide enough for the widest line any demo prints, so none
+# breaks mid-word.
 Set Shell "bash"
 Set FontSize 15
 Set Width 1420
