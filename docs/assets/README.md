@@ -6,16 +6,20 @@ What the guides show, and how each one is made. Nothing here is a guide of its o
 | --- | --- | --- |
 | `loop.md` | Diagram: how a wiki learns, from a note to a page to the next session. | Mermaid, in the file. GitHub draws it. |
 | `hub.md` | Diagram: many agents and apps, one collection of wikis. | Mermaid, in the file. GitHub draws it. |
-| `capture-compile.gif` | A note saved, found while it waits, then found again as a page. | `scripts/demos/build.sh capture-compile` |
-| `status-find.gif` | `wiki status`, then `wiki find` across every wiki. | `scripts/demos/build.sh status-find` |
-| `tour-opening.gif` | `wiki tour`, and how the tour opens. | `scripts/demos/build.sh tour-opening` |
+| `status-find.gif` | What's in my wikis: `wiki status`, then `wiki find invoice` across every wiki. | `scripts/demos/build.sh status-find` |
+| `standup-report.gif` | What did I do: `wiki standup`, then `wiki report`, the weekly look. | `scripts/demos/build.sh standup-report` |
+| `open-stale.gif` | What's waiting: `wiki open`, then `wiki stale`. | `scripts/demos/build.sh open-stale` |
 | `obsidian-vault.png` | The wikis as an Obsidian vault. | By hand: see below. |
 
-The GIFs were rendered with [vhs](https://github.com/charmbracelet/vhs) 0.12.1, 1320 by 620 at 15 frames a second, each under 200 KB. Link an image from a guide only once its file is committed, or the link check in `tests/smoke.sh` fails: the Obsidian screenshot isn't yet.
+The GIFs were rendered with [vhs](https://github.com/charmbracelet/vhs) 0.12.1, 1420 pixels wide at 15 frames a second, each under 400 KB. Link an image from a guide only once its file is committed, or the link check in `tests/smoke.sh` fails: the Obsidian screenshot isn't yet.
 
 ## The demos
 
-Each tape in `scripts/demos/` types real `wiki` commands in a sandbox of its own: the tour's made-up wikis and code at `~/wikis` and `~/code`, in a temp folder, with the prompt `$ `. `scripts/demos/settings.tape` sets the size, font, speed and theme for all of them.
+Each demo shows only commands a person types to get something back, never the ones an agent runs for them, such as `wiki capture`. How a note becomes a page is the agent's work, and the loop diagram tells that story.
+
+Each tape in `scripts/demos/` types real `wiki` commands in a sandbox of its own: the tour's made-up wikis and code at `~/wikis` and `~/code`, in a temp folder, with the prompt `$ `. `scripts/demos/fixtures.sh` adds a made-up week of work on top, so `standup`, `report` and `open` have something to say: journal lines, two notes, two open items, an uncommitted change, and four Claude Code session transcripts for the report's tokens and page reads. `scripts/demos/settings.tape` sets the width, font, speed and theme for all of them, and each tape its own height. No line may wrap mid-word: `wiki report`'s prose runs to nearly 300 characters, so its tape folds it at spaces.
+
+`scripts/demos/build.sh --sandbox <folder>` builds one sandbox and keeps it, to try a command in before it goes in a tape.
 
 - `scripts/demos/build.sh` renders every tape into this folder. Name tapes to render only those.
 - `scripts/demos/build.sh --dry-run` needs no `vhs`. It runs each tape's commands at a pseudo-terminal in a fresh sandbox, checks that each prints what the tape waits for, and fails if anything on screen names this machine's user, home folder, git email, or the temp folder. Add `--show` to see what each would show.

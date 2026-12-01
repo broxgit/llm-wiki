@@ -6,27 +6,32 @@
 #   scripts/demos/build.sh --dry-run       no vhs: run each tape's commands in its sandbox,
 #                                          and fail on output the tape doesn't expect
 #   scripts/demos/build.sh --dry-run --show   and print what each would put on screen
+#   scripts/demos/build.sh --sandbox <dir>  build one demo sandbox in an empty <dir> and keep
+#                                          it, to try commands in: source <dir>/demo-env.sh
 #
 # Each tape gets a sandbox of its own in a temp folder: a HOME with the tour's made-up
-# wikis and code at ~/wikis and ~/code, built by `wiki.sh tour`, its own settings, no
-# compiled helper and the prompt "$ ". A tape types its commands, and its Wait lines say
-# what each must print. Nothing on screen may name a real person, folder or address: the
-# dry run fails on output that holds this machine's user name, home folder, git email,
-# the checkout's path or the temp folder's. Rendering needs vhs (github.com/charmbracelet/vhs).
-# The dry run needs python3, for tests/tty_run.py. Works with the bash that ships on macOS
-# (3.2) and on Linux.
+# wikis and code at ~/wikis and ~/code, built by `wiki.sh tour`, fixtures.sh's made-up
+# week of work, its own settings, no compiled helper and the prompt "$ ". A tape shows
+# commands a person types, never the ones an agent runs for them. Its Wait lines say what
+# each must print. Nothing on screen may name a real person, folder or address: the dry
+# run fails on output that holds this machine's user name, home folder, git email, the
+# checkout's path or the temp folder's. Rendering needs vhs (github.com/charmbracelet/vhs).
+# Both need python3: fixtures.sh writes transcripts with it, and the dry run runs
+# tests/tty_run.py. Works with the bash that ships on macOS (3.2) and on Linux.
 set -u
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$HERE/../.." && pwd)"
 ASSETS="$REPO/docs/assets"
 dry=no
+keep=""
 show=no
 names=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --dry-run) dry=yes ;;
     --show) show=yes ;;
-    -h | --help) sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --sandbox) [ $# -ge 2 ] || { echo "error: --sandbox needs a folder" >&2; exit 2; }; keep="$2"; shift ;;
+    -h | --help) sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     -*) printf 'error: no option %s. Run: scripts/demos/build.sh --help\n' "$1" >&2; exit 2 ;;
     *) names[${#names[@]}]="$1" ;;
   esac
@@ -41,7 +46,7 @@ fi
 for n in "${names[@]}"; do
   [ -f "$HERE/$n.tape" ] || { printf 'error: no tape called %s in %s\n' "$n" "$HERE" >&2; exit 2; }
 done
-if [ "$dry" = no ] && ! command -v vhs >/dev/null 2>&1; then
+if [ "$dry" = no ] && [ -z "$keep" ] && ! command -v vhs >/dev/null 2>&1; then
   printf 'error: rendering needs vhs: https://github.com/charmbracelet/vhs. --dry-run checks the tapes without it.\n' >&2
   exit 2
 fi
@@ -69,8 +74,7 @@ sandbox() {
   env -u CLAUDE_PLUGIN_ROOT -u XDG_DATA_HOME -u XDG_CACHE_HOME HOME="$h" TMPDIR="$d" LLM_WIKI_NO_GO=1 \
     "$REPO/wiki.sh" tour --dir "$h" >/dev/null 2>&1 || { echo "the tour couldn't build a sandbox in $d" >&2; return 1; }
   printf '#!/bin/sh\nexec %s "$@"\n' "$REPO/wiki.sh" > "$d/bin/wiki"
-  cp "$HERE/agent-compile.sh" "$d/bin/agent-compile.sh"
-  chmod +x "$d/bin/wiki" "$d/bin/agent-compile.sh"
+  chmod +x "$d/bin/wiki"
   # The variables are for the demo's shell to expand, so they are in single quotes.
   # shellcheck disable=SC2016
   {
@@ -83,8 +87,8 @@ sandbox() {
     printf 'cd "$HOME" && echo demo-ready\n'
   } > "$d/demo-env.sh"
   # Settled before the demo: git's name for the sandbox, every setup question answered as
-  # it is, so status shows the wikis and not setup's to-do, and the tour's own sandbox
-  # built, so `wiki tour` is quick on screen.
+  # it is, so status shows the wikis and not setup's to-do, and fixtures.sh's made-up
+  # week of work, so standup, report and open have something to say.
   (
     # shellcheck disable=SC1091
     . "$d/demo-env.sh" >/dev/null
@@ -93,7 +97,7 @@ sandbox() {
     t="$(wiki setup --pending 2>/dev/null | sed -n 's/^- //p' | tr '\n' ' ')"
     # shellcheck disable=SC2086
     [ -z "$t" ] || wiki setup keep $t >/dev/null 2>&1
-    wiki tour >/dev/null 2>&1
+    "$HERE/fixtures.sh"
   ) || return 1
 }
 
@@ -183,6 +187,13 @@ render() {
   [ "$size" -le 1048576 ] || printf 'warning: docs/assets/%s is over 1 MB. Shorten the tape, or lower its Framerate.\n' "$out" >&2
 }
 
+if [ -n "$keep" ]; then
+  case "$keep" in /*) ;; *) keep="$PWD/$keep" ;; esac
+  [ ! -e "$keep" ] || [ -z "$(ls -A "$keep" 2>/dev/null)" ] || { echo "error: $keep isn't empty" >&2; exit 2; }
+  sandbox "$keep" || exit 1
+  printf 'A demo sandbox is ready. To use it: source %s/demo-env.sh\n' "$keep"
+  exit 0
+fi
 status=0
 for n in "${names[@]}"; do
   if [ "$dry" = yes ]; then dry "$n" || status=1; else render "$n" || status=1; fi

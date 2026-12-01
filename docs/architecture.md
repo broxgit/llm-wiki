@@ -45,7 +45,7 @@ Two files hold most of the code: `wiki.sh` (about 18,300 lines, 742 functions) a
 | `mcp/server.py` | The Python MCP server, used where there is no compiled helper. |
 | `extensions/` | Five shipped extensions (`wiki-jira`, `wiki-confluence`, `wiki-github`, `wiki-gitlab`, `wiki-jenkins`) and two shared Python modules. |
 | `obsidian-plugin/` | An Obsidian plugin that puts llm-wiki's commands inside Obsidian. |
-| `scripts/` | Maintainer and setup scripts: helper build, gallery, handbook hashes, CI change filter, plugin migration, Microsoft Copilot setup. `scripts/demos/` holds the terminal demos: `vhs` tapes and `build.sh`, which renders them into `docs/assets/`. |
+| `scripts/` | Maintainer and setup scripts: helper build, gallery, handbook hashes, CI change filter, plugin migration, Microsoft Copilot setup. `scripts/demos/` holds the terminal demos: `vhs` tapes, the made-up week of work their sandbox starts from, and `build.sh`, which renders them into `docs/assets/`. |
 | `tests/` | The smoke suite, its part checker, the size budget, the UI lint, a pseudo-terminal runner, the Obsidian plugin test, and the output gallery. |
 | `tour/` | The guided tour: `guide.md`, three sample wikis and a sample code repository. The Go under it is sample code, not part of the helper. |
 | `docs/` | User guides (`claude-code`, `other-agents`, `using`, `teams`, `obsidian`, `extensions`, `troubleshooting`), and for maintainers `maintaining`, `conventions`, `agent-test` and this map. `docs/assets/` holds what the guides show: the Mermaid diagrams' sources and the rendered terminal demos. |
@@ -284,7 +284,7 @@ The repo has no package manifest with third-party libraries. The Go module has n
 | `node`, `npx` | The Obsidian plugin's test, and Microsoft's Agents Toolkit for `wiki setup microsoft-copilot` (version pinned in the script). |
 | `launchctl`, `systemctl`, `crontab` | The tick schedule. |
 | `iconv`, `open`, `xdg-open`, `osascript`, `notify-send` | Cleaning text for the hook, opening Obsidian, desktop notifications. |
-| `vhs` | For a maintainer only: rendering the terminal demos in `docs/assets/` with `scripts/demos/build.sh`. Its `--dry-run` needs only `python3`. |
+| `vhs` | For a maintainer only: rendering the terminal demos in `docs/assets/` with `scripts/demos/build.sh`. Its `--dry-run` needs only `python3`, which the demo sandbox's fixtures need too. |
 
 ### Services it talks to
 
