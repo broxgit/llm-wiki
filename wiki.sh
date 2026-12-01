@@ -696,8 +696,9 @@ helper_stamped_at() {
 
 # go_helper: the path of the helper to use, or failure when there is none.
 go_helper() {
-  local src d i best
-  local -a hp_path hp_time
+  local src d i best n=0
+  # Given a value here: bash 4.4 and later call a declared array with none unset, under set -u.
+  local -a hp_path=() hp_time=()
   [ -z "${LLM_WIKI_NO_GO:-}" ] || return 1
   # LLM_WIKI_GO names one outright: that one or none. A person's own build, so not checked.
   if [ -n "${LLM_WIKI_GO:-}" ]; then
@@ -718,14 +719,17 @@ go_helper() {
     d="${d%/}"
     [ -d "$d" ] && [ "$d" != "$HELPER_DIR/$src" ] || continue
     helper_verified "$d" || continue
-    i=${#hp_path[@]}
-    hp_path[i]="$d/llm-wiki"
-    hp_time[i]="$(helper_stamped_at "$d")"
+    hp_path[n]="$d/llm-wiki"
+    hp_time[n]="$(helper_stamped_at "$d")"
+    n=$((n + 1))
   done
   while :; do
     best=""
-    for i in ${hp_path[@]+"${!hp_path[@]}"}; do
+    i=0
+    while [ "$i" -lt "$n" ]; do
+      if [ -z "${hp_path[i]:-}" ]; then i=$((i + 1)); continue; fi
       if [ -z "$best" ] || [ "${hp_time[i]}" -gt "${hp_time[best]}" ]; then best="$i"; fi
+      i=$((i + 1))
     done
     [ -n "$best" ] || return 1
     if helper_ok "${hp_path[best]}"; then printf '%s' "${hp_path[best]}"; return 0; fi
