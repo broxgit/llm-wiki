@@ -13,10 +13,13 @@
 # in a cleared environment (env -i, with PATH, TERM, LANG, TMPDIR, USER and SHELL passed
 # on), so its session hooks and every command it runs have that HOME too, and nothing it
 # reads under ~ is yours: not your wikis, your ~/.claude, your plugin install or your setup.
-# - The sandbox lives at $DEMO_SANDBOX or ~/.local/state/llm-wiki/demo-sandbox, rebuilt at
-#   each run: the tour's wikis and code, the demos' made-up week, every note compiled.
-# - Claude Code's folder, CLAUDE_CONFIG_DIR, is the demo's own, at $DEMO_CLAUDE_CONFIG or
-#   ~/.local/state/llm-wiki/demo-claude-config, kept between runs, so your CLAUDE.md, memory,
+# - The sandbox is built fresh in a temp folder for each run, and removed after: the tour's
+#   wikis and code, the demos' made-up week, every note compiled. Not under your home
+#   folder: Claude Code reads a CLAUDE.md in every folder above the one it starts in, and
+#   your home folder holds yours. The run stops if any folder above the agent's working
+#   folder holds a CLAUDE.md, CLAUDE.local.md, AGENTS.md or .claude, and claude runs with
+#   CLAUDE_CODE_DISABLE_CLAUDE_MDS=1 besides.
+# - Claude Code's folder, CLAUDE_CONFIG_DIR, is the sandbox's own, so your CLAUDE.md, memory,
 #   settings, plugins and MCP servers aren't loaded.
 # - It signs in with a token you make once with `claude setup-token`, in your own terminal,
 #   and export as CLAUDE_CODE_OAUTH_TOKEN. Only the claude process gets it: never the checks,
@@ -44,8 +47,9 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$HERE/../.." && pwd)"
 OUT="$HERE/transcripts"
 MODEL="${DEMO_MODEL:-sonnet}"
-CFG="${DEMO_CLAUDE_CONFIG:-$HOME/.local/state/llm-wiki/demo-claude-config}"
-DEMO="${DEMO_SANDBOX:-$HOME/.local/state/llm-wiki/demo-sandbox}"
+# The plugin's data folder is named from its id. Loaded with --plugin-dir, this checkout's
+# is llm-wiki-inline, as a real run showed.
+PLUGIN_ID="${DEMO_PLUGIN_ID:-llm-wiki-inline}"
 
 # The questions: name, then what is asked.
 QUESTIONS="standup	Give me today's stand-up update
@@ -57,7 +61,7 @@ names=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --dry-run) dry=yes ;;
-    -h | --help) sed -n '2,36p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h | --help) sed -n '2,44p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     -*) printf 'error: no option %s. Run: scripts/demos/record.sh --help\n' "$1" >&2; exit 2 ;;
     *) names[${#names[@]}]="$1" ;;
   esac
@@ -126,15 +130,11 @@ done
 T0="$(mktemp -d "${TMPDIR:-/tmp}/llm-wiki-record.XXXXXX")" || { echo "can't make a temp folder" >&2; exit 2; }
 case "$T0" in /*) [ -d "$T0" ] || exit 2 ;; *) exit 2 ;; esac
 trap 'rm -rf "$T0"' EXIT
-# The sandbox, at the same place each run, since claude's sign-in is made with it as HOME.
-# Only a folder this made before is removed.
-if [ -e "$DEMO" ]; then
-  [ -f "$DEMO/demo-env.sh" ] || { echo "error: $DEMO isn't a demo sandbox, so it stays. Name another with DEMO_SANDBOX." >&2; exit 2; }
-  rm -rf "$DEMO"
-fi
-mkdir -p "${DEMO%/*}"
-"$HERE/build.sh" --sandbox "$DEMO" >/dev/null || { echo "error: the demo sandbox didn't build" >&2; exit 1; }
-S="$(cd "$DEMO" && pwd -P)"
+# The sandbox, in this run's temp folder, removed with it.
+S="$(cd "$T0" && pwd -P)/sandbox"
+"$HERE/build.sh" --sandbox "$S" >/dev/null || { echo "error: the demo sandbox didn't build" >&2; exit 1; }
+CFG="$S/claude-config"
+mkdir -p "$CFG"
 SH="$S/home"
 # The wiki command for the checks below: the sandbox is its HOME, so what it prints says ~,
 # and nothing it reads is yours.
@@ -176,11 +176,10 @@ done
 # The agent's `wiki`: the plugin's own command. Its session hook writes it under the plugin's
 # data folder, and tells the agent to run plain `wiki` only when `wiki` on the PATH is that
 # file. Otherwise it gives the full path, which the allow rule doesn't match, and offers to
-# run `wiki link`. A run before this one wrote it, in the demo's Claude Code folder.
-SHIM=""
-for f in "$CFG"/plugins/data/*/bin/wiki; do [ ! -x "$f" ] || SHIM="$f"; done
-[ -z "$SHIM" ] || ln -sf "$SHIM" "$S/bin/wiki"
-
+# run `wiki link`. The hook writes it here once first, where claude will look, and `wiki`
+# on the PATH becomes a link to it. The hook leaves a command it finds unchanged alone.
+pdata="$CFG/plugins/data/$PLUGIN_ID"
+SHIM="$pdata/bin/wiki"
 # sandbox_vars: the variables both environments below set, one a line.
 sandbox_vars() {
   printf '%s\n' "HOME=$SH" "WIKIS_DIR=$SH/wikis" "LLM_WIKI_DEFAULT_DIR=$SH/wikis" \
@@ -228,6 +227,27 @@ tidy() { LC_ALL=C sed "s#$SH#~#g; s#$S#~#g" "$1" | redact; }
 
 # The check before any question: what the agent will read first names the sandbox alone.
 echo "The sandbox is built. Checking what the agent will see first."
+printf '{"session_id":"record-shim","cwd":"%s","hook_event_name":"SessionStart","source":"startup"}' "$SH/code/harbor-api" \
+  | (cd "$SH/code/harbor-api" && agent_env CLAUDE_PLUGIN_ROOT="$REPO" CLAUDE_PLUGIN_DATA="$pdata" bash "$REPO/hooks/session-start.sh") >/dev/null 2>&1
+[ -x "$SHIM" ] || { echo "error: the plugin's session hook didn't write its wiki command at $SHIM" >&2; exit 1; }
+ln -sf "$SHIM" "$S/bin/wiki"
+
+# Above the agent's working folder, no folder may hold instructions of its own: Claude Code
+# reads them on the way up to /. Only whether each is there is looked at, never what it says.
+d="$SH/code/harbor-api"
+while :; do
+  for f in CLAUDE.md CLAUDE.local.md AGENTS.md .claude; do
+    if [ -e "$d/$f" ] || [ -L "$d/$f" ]; then
+      echo "error: stopped before asking anything. $d/$f is above the agent's working folder, and Claude Code would read it." >&2
+      echo "  The sandbox is built under ${TMPDIR:-/tmp}: set TMPDIR to a folder with no such file above it." >&2
+      exit 1
+    fi
+  done
+  [ "$d" = / ] && break
+  d="$(dirname "$d")"
+done
+echo "ok: no folder above the agent's working folder holds instructions of its own."
+
 # Three things: wiki start and wiki status, run by the agent's own wiki command, and what
 # the plugin's session hook hands the agent, run as claude runs it. They run twice: in the
 # agent's environment, and in a bare one with only the sandbox's own variables. Any
@@ -236,8 +256,6 @@ echo "The sandbox is built. Checking what the agent will see first."
 # below can't tell a wiki called llm-wiki from the product's own name, which the hook
 # prints, so a name that the bare run prints too is left out of it: the comparison, the
 # `wiki list` check and the path checks still cover that wiki.
-pdata="${SHIM%/bin/wiki}"
-[ -n "$SHIM" ] || pdata="$T0/plugin-data"
 # precheck <env function>: the three, in that environment, tidied.
 precheck() {
   {
@@ -284,13 +302,7 @@ if [ -n "$named" ]; then
   exit 1
 fi
 echo "ok: no file in the sandbox names this checkout or your home folder."
-if [ -n "$SHIM" ]; then
-  echo "ok: wiki on the agent's PATH is the plugin's own command."
-else
-  echo "note: the plugin hasn't written its wiki command in the demo's Claude Code folder yet, so this"
-  echo "      run's agent is told a full path and may offer to set wiki up. If an answer isn't saved"
-  echo "      for that, run this again: the next run finds it."
-fi
+echo "ok: wiki on the agent's PATH is the plugin's own command."
 
 mkdir -p "$OUT"
 status=0
@@ -316,9 +328,16 @@ for n in "${names[@]}"; do
   # environment of claude alone. The scrub keeps it from claude's hooks and Bash commands.
   # The single quotes are for the inner bash to expand.
   # shellcheck disable=SC2016
-  printf '%s' "$TOKEN" | (cd "$SH/code/harbor-api" && agent_env CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1 \
+  printf '%s' "$TOKEN" | (cd "$SH/code/harbor-api" && agent_env CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1 CLAUDE_CODE_DISABLE_CLAUDE_MDS=1 \
     bash -c 'CLAUDE_CODE_OAUTH_TOKEN="$(cat)"; export CLAUDE_CODE_OAUTH_TOKEN; exec "$@" </dev/null' record "$@") > "$T0/$n.raw" 2> "$T0/$n.err"
   rc=$?
+  # A data folder of another name means claude names this plugin differently, so its hook
+  # wrote a command `wiki` on the PATH isn't, and told the agent a full path.
+  for d in "$CFG"/plugins/data/*/; do
+    [ -d "$d" ] || continue
+    d="${d%/}"; d="${d##*/}"
+    [ "$d" = "$PLUGIN_ID" ] || printf 'note: claude used the plugin data folder %s. Run again with DEMO_PLUGIN_ID=%s.\n' "$d" "$d" >&2
+  done
   # The JSON is on standard output alone. Warnings go to standard error, shown only on failure.
   if has_token "$T0/$n.raw" || has_token "$T0/$n.err"; then
     printf 'error: not saved: what claude printed for %s holds your sign-in token. Nothing of it is shown.\n' "$n" >&2
