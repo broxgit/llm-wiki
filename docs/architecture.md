@@ -45,10 +45,10 @@ Two files hold most of the code: `wiki.sh` (about 18,300 lines, 742 functions) a
 | `mcp/server.py` | The Python MCP server, used where there is no compiled helper. |
 | `extensions/` | Five shipped extensions (`wiki-jira`, `wiki-confluence`, `wiki-github`, `wiki-gitlab`, `wiki-jenkins`) and two shared Python modules. |
 | `obsidian-plugin/` | An Obsidian plugin that puts llm-wiki's commands inside Obsidian. |
-| `scripts/` | Maintainer and setup scripts: helper build, gallery, handbook hashes, CI change filter, plugin migration, Microsoft Copilot setup. |
+| `scripts/` | Maintainer and setup scripts: helper build, gallery, handbook hashes, CI change filter, plugin migration, Microsoft Copilot setup. `scripts/demos/` holds the terminal demos: `vhs` tapes and `build.sh`, which renders them into `docs/assets/`. |
 | `tests/` | The smoke suite, its part checker, the size budget, the UI lint, a pseudo-terminal runner, the Obsidian plugin test, and the output gallery. |
 | `tour/` | The guided tour: `guide.md`, three sample wikis and a sample code repository. The Go under it is sample code, not part of the helper. |
-| `docs/` | User guides (`claude-code`, `other-agents`, `using`, `teams`, `obsidian`, `extensions`, `troubleshooting`), and for maintainers `maintaining`, `conventions`, `agent-test` and this map. |
+| `docs/` | User guides (`claude-code`, `other-agents`, `using`, `teams`, `obsidian`, `extensions`, `troubleshooting`), and for maintainers `maintaining`, `conventions`, `agent-test` and this map. `docs/assets/` holds what the guides show: the Mermaid diagrams' sources and the rendered terminal demos. |
 | `.github/workflows/ci.yml` | The one CI workflow. |
 | `README.md`, `LICENSE` | The landing page, and the MIT licence. |
 | `AGENTS.md`, `CLAUDE.md` | Instructions for an agent working on this repo. `CLAUDE.md` only imports `AGENTS.md`. |
@@ -284,6 +284,7 @@ The repo has no package manifest with third-party libraries. The Go module has n
 | `node`, `npx` | The Obsidian plugin's test, and Microsoft's Agents Toolkit for `wiki setup microsoft-copilot` (version pinned in the script). |
 | `launchctl`, `systemctl`, `crontab` | The tick schedule. |
 | `iconv`, `open`, `xdg-open`, `osascript`, `notify-send` | Cleaning text for the hook, opening Obsidian, desktop notifications. |
+| `vhs` | For a maintainer only: rendering the terminal demos in `docs/assets/` with `scripts/demos/build.sh`. Its `--dry-run` needs only `python3`. |
 
 ### Services it talks to
 
@@ -342,6 +343,7 @@ A download is hashed once. `helper_fetch` writes `.verified` beside the binary: 
 | `tests/gallery/` | `scripts/gallery.sh` | Yes |
 | `handbook-hashes.tsv` | `scripts/handbook-hashes.sh` | Yes |
 | `tests/budget.tsv` | `tests/budget.sh --update` | Yes |
+| `docs/assets/*.gif` | `scripts/demos/build.sh`, which needs `vhs`. `--dry-run` runs each tape's commands without it. | No. CI doesn't render them. |
 
 ## Tests and CI
 
@@ -351,7 +353,7 @@ One large smoke suite covers the shell, the hooks, the extensions and the helper
 
 | Test | What it checks | How to run |
 | --- | --- | --- |
-| `tests/smoke.sh` | 78 named sections of end-to-end checks against `wiki.sh`, the hooks, the secret scan, each extension, the MCP servers and the plugin setups. Everything runs in a temp folder with its own `HOME`, so real wikis are never touched. | `tests/smoke.sh --section "<name>"` for one section, `--list` to name them, `--part <n>` for a CI part, no option for everything. |
+| `tests/smoke.sh` | 79 named sections of end-to-end checks against `wiki.sh`, the hooks, the secret scan, each extension, the MCP servers and the plugin setups. Everything runs in a temp folder with its own `HOME`, so real wikis are never touched. | `tests/smoke.sh --section "<name>"` for one section, `--list` to name them, `--part <n>` for a CI part, no option for everything. |
 | Helper parity | Inside the smoke suite: when `go` is installed it builds the helper and compares each ported command's output with the Bash, and the two MCP servers' replies as JSON. | Runs with the sections that cover a ported command. |
 | Go unit tests | 15 test files across `cmd/llm-wiki` and `internal/`. | `go test ./cmd/... ./internal/...`, with `gofmt -l cmd internal` and `go vet ./cmd/... ./internal/...`. Name the packages: `tour/` holds sample Go. |
 | `tests/smoke-parts.sh` | That the four parts add up to the whole suite: every check runs in exactly one part. | `tests/smoke-parts.sh` |
@@ -428,6 +430,8 @@ Function names are given instead of line numbers, because `wiki.sh` moves every 
 | What a command does | `cmd_<name>` in `wiki.sh`. The dispatcher is the last 300 lines or so of the file. | Add a smoke test. |
 | Adding a command | `cmd_<name>`, a line in the dispatcher, its lines in `usage_text`, and its name in `COMMANDS`, all in `wiki.sh` | `COMMANDS` feeds tab completion and keeps an extension from taking the name. A command an agent reads also goes in the `style_off` list in the dispatcher, so it prints plain. One an agent runs that writes goes in `PERM_SUBCOMMANDS`, the allow rules setup offers. |
 | How a command looks at a terminal | `ui.sh`, `docs/conventions.md` | Run `scripts/gallery.sh` and commit `tests/gallery/`. |
+| The demos and diagrams the guides show | `scripts/demos/`, `docs/assets/` | Run `scripts/demos/build.sh --dry-run` after changing a command a tape types, and re-render with `vhs` when its output changes. |
+| Keeping the docs in step with the code | The "Docs keep up with the code" section of `tests/smoke.sh` | A new slash command goes in `docs/claude-code.md`, and a new command in `docs/using.md`. A renamed heading breaks the links to it. |
 | A command that has a Go port | The Bash in `wiki.sh` and its package in `internal/`, together | Same bytes from both. Raise the protocol in both places. Run `scripts/helper.sh lock`. |
 | How `wiki.sh` finds and trusts a helper | In `wiki.sh`: `go_helper` (which one to use), `helper_ok` (the protocol check), `helper_fetch` (the download, kept only if its SHA-256 is the one in `helper.lock`), `helper_auto` (the background fetch at session start) | |
 | A rule agents follow | `template/AGENTS.md`, `template/rules/` | Bump the version, add a `CHANGELOG.md` section, run `scripts/handbook-hashes.sh`. |

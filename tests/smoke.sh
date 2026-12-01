@@ -101,6 +101,7 @@ read -r -d '' PARTS <<'TABLE' || true
 4 | The released helper | Session hook
 4 | One locale for the work |
 4 | A hook that fails leaves a line |
+2 | Docs keep up with the code |
 TABLE
 PART=""
 # The sections asked for by name, each ended by a |, which no name holds: it divides the table.
@@ -20170,7 +20171,7 @@ cp "$TP" "$T/tour-patterns"
 echo "- seen: 2026-01-20 harbor-api raw/2026-01-20-153000-rate-limit-decision.md" >> "$TP"
 expect "and the compile's sighting makes it ready, as the guide says" "READY" tw patterns
 cp "$T/tour-patterns" "$TP"
-case "$out" in *"Your coding agent forgets everything"*"1. A new session already knows why"*) ok "the guide opens with what llm-wiki is for, and what you get" ;; *) bad "the guide opens with what llm-wiki is for, and what you get" "$out" ;; esac
+case "$out" in *"Your agent forgets everything"*"1. A new session already knows why"*"8. What it would do for you"*) ok "the guide opens with what llm-wiki is for, and what you get" ;; *) bad "the guide opens with what llm-wiki is for, and what you get" "$out" ;; esac
 # From the project, as a session in it runs it: from a session, --file takes a file of the
 # repository the command runs in (code review M6).
 check "a capture works" bash -c "cd '$TD/code/harbor-api' && env -u WIKIS_DIR '$TD/wiki' capture harbor-api tour-note --file README.md"
@@ -20181,6 +20182,17 @@ if [ "$n" = 2 ]; then ok "compiling one note leaves the planted ones waiting, as
 expect "and a sync commits it, with no remote" "no remote" tw sync harbor-api -m "harbor-api: tour"
 check "nothing is left uncommitted in the sandbox" test -z "$(git -C "$TD/wikis" status --porcelain)"
 check "nothing lands in the home folder" test -z "$(find "$TH" -type f ! -path "$TD/*")"
+# Chapter 3 finds a note before it is a page, chapter 5 shows the search at each message,
+# and chapter 6 takes a note in from the inbox: each as the guide words it.
+printf "We're dropping XML payloads at the end of Q3.\n" | tw capture harbor-api drop-xml-payloads >/dev/null
+expect "a saved note is found before it's compiled" "waiting to be compiled" tw find xml
+printf 'What does billing need from our delivery events?\n' > "$TD/message.txt"
+expect "the search at a message hands over billing's page" "billing wiki: [Invoice events]" tw __recall --text "$TD/message.txt"
+expect "obsidian --no-open makes the sandbox's inbox" "inbox: made" tw obsidian --no-open
+printf 'Acme wants retries capped at 5 for their endpoint.\n' > "$TD/wikis/inbox/acme-retries.md"
+expect "and inbox --now takes a note typed there" "taken: acme-retries.md" tw inbox --now
+expect "which a search then finds, waiting" "acme-retries" tw find acme
+check "and nothing of it lands in the home folder" test -z "$(find "$TH" -type f ! -path "$TD/*")"
 mkdir -p "$TH/wikis" && cp -R "$TD/wikis/billing" "$TH/wikis/real-one"
 expect "a real collection is there to find" "real-one" env -u WIKIS_DIR -u XDG_CONFIG_HOME -u XDG_STATE_HOME HOME="$TH" "$W" status
 lacks "the sandbox's status doesn't see it" "real-one\|also:" tw status
@@ -20881,6 +20893,110 @@ if [ -x "$T/bin/llm-wiki" ]; then
 else
   skipped "status from the helper beside the Bash (go isn't installed)"
 fi
+fi
+
+if section "Docs keep up with the code"; then
+# The docs fall behind quietly: a command ships and no guide names it, a heading is renamed
+# and a link to it lands at the top of the page. These read the docs as text, so they take a
+# second. Each failure says which file to change. Each check runs on this checkout, then on
+# a copy of the docs broken on purpose, so a check that can no longer fail fails too.
+# docs_slash <root>: the slash commands in <root>/commands that docs/claude-code.md doesn't name.
+docs_slash() {
+  local f n
+  for f in "$1"/commands/*.md; do
+    n="${f##*/}"; n="${n%.md}"
+    grep -qF -- "/llm-wiki:$n" "$1/docs/claude-code.md" || printf '%s ' "/llm-wiki:$n"
+  done
+}
+# docs_cmds <root>: the commands wiki.sh's usage lists that docs/using.md doesn't name as
+# "wiki <command>". The usage is this checkout's: a copy only has other docs.
+docs_cmds() {
+  local c
+  for c in $("$W" --help | sed -n 's/^  \([a-z][a-z-]*\)\( .*\)\{0,1\}$/\1/p' | sort -u); do
+    grep -qE -- "(^|[^a-z.-])wiki(\\.sh)? $c([^a-z-]|\$)" "$1/docs/using.md" || printf '%s ' "$c"
+  done
+}
+# docs_link_list <file>...: "file<TAB>line<TAB>target" for each relative link or image,
+# outside code blocks, inline code and HTML comments.
+docs_link_list() {
+  LC_ALL=C awk '
+    function out(t) {
+      if (t == "" || t ~ /^[A-Za-z][A-Za-z0-9+.-]*:/ || t ~ /^\//) return
+      printf "%s\t%d\t%s\n", FILENAME, FNR, t
+    }
+    FNR == 1 { fence = "" }
+    {
+      s = $0
+      if (fence != "") { if (s ~ "^[ \t]*" fence) fence = ""; next }
+      if (s ~ /^[ \t]*(```|~~~)/) { fence = substr(s, match(s, /(```|~~~)/), 3); next }
+      gsub(/`[^`]*`/, "", s)
+      gsub(/<!--.*-->/, "", s)
+      if (s ~ /^[ \t]*\[[^]]+\]:[ \t]+[^ \t]/) { t = s; sub(/^[ \t]*\[[^]]+\]:[ \t]+/, "", t); sub(/[ \t].*/, "", t); out(t) }
+      while (match(s, /\]\([^)]*\)/)) {
+        t = substr(s, RSTART + 2, RLENGTH - 3); s = substr(s, RSTART + RLENGTH)
+        sub(/^[ \t]*</, "", t); sub(/>[ \t]*$/, "", t); sub(/[ \t]+".*$/, "", t)
+        out(t)
+      }
+    }' "$@"
+}
+# docs_anchors <file>: the anchors a markdown file has: each heading as GitHub makes it (lower
+# case, punctuation dropped, spaces as hyphens, -1 and on for a repeat), and any HTML id or name.
+docs_anchors() {
+  LC_ALL=C awk '
+    BEGIN { fence = ""; keep = "abcdefghijklmnopqrstuvwxyz0123456789_- " }
+    {
+      s = $0
+      if (fence != "") { if (s ~ "^[ \t]*" fence) fence = ""; next }
+      if (s ~ /^[ \t]*(```|~~~)/) { fence = substr(s, match(s, /(```|~~~)/), 3); next }
+      while (match(s, /(id|name)="[^"]+"/)) { a = substr(s, RSTART, RLENGTH); sub(/^[a-z]*="/, "", a); sub(/"$/, "", a); print a; s = substr(s, RSTART + RLENGTH) }
+      s = $0
+      if (s !~ /^#+[ \t]/) next
+      sub(/^#+[ \t]+/, "", s); sub(/[ \t]+#+[ \t]*$/, "", s)
+      while (match(s, /\]\([^)]*\)/)) s = substr(s, 1, RSTART) substr(s, RSTART + RLENGTH)
+      s = tolower(s); t = ""
+      for (i = 1; i <= length(s); i++) { c = substr(s, i, 1); if (index(keep, c) || c > "~") t = t (c == " " ? "-" : c) }
+      if (t in seen) { n = seen[t]; seen[t] = n + 1; print t "-" n } else { seen[t] = 1; print t }
+    }' "$1"
+}
+# docs_links <root>: each link in README.md, docs/*.md and tour/guide.md under <root> whose
+# file isn't there, or whose #anchor is no heading in it, one a line, with what to do.
+docs_links() {
+  local f l t p a dest
+  set -- "$1/README.md" "$1"/docs/*.md "$1/tour/guide.md"
+  docs_link_list "$@" | while IFS="$TAB" read -r f l t; do
+    p="${t%%#*}"; a=""
+    case "$t" in *"#"*) a="${t#*#}" ;; esac
+    if [ -z "$p" ]; then dest="$f"; else dest="$(dirname "$f")/$p"; fi
+    if [ ! -e "$dest" ]; then
+      printf '%s:%s links to %s, which is not there. Point it at a file that is.\n' "${f#"$1"/}" "$l" "$t"
+    elif [ -n "$a" ] && [ -f "$dest" ] && ! docs_anchors "$dest" | grep -qxF -- "$a"; then
+      printf '%s:%s links to #%s in %s, which has no such heading. Link to a heading it has.\n' "${f#"$1"/}" "$l" "$a" "${dest#"$(dirname "$f")"/}"
+    fi
+  done
+}
+TAB="$(printf '\t')"
+m="$(docs_slash "$REPO")"
+[ -z "$m" ] && ok "docs/claude-code.md names every slash command" || bad "docs/claude-code.md names every slash command" "Not named there: ${m% }. Each file in commands/ is a slash command: say in docs/claude-code.md what it does."
+m="$(docs_cmds "$REPO")"
+[ -z "$m" ] && ok "docs/using.md names every command in wiki.sh's usage" || bad "docs/using.md names every command in wiki.sh's usage" "Not named there as \"wiki <command>\": ${m% }. Add each to \"All commands\" in docs/using.md."
+m="$(docs_links "$REPO")"
+[ -z "$m" ] && ok "every relative link in README.md, docs/*.md and tour/guide.md finds its file and heading" || bad "every relative link in README.md, docs/*.md and tour/guide.md finds its file and heading" "$m"
+# The same checks on a copy broken on purpose: a link to a file that isn't there, one to a
+# heading that isn't, a slash command no doc names, and a command using.md no longer names.
+DD="$T/docs-drift"
+mkdir -p "$DD/docs" "$DD/tour" "$DD/commands"
+cp "$REPO/README.md" "$DD/" && cp "$REPO"/docs/*.md "$DD/docs/" && cp "$REPO/tour/guide.md" "$DD/tour/" && cp "$REPO"/commands/*.md "$DD/commands/"
+printf '\nSee [the gone page](docs/gone.md) and [a gone heading](docs/using.md#no-such-heading).\n' >> "$DD/README.md"
+printf -- '---\ndescription: made up\n---\n' > "$DD/commands/made-up.md"
+LC_ALL=C sed 's/wiki tips/the tips command/g' "$DD/docs/using.md" > "$DD/using.tmp" && mv "$DD/using.tmp" "$DD/docs/using.md"
+m="$(docs_links "$DD")"
+case "$m" in *"README.md:"*"docs/gone.md, which is not there"*) ok "a link to a file that isn't there fails, with the line" ;; *) bad "a link to a file that isn't there fails, with the line" "$m" ;; esac
+case "$m" in *"#no-such-heading in docs/using.md, which has no such heading"*) ok "and so does one to a heading that isn't" ;; *) bad "and so does one to a heading that isn't" "$m" ;; esac
+case "$(docs_slash "$DD")" in *"/llm-wiki:made-up "*) ok "a slash command no doc names fails" ;; *) bad "a slash command no doc names fails" "$(docs_slash "$DD")" ;; esac
+case " $(docs_cmds "$DD")" in *" tips "*) ok "and so does a command using.md doesn't name" ;; *) bad "and so does a command using.md doesn't name" "$(docs_cmds "$DD")" ;; esac
+printf '# A\n\n## Use it: now\n\n## Use it: now\n\n<a id="kept"></a>\n\n```\n## not a heading\n```\n' > "$DD/anchors.md"
+[ "$(docs_anchors "$DD/anchors.md" | tr '\n' ' ')" = "a use-it-now use-it-now-1 kept " ] && ok "anchors are made as GitHub makes them, a repeat numbered, code left out" || bad "anchors are made as GitHub makes them, a repeat numbered, code left out" "$(docs_anchors "$DD/anchors.md")"
+rm -rf "$DD"
 fi
 
 section_time "${section_name:-}"
