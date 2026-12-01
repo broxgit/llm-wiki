@@ -1,0 +1,13 @@
+# Recorded 2026-12-01 by scripts/demos/record.sh, with 2.1.316 (Claude Code), model sonnet.
+# Command, in the demo sandbox: cd ~/code/harbor-api && claude -p "Why is the delivery queue in Postgres and not Redis?" --model sonnet --output-format json --plugin-dir <this checkout> --strict-mcp-config --tools "Read,Grep,Glob,Bash" --allowedTools "Bash(wiki *)" "Bash(*/bin/wiki *)" --add-dir ~/wikis --no-session-persistence
+# The answer below is as the agent gave it. The sandbox's folder is written as ~.
+# Question: Why is the delivery queue in Postgres and not Redis?
+The delivery queue is a Postgres table (`deliveries`) because a delivery has to commit in the same transaction as the event that caused it. That way an event is never lost, and a rolled-back change never causes a send.
+
+- **Mechanism:** workers read the table with `FOR UPDATE SKIP LOCKED`.
+- **Why not Redis:** Redis was tried first. In its trial week, a crash between the commit and the enqueue lost deliveries twice, so it was turned down.
+- **Cost:** throughput tops out at about 2,000 deliveries a second. That's roughly ten times today's peak. The page says to revisit the choice if the peak passes 1,000.
+
+Source: `~/wikis/harbor-api/wiki/decisions/postgres-queue.md`, which cites `raw/2025-11-03-101500-queue-decision.md`. The page was verified on 2026-12-01. I didn't check the figures against the code or any current load numbers.
+
+I didn't run `wiki.sh start`, so I haven't looked for pending notes. I wrote nothing to the wiki, because this answer added nothing new.

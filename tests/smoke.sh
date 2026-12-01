@@ -101,6 +101,7 @@ read -r -d '' PARTS <<'TABLE' || true
 4 | The released helper | Session hook
 4 | One locale for the work |
 4 | A hook that fails leaves a line |
+2 | Docs keep up with the code |
 TABLE
 PART=""
 # The sections asked for by name, each ended by a |, which no name holds: it divides the table.
@@ -20170,7 +20171,7 @@ cp "$TP" "$T/tour-patterns"
 echo "- seen: 2026-01-20 harbor-api raw/2026-01-20-153000-rate-limit-decision.md" >> "$TP"
 expect "and the compile's sighting makes it ready, as the guide says" "READY" tw patterns
 cp "$T/tour-patterns" "$TP"
-case "$out" in *"Your coding agent forgets everything"*"1. A new session already knows why"*) ok "the guide opens with what llm-wiki is for, and what you get" ;; *) bad "the guide opens with what llm-wiki is for, and what you get" "$out" ;; esac
+case "$out" in *"Your agent forgets everything"*"1. A new session already knows why"*"8. What it would do for you"*) ok "the guide opens with what llm-wiki is for, and what you get" ;; *) bad "the guide opens with what llm-wiki is for, and what you get" "$out" ;; esac
 # From the project, as a session in it runs it: from a session, --file takes a file of the
 # repository the command runs in (code review M6).
 check "a capture works" bash -c "cd '$TD/code/harbor-api' && env -u WIKIS_DIR '$TD/wiki' capture harbor-api tour-note --file README.md"
@@ -20181,6 +20182,17 @@ if [ "$n" = 2 ]; then ok "compiling one note leaves the planted ones waiting, as
 expect "and a sync commits it, with no remote" "no remote" tw sync harbor-api -m "harbor-api: tour"
 check "nothing is left uncommitted in the sandbox" test -z "$(git -C "$TD/wikis" status --porcelain)"
 check "nothing lands in the home folder" test -z "$(find "$TH" -type f ! -path "$TD/*")"
+# Chapter 3 finds a note before it is a page, chapter 5 shows the search at each message,
+# and chapter 6 takes a note in from the inbox: each as the guide words it.
+printf "We're dropping XML payloads at the end of Q3.\n" | tw capture harbor-api drop-xml-payloads >/dev/null
+expect "a saved note is found before it's compiled" "waiting to be compiled" tw find xml
+printf 'What does billing need from our delivery events?\n' > "$TD/message.txt"
+expect "the search at a message hands over billing's page" "billing wiki: [Invoice events]" tw __recall --text "$TD/message.txt"
+expect "obsidian --no-open makes the sandbox's inbox" "inbox: made" tw obsidian --no-open
+printf 'Acme wants retries capped at 5 for their endpoint.\n' > "$TD/wikis/inbox/acme-retries.md"
+expect "and inbox --now takes a note typed there" "taken: acme-retries.md" tw inbox --now
+expect "which a search then finds, waiting" "acme-retries" tw find acme
+check "and nothing of it lands in the home folder" test -z "$(find "$TH" -type f ! -path "$TD/*")"
 mkdir -p "$TH/wikis" && cp -R "$TD/wikis/billing" "$TH/wikis/real-one"
 expect "a real collection is there to find" "real-one" env -u WIKIS_DIR -u XDG_CONFIG_HOME -u XDG_STATE_HOME HOME="$TH" "$W" status
 lacks "the sandbox's status doesn't see it" "real-one\|also:" tw status
@@ -20881,6 +20893,39 @@ if [ -x "$T/bin/llm-wiki" ]; then
 else
   skipped "status from the helper beside the Bash (go isn't installed)"
 fi
+fi
+
+if section "Docs keep up with the code"; then
+# tests/docs-drift.sh fails when the docs fall behind the code. CI's lint job runs it on this
+# checkout for every pull request, a change to the guides alone included, which skips this
+# suite. Here it runs on a made-up tree, so the suite opens no guide (see "What CI skips"):
+# broken on purpose, each check must fail and say where; mended, all must pass.
+DD="$T/docs-drift"
+DS="$REPO/tests/docs-drift.sh"
+mkdir -p "$DD/docs" "$DD/commands" "$DD/tour"
+printf '# Guide\n\nSee [a](docs/a.md), [a heading](docs/a.md#use-it-now), [the gone page](docs/gone.md) and [a gone heading](docs/a.md#no-such-heading).\n' > "$DD/README.md"
+printf '# A\n\n## Use it: now\n\n## Use it: now\n\n<a id="kept"></a>\n\n```\n## not a heading\n[nor a link](nowhere.md)\n```\n\nBack to [the start](#a) and [the second](#use-it-now-1).\n' > "$DD/docs/a.md"
+printf '# The tour\n' > "$DD/tour/guide.md"
+printf -- '---\ndescription: known\n---\n' > "$DD/commands/known.md"
+printf -- '---\ndescription: made up\n---\n' > "$DD/commands/made-up.md"
+printf '# Claude Code\n\nRun /llm-wiki:known.\n' > "$DD/docs/claude-code.md"
+# using.md names every command wiki.sh's usage lists, but tips.
+{ printf '# Using it\n\n'; "$W" --help | sed -n 's/^  \([a-z][a-z-]*\)\( .*\)\{0,1\}$/\1/p' | sort -u | grep -vx tips | sed 's/^/- `wiki /; s/$/`/'; } > "$DD/docs/using.md"
+out="$("$DS" "$DD" 2>&1)"; rc=$?
+[ "$rc" = 1 ] && ok "a tree that has fallen behind fails" || bad "a tree that has fallen behind fails" "exit $rc: $out"
+case "$out" in *"README.md:3 links to docs/gone.md, which is not there"*) ok "a link to a file that isn't there fails, with the line" ;; *) bad "a link to a file that isn't there fails, with the line" "$out" ;; esac
+case "$out" in *"#no-such-heading in docs/a.md, which has no such heading"*) ok "and so does one to a heading that isn't" ;; *) bad "and so does one to a heading that isn't" "$out" ;; esac
+case "$out" in *"nor a link"* | *"nowhere.md"*) bad "a link inside a code block is left alone" "$out" ;; *) ok "a link inside a code block is left alone" ;; esac
+case "$out" in *"Not named there: /llm-wiki:made-up."*) ok "a slash command no doc names fails" ;; *) bad "a slash command no doc names fails" "$out" ;; esac
+case "$out" in *'Not named there as "wiki <command>": tips.'*) ok "and so does a command using.md doesn't name" ;; *) bad "and so does a command using.md doesn't name" "$out" ;; esac
+printf '# Guide\n\nSee [a](docs/a.md) and [a heading](docs/a.md#use-it-now).\n' > "$DD/README.md"
+printf 'And /llm-wiki:made-up.\n' >> "$DD/docs/claude-code.md"
+printf -- '- `wiki tips`\n' >> "$DD/docs/using.md"
+out="$("$DS" "$DD" 2>&1)"; rc=$?
+[ "$rc" = 0 ] && [ "$(printf '%s\n' "$out" | grep -c '^ok ')" = 3 ] && ok "mended, all three checks pass" || bad "mended, all three checks pass" "exit $rc: $out"
+[ "$("$DS" --anchors "$DD/docs/a.md" | tr '\n' ' ')" = "a use-it-now use-it-now-1 kept " ] && ok "anchors are made as GitHub makes them, a repeat numbered, code left out" || bad "anchors are made as GitHub makes them, a repeat numbered, code left out" "$("$DS" --anchors "$DD/docs/a.md")"
+check "CI's lint job runs it on every pull request" grep -q 'run: tests/docs-drift.sh$' "$REPO/.github/workflows/ci.yml"
+rm -rf "$DD"
 fi
 
 section_time "${section_name:-}"

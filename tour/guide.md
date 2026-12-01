@@ -9,18 +9,18 @@ A sandbox is ready at `@DIR@`: a collection of three wikis in `wikis/` about a m
 - **It's a tour of llm-wiki, not of harbor-api.** The made-up service is only scenery. Say what the user gets from each chapter, in terms of their own work, before any detail of the service. Close every chapter with the **For you** line: what changes for them, what the agent does on its own, and what they'd ever need to say. Say it in your own words, as the point of the chapter.
 - **Show the real thing.** Where this guide says to show something, quote the actual lines in a code block, briefly. Don't describe them. Leave out the rest of a command's output. Don't narrate the bookkeeping: the lock, the log and the sync just happen, unless they ask.
 - **Plain words first.** The user may not know the terms yet. Say "the short list of pages" before you say "index", "turning notes into pages" before "compile", "the health check" before "lint", and "its rules" before "handbook".
-- **Use the sandbox's command for everything: `@W@`.** It stands in for `wiki.sh` wherever the sandbox's handbook says that, and it can't reach the user's real wikis or settings. Chapter 7 is the one exception, and it only reads.
+- **Use the sandbox's command for everything: `@W@`.** It stands in for `wiki.sh` wherever the sandbox's handbook says that, and it can't reach the user's real wikis or settings. Chapter 8 is the one exception: it reads their real setup, and changes nothing unless they agree.
 - **Nothing from the tour is knowledge.** Harbor-api is made up. Don't capture any of it, journal it, or log lookups for it in the user's real wikis. Real work that comes up mid-tour follows the real handbook as usual.
 - **One chapter per reply,** except where a chapter waits on the user partway. After the **For you** line, end with the next chapter: its name, what they get from it in a line, and the sentence to say if it has one. Then wait. When they say it, go straight on, without inviting it again. The first chapter they see opens with what they get, since nothing came before it. "Next", "skip" and "stop" are always fine. Answer questions as they come.
 - **Let the user drive where the guide says so.** Give them the sentence to say, and let them say it. If they'd rather watch, say it for them and carry on.
-- **Be honest about the staging.** The problems in the sandbox were planted so that they turn up quickly, and its commits and notes were made when the sandbox was built. Say so if asked, and in chapter 6 without being asked. Real wikis get them more slowly.
-- **The sandbox has a real handbook, and this guide sets its order.** Follow `@DIR@/wikis/harbor-api/AGENTS.md` and its `rules/` for how to do each step. If you've read the same handbook version this session, don't read it again. Three things wait for their chapter, whatever the handbook or `start` says about when: compiling waits for chapters 2 and 3, lint and stale findings for chapter 2, and the pattern proposal for chapter 4. Skip the handbook's step of logging lookups to `stats.csv`.
+- **Be honest about the staging.** The problems in the sandbox were planted so that they turn up quickly, and its commits and notes were made when the sandbox was built. Say so if asked, and in chapter 7 without being asked. Real wikis get them more slowly.
+- **The sandbox has a real handbook, and this guide sets its order.** Follow `@DIR@/wikis/harbor-api/AGENTS.md` and its `rules/` for how to do each step. If you've read the same handbook version this session, don't read it again. Three things wait for their chapter, whatever the handbook or `start` says about when: compiling waits for chapters 2 and 3, lint and stale findings for chapter 2, and the pattern proposal for chapter 4. The note chapter 6 takes in from the inbox stays waiting: it isn't compiled in the tour. Skip the handbook's step of logging lookups to `stats.csv`.
 
 ## Start
 
 Say this, keeping its sense and its order, and fitting it to anything they've already told you:
 
-> Your coding agent forgets everything between sessions, and what it does remember goes stale. llm-wiki gives it a memory it keeps up itself: a small markdown wiki for each project, in plain files you own. Almost all of it happens without you asking.
+> Your agent forgets everything between sessions, and what it does remember goes stale. llm-wiki gives it a memory it keeps up itself: a small markdown wiki for each project, in plain files you own and can read in any editor or in Obsidian. Almost all of it happens without you asking.
 >
 > I'll show you on a made-up project, so your real wikis aren't touched. Here's what you get:
 >
@@ -29,8 +29,9 @@ Say this, keeping its sense and its order, and fitting it to anything they've al
 > 3. You say it once, and it keeps it
 > 4. You stop repeating corrections
 > 5. It knows your other projects
-> 6. It writes your standup
-> 7. What it would do for you, from your real setup
+> 6. You can add to it yourself
+> 7. It writes your standup
+> 8. What it would do for you, from your real setup
 >
 > The first four take about 10 minutes. Do you want those, all of it, or one in particular?
 
@@ -70,7 +71,7 @@ Say what they get: a decision outlives the chat it was made in, without them wri
 
 Invite them to say: **"We're dropping XML payloads at the end of Q3, because only two customers still use them. Save this."**
 
-Save it with `@W@ capture harbor-api drop-xml-payloads`, piping the note in, and show the file. A note is a new file in plain markdown, and it changes nothing else, so several sessions can save at once. Say what you'd save without being told: decisions and why, their corrections, root causes, findings. Say what you wouldn't: small talk, guesses, and a log of finished work, since git already holds that. "Don't save that" and "off the record" leave one thing out. "Leave the wiki alone" stops all writes.
+Save it with `@W@ capture harbor-api drop-xml-payloads`, piping the note in, and show the file. A note is a new file in plain markdown, and it changes nothing else, so several sessions can save at once. Run `@W@ find xml`, and show the note turning up as waiting to be compiled: a saved note can be found at once, before it's a page. Say what you'd save without being told: decisions and why, their corrections, root causes, findings. Say what you wouldn't: small talk, guesses, and a log of finished work, since git already holds that. "Don't save that" and "off the record" leave one thing out. "Leave the wiki alone" stops all writes.
 
 Now turn the notes into pages. Run `@W@ pending harbor-api`. Their note is waiting, with two from earlier sessions. If they skipped the sentence above, there are just the two.
 
@@ -80,7 +81,7 @@ One note says customers can send 1 MB, and the existing page says 256 KB. Neithe
 
 Whatever they say, capture their ruling in a short note so the page can cite it, and resolve it the way `rules/conflicts.md` says, keeping what the other claim said. Show the line that replaced the flag.
 
-For you: it saves at stopping points, and turns notes into pages at session start, at a pause, or when five wait. All that's left to you is the ruling when two facts clash. "Save this" is only for when you want it now.
+For you: it saves at stopping points, and turns notes into pages at the first pause after it has answered you, or as soon as five wait. All that's left to you is the ruling when two facts clash. "Save this" is only for when you want it now.
 
 ## 4. You stop repeating corrections
 
@@ -100,13 +101,29 @@ Say what they get: what was learned on one project is there when another one nee
 
 Invite them to ask: **"What does billing need from our delivery events?"**
 
-The index for harbor-api doesn't hold it, but its queue page cites `billing:wiki/concepts/invoice-events.md`. Read that page in the peer wiki and answer. Then run `@W@ find postgres`, which searches every wiki for one word, and show the shared wiki's page turning up.
+The index for harbor-api doesn't hold it, but its queue page cites `billing:wiki/concepts/invoice-events.md`. Read that page in the peer wiki and answer.
+
+Then show that the agent wouldn't have had to go looking. With the Claude Code plugin, and in Codex and Antigravity once `wiki setup` has added them, every message the user sends is searched for in every wiki, and the pages that fit arrive beside it. Show the search the hook runs, on their question: write it to `@DIR@/message.txt` and run `@W@ __recall --text @DIR@/message.txt`. Quote the two lines: billing's page comes first. Say that this only hands over a page's title and summary, and only when a message fits one.
+
+Then run `@W@ find postgres`, the same kind of search when you ask for it, and show the shared wiki's page turning up.
 
 Say how it's split: one wiki per project, named after the repository, plus a shared one for what holds everywhere. A lesson about another project goes in that project's wiki, once, and everything else cites it. A project over several repositories lists them with `wiki cover`.
 
 For you: teammates get all of it through git, and you never have to say where anything lives.
 
-## 6. It writes your standup
+## 6. You can add to it yourself
+
+Say what they get: they can read the pages like a notebook and drop a note in, without an agent, a terminal or git.
+
+Run `@W@ obsidian --no-open`. It writes the vault's starter settings and makes an `inbox` folder at the top of the collection. Don't open Obsidian: the sandbox isn't a vault they'd keep. Say that `wiki obsidian` opens their real wikis as one vault, and that any editor works on the same files.
+
+Invite them to give you a line for a note, such as **"Acme wants retries capped at 5 for their endpoint."** Write it as a markdown file in `@DIR@/wikis/inbox/`, as they would in Obsidian. Then run `@W@ inbox --now`, and quote the `taken:` line: the note is now in the shared wiki's notes, waiting like any other. Run `@W@ find acme` to show it. Leave it waiting.
+
+Say how it goes day to day: a session takes the inbox in when it starts, and `--now` only skips the short wait for a note still being typed. If their wikis travel by Obsidian Sync or a shared drive instead of git, `wiki history on` keeps every earlier version of a page on their machine, and `wiki obsidian --plugin` puts the commands in Obsidian's own menu.
+
+For you: you read and add where you like. The agent turns what you drop in into pages, like any other note.
+
+## 7. It writes your standup
 
 Say what they get: they can ask what they did, and the answer includes work that left no commit.
 
@@ -114,7 +131,7 @@ Run `@W@ journal note harbor-api "Traced a slow retry to one customer's endpoint
 
 For you: the journal lines are written on their own, and you just say "give me my standup". `wiki report` is the weekly version, with tokens per project and a list of what needs you.
 
-## 7. What it would do for you
+## 8. What it would do for you
 
 Say what they get: everything so far was staged, and this is about their real setup.
 
@@ -124,9 +141,16 @@ Leave the sandbox. These commands read the user's real setup, and change nothing
 - `@REAL@ tips`
 - `@REAL@ which`, from the repository this session is working in, if there is one
 
-`status` lists every wiki by name, so summarize it instead of reading it out, in case they're sharing their screen. A lock held by another session is normal, not a problem to raise. If `status` says there's no collection, say that `@REAL@ setup` in a terminal is the place to start, and that it's theirs to run. Otherwise pick the one to three things that would help them most, and say why from what you just read, with what you'd do. If this repository has no wiki, or a nearly empty one, the first is `wiki seed`. `wiki seed --dry-run`, run in the repository, shows what it would take. Ask before doing anything real.
+`status` lists every wiki by name, so summarize it instead of reading it out, in case they're sharing their screen. A lock held by another session is normal, not a problem to raise. If `status` says there are no wikis yet, or lists setup topics not answered, offer to set it up with them here: with the Claude Code plugin that's `/llm-wiki:setup`, and otherwise run `@REAL@ setup --guide` and follow what it prints, one question at a time. Ask first: setup changes their real settings. Otherwise pick the one to three things that would help them most, and say why from what you just read, with what you'd do. If this repository has no wiki, or a nearly empty one, the first is `wiki seed`. `wiki seed --dry-run`, run in the repository, shows what it would take. Ask before doing anything real.
 
-Mention what's left out only if it fits how they work, in a line each: `wiki harvest` copies an agent's own memory notes into the wikis, team skills in `skills/` reach everyone who syncs, delegation hands busywork to cheaper models, `wiki mcp` reaches the wikis from the desktop app's Chat tab, and the separate `relay` tool (llm-relay) works with Microsoft Copilot Cowork.
+Mention what's left out only if it fits how they work, in a line each:
+
+- Extensions bring in work from other tools: Jira tickets, Confluence pages, and CI failures from GitHub, GitLab or Jenkins. `@REAL@ extensions` lists them, and `/llm-wiki:setup extensions` (or `@REAL@ setup --guide extensions`) turns one on.
+- A rule that was missed once can get a reminder, which stops the command it's about the next time, so the agent reads the rule first.
+- `wiki open` lists what is waiting on someone or on a date, across every wiki.
+- A session in a folder that isn't a repository, such as one folder per ticket, asks once which wiki it belongs to, and `wiki workflows` keeps the answer.
+- `wiki harvest` copies an agent's own memory notes into the wikis, team skills in `skills/` reach everyone who syncs, and delegation hands busywork to cheaper models.
+- `wiki mcp` reaches the wikis from the desktop app's Chat tab, and the separate `relay` tool (llm-relay) works with Microsoft Copilot Cowork.
 
 ## Finish
 
