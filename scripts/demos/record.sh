@@ -15,9 +15,13 @@
 #   plugins and MCP servers aren't loaded. It signs in once, there: the first run says how.
 # - This checkout as its only plugin (--plugin-dir), no MCP servers (--strict-mcp-config).
 # - The demo sandbox's wikis: WIKIS_DIR and XDG_* point into it, and it starts in the
-#   sandbox's code/harbor-api. The `wiki` command it is given runs with the sandbox as HOME.
+#   sandbox's code/harbor-api. The sandbox is settled: every note compiled, and `wiki` on
+#   the PATH is the plugin's own command, as on a machine set up with the plugin, so the
+#   session hook tells the agent to run `wiki` and has nothing to offer to set up.
 # - Read, Grep, Glob, and Bash for the wiki command alone; anything else is refused
 #   (--permission-mode dontAsk). No edits, no web.
+# An answer isn't saved when the agent was refused a tool call (each refused command is
+# printed), when it says it couldn't run something, or when it offers to set wiki up.
 # Before any question, `wiki start` and `wiki status` run as the agent's would, and the
 # recording stops if either names anything outside the sandbox. Afterwards each answer is
 # checked for your home folder, user name, git email, this checkout's path and the names of
@@ -41,7 +45,7 @@ names=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --dry-run) dry=yes ;;
-    -h | --help) sed -n '2,27p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h | --help) sed -n '2,32p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     -*) printf 'error: no option %s. Run: scripts/demos/record.sh --help\n' "$1" >&2; exit 2 ;;
     *) names[${#names[@]}]="$1" ;;
   esac
@@ -77,10 +81,30 @@ trap 'rm -rf "$T0"' EXIT
 S="$(cd "$T0" && pwd -P)/sandbox"
 "$HERE/build.sh" --sandbox "$S" >/dev/null || { echo "error: the demo sandbox didn't build" >&2; exit 1; }
 SH="$S/home"
-# The wiki command the agent is given: the sandbox is its HOME, so what it prints says ~,
+# The wiki command for the checks below: the sandbox is its HOME, so what it prints says ~,
 # and nothing it reads is yours.
 printf '#!/bin/sh\nHOME=%s exec %s "$@"\n' "$SH" "$REPO/wiki.sh" > "$S/bin/wiki"
 chmod +x "$S/bin/wiki"
+
+# Settled, as a wiki is between sessions: the notes the tour and the fixtures left waiting
+# are logged as compiled, so no answer ends on them.
+for w in harbor-api billing global; do
+  (cd "$SH/code/harbor-api" && "$S/bin/wiki" pending "$w" 2>/dev/null) | sed -n 's/^\(raw\/[^ ]*\.md\).*/\1/p' | while IFS= read -r f; do
+    t="${f##*/}"; t="${t%.md}"; t="${t#????-??-??-??????-}"
+    HOME="$SH" WIKIS_DIR="$SH/wikis" XDG_CONFIG_HOME="$SH/.config" XDG_STATE_HOME="$SH/.state" LLM_WIKI_NO_GO=1 \
+      "$REPO/wiki.sh" log "$w" ingest "$t" --source "$f" >/dev/null
+  done
+done
+(HOME="$SH" WIKIS_DIR="$SH/wikis" XDG_CONFIG_HOME="$SH/.config" XDG_STATE_HOME="$SH/.state" LLM_WIKI_NO_GO=1 \
+  "$REPO/wiki.sh" sync harbor-api -m "harbor-api: compile" >/dev/null 2>&1) || true
+
+# The agent's `wiki`: the plugin's own command. Its session hook writes it under the plugin's
+# data folder, and tells the agent to run plain `wiki` only when `wiki` on the PATH is that
+# file. Otherwise it gives the full path, which the allow rule doesn't match, and offers to
+# run `wiki link`. A run before this one wrote it, in the demo's Claude Code folder.
+SHIM=""
+for f in "$CFG"/plugins/data/*/bin/wiki; do [ ! -x "$f" ] || SHIM="$f"; done
+[ -z "$SHIM" ] || ln -sf "$SHIM" "$S/bin/wiki"
 
 # agent_env <command>...: run a command in the environment the agent gets.
 agent_env() {
@@ -105,10 +129,10 @@ tidy() { LC_ALL=C sed "s#$SH#~#g; s#$S#~#g" "$1"; }
 
 # The check before any question: what the agent will read first names the sandbox alone.
 echo "The sandbox is built. Checking what the agent will see first."
-(cd "$SH/code/harbor-api" && agent_env wiki start && agent_env wiki status) > "$T0/first.raw" 2>&1
+(cd "$SH/code/harbor-api" && agent_env "$S/bin/wiki" start && agent_env "$S/bin/wiki" status) > "$T0/first.raw" 2>&1
 tidy "$T0/first.raw" > "$T0/first"
 bad="$(leaks "$T0/first")"
-wikis="$(agent_env wiki list --names 2>/dev/null | sort | tr '\n' ' ')"
+wikis="$(agent_env "$S/bin/wiki" list --names 2>/dev/null | sort | tr '\n' ' ')"
 if [ -n "$bad" ] || [ "$wikis" != "billing global harbor-api " ]; then
   echo "error: stopped before asking anything. What the agent would read first isn't the sandbox alone:" >&2
   [ -z "$bad" ] || printf '  %s\n' "$bad" >&2
@@ -116,15 +140,28 @@ if [ -n "$bad" ] || [ "$wikis" != "billing global harbor-api " ]; then
   exit 1
 fi
 echo "ok: wiki start and wiki status name only billing, global and harbor-api, in the sandbox."
+pend="$(cd "$SH/code/harbor-api" && agent_env "$S/bin/wiki" pending 2>/dev/null | grep -v 'nothing waiting' || true)"
+if [ -n "$pend" ]; then echo "error: notes still wait to be compiled: $pend" >&2; exit 1; fi
+echo "ok: no notes wait to be compiled."
+if [ -n "$SHIM" ]; then
+  echo "ok: wiki on the agent's PATH is the plugin's own command."
+else
+  echo "note: the plugin hasn't written its wiki command in the demo's Claude Code folder yet, so this"
+  echo "      run's agent is told a full path and may offer to set wiki up. If an answer isn't saved"
+  echo "      for that, run this again: the next run finds it."
+fi
 
 mkdir -p "$OUT"
 status=0
 for n in "${names[@]}"; do
   q="$(question "$n")"
-  set -- claude -p "$q" --model "$MODEL" --plugin-dir "$REPO" --strict-mcp-config \
-    --tools "Read,Grep,Glob,Bash" --allowedTools "Read" "Grep" "Glob" "Bash(wiki:*)" "Bash(wiki *)" \
+  # Bash(wiki *) matches `wiki` with or without arguments. Bash(*/bin/wiki *) is the full
+  # path the hook gives when it can't say `wiki`: an answer that needed it is still refused
+  # below, for offering to set wiki up, but its numbers come from the real command.
+  set -- claude -p "$q" --model "$MODEL" --output-format json --plugin-dir "$REPO" --strict-mcp-config \
+    --tools "Read,Grep,Glob,Bash" --allowedTools "Read" "Grep" "Glob" "Bash(wiki *)" "Bash(*/bin/wiki *)" \
     --permission-mode dontAsk --add-dir "$SH/wikis" --no-session-persistence
-  shown="cd ~/code/harbor-api && claude -p \"$q\" --model $MODEL --plugin-dir <this checkout> --strict-mcp-config --tools \"Read,Grep,Glob,Bash\" --allowedTools Read Grep Glob \"Bash(wiki:*)\" \"Bash(wiki *)\" --permission-mode dontAsk --add-dir ~/wikis --no-session-persistence"
+  shown="cd ~/code/harbor-api && claude -p \"$q\" --model $MODEL --output-format json --plugin-dir <this checkout> --strict-mcp-config --tools \"Read,Grep,Glob,Bash\" --allowedTools Read Grep Glob \"Bash(wiki *)\" \"Bash(*/bin/wiki *)\" --permission-mode dontAsk --add-dir ~/wikis --no-session-persistence"
   if [ "$dry" = yes ]; then
     printf '\n%s: %s\n  %s\n  with CLAUDE_CONFIG_DIR=%s\n' "$n" "$q" "$shown" "$CFG"
     continue
@@ -143,7 +180,41 @@ for n in "${names[@]}"; do
     status=1
     continue
   fi
-  tidy "$T0/$n.raw" > "$T0/$n.body"
+  # The JSON's result is the answer, and its permission_denials each tool call refused.
+  if ! python3 - "$T0/$n.raw" "$T0/$n.text" "$T0/$n.denied" <<'PY'
+import json, sys
+raw, text, denied = sys.argv[1:4]
+try:
+    r = json.load(open(raw))
+except ValueError:
+    sys.exit(1)
+open(text, "w").write((r.get("result") or "").rstrip("\n") + "\n")
+with open(denied, "w") as f:
+    for d in r.get("permission_denials") or []:
+        i = d.get("tool_input") or {}
+        f.write("%s: %s\n" % (d.get("tool_name", "?"), i.get("command") or i.get("file_path") or json.dumps(i)))
+sys.exit(2 if r.get("is_error") else 0)
+PY
+  then
+    printf 'error: claude gave no usable answer to %s:\n' "$n" >&2
+    tidy "$T0/$n.raw" | sed 's/^/  /' | head -n 10 >&2
+    status=1
+    continue
+  fi
+  if [ -s "$T0/$n.denied" ]; then
+    printf 'error: not saved: the agent was refused these on %s. Allow them, or change what it is told:\n' "$n" >&2
+    tidy "$T0/$n.denied" | sed 's/^/  /' >&2
+    status=1
+    continue
+  fi
+  tidy "$T0/$n.text" > "$T0/$n.body"
+  said="$(grep -iE "denied|couldn.t run|can.t run|cannot run|not permitted|wiki link|isn.t on your PATH" "$T0/$n.body" | head -n 3)"
+  if [ -n "$said" ]; then
+    printf 'error: not saved: the answer to %s says something couldn'"'"'t run or offers to set wiki up:\n' "$n" >&2
+    printf '%s\n' "$said" | sed 's/^/  /' >&2
+    status=1
+    continue
+  fi
   bad="$(leaks "$T0/$n.body")"
   if [ -n "$bad" ]; then
     printf 'error: not saved: the answer to %s holds something of yours:\n' "$n" >&2
