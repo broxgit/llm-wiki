@@ -147,25 +147,40 @@ tidy() { LC_ALL=C sed "s#$SH#~#g; s#$S#~#g" "$1"; }
 # The check before any question: what the agent will read first names the sandbox alone.
 echo "The sandbox is built. Checking what the agent will see first."
 # Three things: wiki start and wiki status, run by the agent's own wiki command, and what
-# the plugin's session hook hands the agent, run as claude runs it.
+# the plugin's session hook hands the agent, run as claude runs it. They run twice: once
+# with your HOME, as the agent's will, and once with the sandbox as HOME, which can't reach
+# anything of yours. Any difference between the two, once the plugin's data folder is
+# written alike, is something your HOME brought in, whatever it is called, and stops the
+# recording. The name check below can't tell a wiki called llm-wiki from the product's own
+# name, which the hook prints, so a name that the sandbox-only run prints too is left out
+# of it: the comparison, the `wiki list` check and the path checks still cover that wiki.
 pdata="${SHIM%/bin/wiki}"
 [ -n "$SHIM" ] || pdata="$T0/plugin-data"
-{
-  (cd "$SH/code/harbor-api" && agent_env "$S/bin/wiki" start && agent_env "$S/bin/wiki" status)
-  printf '{"session_id":"record-check","cwd":"%s","hook_event_name":"SessionStart","source":"startup"}' "$SH/code/harbor-api" \
-    | (cd "$SH/code/harbor-api" && agent_env CLAUDE_PLUGIN_ROOT="$REPO" CLAUDE_PLUGIN_DATA="$pdata" bash "$REPO/hooks/session-start.sh") \
-    | python3 -c 'import json, sys; print(json.load(sys.stdin)["hookSpecificOutput"]["additionalContext"])'
-} > "$T0/first.raw" 2>&1
-tidy "$T0/first.raw" > "$T0/first"
+# precheck <home>: the three, as the agent would see them with that HOME, tidied.
+precheck() {
+  {
+    (cd "$SH/code/harbor-api" && agent_env HOME="$1" "$S/bin/wiki" start && agent_env HOME="$1" "$S/bin/wiki" status)
+    printf '{"session_id":"record-check","cwd":"%s","hook_event_name":"SessionStart","source":"startup"}' "$SH/code/harbor-api" \
+      | (cd "$SH/code/harbor-api" && agent_env HOME="$1" CLAUDE_PLUGIN_ROOT="$REPO" CLAUDE_PLUGIN_DATA="$pdata" bash "$REPO/hooks/session-start.sh") \
+      | python3 -c 'import json, sys; print(json.load(sys.stdin)["hookSpecificOutput"]["additionalContext"])'
+  } 2>&1 | tidy /dev/stdin | LC_ALL=C sed "s#$pdata#<plugin data>#g; s#~${pdata#"$REAL_HOME"}#<plugin data>#g"
+}
+precheck "$REAL_HOME" > "$T0/first"
+precheck "$SH" > "$T0/baseline"
+kept=""
+for w in $REAL_WIKIS; do grep -qw -- "$w" "$T0/baseline" || kept="$kept $w"; done
+REAL_WIKIS="$kept"
 bad="$(leaks "$T0/first")"
+diffs="$(diff "$T0/baseline" "$T0/first" | grep '^[<>]' | head -n 6)"
 wikis="$(agent_env "$S/bin/wiki" list --names 2>/dev/null | sort | tr '\n' ' ')"
-if [ -n "$bad" ] || [ "$wikis" != "billing global harbor-api " ]; then
+if [ -n "$bad" ] || [ -n "$diffs" ] || [ "$wikis" != "billing global harbor-api " ]; then
   echo "error: stopped before asking anything. What the agent would read first isn't the sandbox alone:" >&2
   [ -z "$bad" ] || printf '  %s\n' "$bad" >&2
+  [ -z "$diffs" ] || { echo "  with your HOME it differs from the sandbox's own (> is yours):"; printf '%s\n' "$diffs" | sed 's/^/    /'; } >&2
   [ "$wikis" = "billing global harbor-api " ] || echo "  the wikis it would see: $wikis" >&2
   exit 1
 fi
-echo "ok: wiki start, wiki status and the session hook name only billing, global and harbor-api, in the sandbox."
+echo "ok: wiki start, wiki status and the session hook name only billing, global and harbor-api, and read the same with your HOME as with the sandbox's."
 pend="$(cd "$SH/code/harbor-api" && agent_env "$S/bin/wiki" pending 2>/dev/null | grep -v 'nothing waiting' || true)"
 if [ -n "$pend" ]; then echo "error: notes still wait to be compiled: $pend" >&2; exit 1; fi
 echo "ok: no notes wait to be compiled."
