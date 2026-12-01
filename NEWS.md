@@ -5,6 +5,12 @@ What's new in llm-wiki outside the handbook, written for the person using it. Ha
 Format: one `## YYYY-MM-DD: title` section per entry, newest first. The date is the day the entry is written, in UTC, and several entries can share a day. Each title is different. Under it, one line starting `- ` for each change a user would notice, four at most, and nothing else. Leave out what they wouldn't notice: the pull request has that. Add a `- Do:` line only when there is something for them to do. `wiki update` prints these as they are, so a long entry is a long update.
 
 
+## 2026-12-01: A stopped background compile takes its whole agent with it
+
+- An agent that ignores being asked to stop, and anything it started, is killed two seconds later, when its time runs out or its run is stopped.
+- A stopped run frees the compile lock only once its agent is gone, so no session compiles beside an agent still writing.
+- `LLM_WIKI_COMPILE_TIMEOUT` takes a whole number of seconds from 1 to 1799. Another value is refused, where it used to turn the limit off.
+
 ## 2026-12-01: A downloaded helper runs only while it is the one that was checked
 
 - A downloaded helper that changed after it was checked, or that `wiki helper fetch` never fetched, isn't run: the built-in code answers.

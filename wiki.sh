@@ -2590,6 +2590,9 @@ EOF2
       elif [ -z "$hinted" ] && compile_auto_on && ! compile_agent_runs; then
         hinted=1
         echo "Background compile is on, but $(compile_agent | awk '{ print $1 }') can't be run from this shell, so it didn't start. Tell the user once: this tool's sandbox may be refusing it."
+      elif [ -z "$hinted" ] && compile_auto_on && ! compile_limit_ok; then
+        hinted=1
+        echo "Background compile is on, but $COMPILE_LIMIT_BAD, so it didn't start. Tell the user once: set it to such a number, or unset it for 20 minutes."
       fi
     fi
   done 3<<EOF2
@@ -3628,8 +3631,11 @@ lock_free_mine() {
 # lock_free_run <wiki root> <pid>: free the lock if it still names this background run,
 # inside lock_write. For a run that stopped before it could take up the lock taken for it.
 lock_free_run() {
+  local by
   case "$(head -n 1 "$1/.compile-lock" 2>/dev/null || true)" in held\ *) ;; *) return 0 ;; esac
-  [ "$(lock_field "$(lock_by "$1")" 4)" = "$2" ] || return 0
+  # A background run's, by kind as well as number: both callers free only a lock taken for one.
+  by="$(lock_by "$1")"
+  [ "$(lock_field "$by" 1)" = background ] && [ "$(lock_field "$by" 4)" = "$2" ] || return 0
   printf 'free\n' 2>/dev/null > "$1/.compile-lock" || true
 }
 
@@ -3720,6 +3726,15 @@ COMPILE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/llm-wiki/compile"
 COMPILE_SUBCOMMANDS="pending find capture index log"
 
 compile_get() { sed -n "s/^$1=//p" "$COMPILE_FILE" 2>/dev/null | head -n 1; }
+# compile_limit_ok: whether LLM_WIKI_COMPILE_TIMEOUT, the seconds a run gets, is one it can
+# have: unset or empty for 20 minutes, or a whole number from 1 to 1799. A value sleep
+# couldn't read turned the limit off without a word, and one of 1800 or more let a run go on
+# writing after its lock, stale at 30 minutes, could be taken by another session.
+compile_limit_ok() {
+  local v="${LLM_WIKI_COMPILE_TIMEOUT:-1200}"
+  case "$v" in [1-9] | [1-9][0-9] | [1-9][0-9][0-9] | [1-9][0-9][0-9][0-9]) [ "$v" -lt 1800 ] ;; *) return 1 ;; esac
+}
+COMPILE_LIMIT_BAD="LLM_WIKI_COMPILE_TIMEOUT isn't a whole number of seconds from 1 to 1799"
 compile_auto_on() { [ "$(compile_get auto)" = on ]; }
 compile_agent() { local a; a="$(compile_get agent)"; printf '%s' "${a:-claude}"; }
 
@@ -3812,11 +3827,152 @@ EOF2
         --allowedTools Read Glob Grep Edit Write "${rules[@]}")
 }
 
-# kill_tree <pid>: a process and everything it started.
+# kill_tree <pid> [<its parent>]: stop a process and everything it started, and return once
+# they are gone. The whole tree is read first and asked to stop all at once, parents first:
+# asked one by one from the bottom up, a parent could start more before its own turn. What is
+# still there after about two seconds is read again, with anything it started since, and
+# killed outright, then waited for a second more at most, so a process the system can't end
+# at once doesn't hold the caller for ever. Given its parent, the process is stopped only
+# while it is still that one's child, since its number may have gone to another process once
+# it ended. Each process is known by its number with its start time or its parent, so the kill
+# passes over a number given to another process since. ps reads the tree in one go. Where it
+# can't list every process, pgrep walks it, and with neither only the process itself is
+# stopped. A read that fails counts as finding the processes still there, never as finding
+# them gone: that way the kill is never skipped. Nothing in it can end a caller under set -e:
+# an exit trap that calls it still frees its lock.
 kill_tree() {
+  local table snap left pids i=0
+  case "${1:-}" in '' | *[!0-9]* | 0* | 1) return 0 ;; esac
+  table="$(kt_table)"
+  if [ -z "$table" ] || ! snap="$(printf '%s\n' "$table" | KT_ROOT="$1" KT_PARENT="${2:-}" kt_walk)"; then
+    snap="$(kt_pgrep "$1" || true)"
+  fi
+  [ -n "$snap" ] || return 0
+  pids="$(kt_pids "$snap")"
+  # shellcheck disable=SC2086 # process numbers, one word each
+  kill -TERM $pids 2>/dev/null || true
+  # shellcheck disable=SC2086
+  while kt_alive "$i" "$snap" $pids; do
+    [ "$i" -lt 20 ] || break
+    sleep 0.1 2>/dev/null || true
+    i=$((i + 1))
+  done
+  [ "$i" -ge 20 ] || return 0
+  left="$(kt_left "$snap")" || left="$(kt_left_by_number "$snap" || true)"
+  snap="$left"
+  [ -n "$snap" ] || return 0
+  pids="$(kt_pids "$snap")"
+  # shellcheck disable=SC2086
+  kill -KILL $pids 2>/dev/null || true
+  i=0
+  # shellcheck disable=SC2086
+  while [ "$i" -lt 10 ] && kt_alive "$i" "$snap" $pids; do
+    sleep 0.1 2>/dev/null || true
+    i=$((i + 1))
+  done
+  return 0
+}
+# kt_alive <poll> <snapshot> <pid>...: whether any of the snapshot's processes is still there.
+# kill -0 is the shell's own, so most polls cost no process, but it counts a process that has
+# ended and waits for its parent to collect it, so at a few polls ps is asked as well. A read
+# of ps that fails leaves the answer to kill -0: still there.
+kt_alive() {
+  local i="$1" snap="$2" p any="" out
+  shift 2
+  for p in "$@"; do ! kill -0 "$p" 2>/dev/null || { any=1; break; }; done
+  [ -n "$any" ] || return 1
+  case "$i" in 3 | 8 | 13 | 18) ;; *) return 0 ;; esac
+  out="$(kt_left "$snap")" || return 0
+  [ -n "$out" ]
+}
+# kt_table: every process as "<pid> <parent> <state> <start>", the start in five words, or
+# nothing where ps can't list them all. In UTC, so a change of summer time between two reads
+# doesn't move a start.
+kt_table() { LC_ALL=C TZ=UTC ps -A -o pid= -o ppid= -o stat= -o lstart= 2>/dev/null || true; }
+# kt_walk: reads kt_table's lines and prints "<pid> <parent> <start>" lines, parents before
+# children, each process once, never 0 or 1. With KT_ROOT: it and all it started, or nothing
+# if it is gone or, with KT_PARENT set, is no longer KT_PARENT's child. Without, lines of that
+# form put first, each after an "S": those of them still there as the same process, and all
+# they started. The same process has the same number and a start within two seconds: Linux
+# works a start out from the boot time, which can move by a second between two reads. The
+# starts are compared as seconds of the day, round midnight, so no date is worked out: a
+# number used again would have to start a whole number of days later to the second. A line
+# from pgrep, with no start, is matched by number. The snapshot comes in on standard input, not in
+# the environment, which a wide tree could fill. A line that doesn't start with two numbers is
+# passed over, and one that has ended and waits for its parent to collect it counts as gone.
+kt_walk() {
+  LC_ALL=C awk '
+    function sod(t, a) { if (t !~ /^[0-9]+:[0-9]+:[0-9]+$/) return ""; split(t, a, ":"); return a[1] * 3600 + a[2] * 60 + a[3] }
+    $1 == "S" { if ($2 ~ /^[0-9]+$/) { n++; sp[n] = $2; ss[n] = sod($7) }; next }
+    $1 !~ /^[0-9]+$/ || $2 !~ /^[0-9]+$/ || $1 + 0 <= 1 { next }
+    { par[$1] = $2; st[$1] = $3; start[$1] = $4 " " $5 " " $6 " " $7 " " $8; ts[$1] = sod($7); kids[$2] = kids[$2] " " $1 }
+    END {
+      r = ENVIRON["KT_ROOT"]
+      if (r != "") {
+        want = ENVIRON["KT_PARENT"]
+        if (!(r in par) || st[r] ~ /^Z/ || (want != "" && par[r] != want)) exit
+        q[++t] = r; seen[r] = 1
+      } else {
+        for (i = 1; i <= n; i++) {
+          p = sp[i]
+          if (!(p in par) || st[p] ~ /^Z/ || (p in seen)) continue
+          if (ss[i] != "" && ts[p] != "") { d = (ts[p] - ss[i]) % 86400; if (d < 0) d += 86400; if (d > 2 && d < 86398) continue }
+          q[++t] = p; seen[p] = 1
+        }
+      }
+      for (h = 1; h <= t; h++) {
+        m = split(kids[q[h]], c, " ")
+        for (j = 1; j <= m; j++) if (!(c[j] in seen) && st[c[j]] !~ /^Z/) { seen[c[j]] = 1; q[++t] = c[j] }
+      }
+      for (h = 1; h <= t; h++) print q[h] " " par[q[h]] " " start[q[h]]
+    }'
+}
+# kt_pgrep <pid>: kill_tree's tree without ps, as "<pid> -" lines, parents first.
+kt_pgrep() {
   local c
-  for c in $(pgrep -P "$1" 2>/dev/null || true); do kill_tree "$c"; done
-  kill "$1" 2>/dev/null || true
+  case "${1:-}" in '' | *[!0-9]* | 0* | 1) return 0 ;; esac
+  kill -0 "$1" 2>/dev/null || return 0
+  printf '%s -\n' "$1"
+  for c in $(pgrep -P "$1" 2>/dev/null || true); do kt_pgrep "$c"; done
+}
+# kt_left <snapshot>: the processes of a kill_tree snapshot still there, and all they started.
+# Without ps, by number. Fails when the read does, which callers take as "still there".
+kt_left() {
+  local table nl=$'\n' mark
+  table="$(kt_table)"
+  [ -n "$table" ] || { kt_left_by_number "$1"; return; }
+  # The snapshot's lines are marked by the shell itself, with no command, loop or temporary
+  # file that could fail and leave them out: the walk would then answer "all gone". An
+  # empty snapshot gives one bare "S", which the walk passes over.
+  mark="${nl}S "
+  { printf 'S %s\n' "${1//$nl/$mark}" && printf '%s\n' "$table"; } | KT_ROOT="" kt_walk
+}
+# kt_pids <snapshot>: its process numbers, on one line. In the shell alone, as is the walk by
+# number below, so a kill falls back to them even where awk fails.
+kt_pids() {
+  local p rest out=""
+  while read -r p rest; do [ -z "$p" ] || out="$out$p "; done <<EOF
+$1
+EOF
+  printf '%s' "$out"
+}
+# kt_left_by_number <snapshot>: those of its processes kill -0 finds, and all they started by
+# pgrep, once each.
+kt_left_by_number() {
+  local p q rest seen=" "
+  for p in $(kt_pids "$1"); do
+    # A member already found under another is walked once.
+    case "$seen" in *" $p "*) continue ;; esac
+    while read -r q rest; do
+      case "$seen" in *" $q "*) continue ;; esac
+      [ -n "$q" ] || continue
+      seen="$seen$q "
+      printf '%s -\n' "$q"
+    done <<EOF
+$(kt_pgrep "$p")
+EOF
+  done
+  return 0
 }
 
 # note_age_hours <file>: hours since a note named from the clock was captured, or nothing.
@@ -3895,16 +4051,30 @@ COMPILE_ROOT=""
 COMPILE_TOKEN=""
 COMPILE_AGENT_PID=""
 COMPILE_WATCH_PID=""
-# compile_run_exit: how a run ends, killed or not. The agent it started and the time limit's
-# watchdog are stopped first: a run that was killed left both going, with the lock free, so
-# a session could compile beside an agent that was still writing. Then the lock is freed, if
-# it is still this run's.
+# compile_run_exit: how a run ends, killed or not. The time limit's watchdog and the agent it
+# started are stopped first: a run that was killed left both going, with the lock free, so
+# a session could compile beside an agent that was still writing. kill_tree returns only once
+# the agent and all it started are gone, killed outright if they ignored the request to stop,
+# so an agent that ignores it no longer writes on after the lock is free. A watchdog whose time
+# ran out ignores the request to stop and is waited for until its own kill is done. Signals are
+# ignored from the start here: a second one, as a second Ctrl-C, ended the shell before the
+# kill, with the lock then free. Then the lock is freed if it is this run's: by its token once
+# the run has it, and before that, while the run waits, only if it names this process, which no
+# other run's lock can.
 compile_run_exit() {
-  [ -z "$COMPILE_AGENT_PID" ] || kill_tree "$COMPILE_AGENT_PID"
-  [ -z "$COMPILE_WATCH_PID" ] || kill_tree "$COMPILE_WATCH_PID"
+  trap '' INT TERM HUP
+  if [ -n "$COMPILE_WATCH_PID" ]; then
+    kill "$COMPILE_WATCH_PID" 2>/dev/null || true
+    wait "$COMPILE_WATCH_PID" 2>/dev/null || true
+  fi
+  [ -z "$COMPILE_AGENT_PID" ] || kill_tree "$COMPILE_AGENT_PID" "$$" || true
   COMPILE_AGENT_PID=""
   COMPILE_WATCH_PID=""
-  [ -z "$COMPILE_ROOT" ] || lock_write "$COMPILE_ROOT" lock_free_mine "$COMPILE_ROOT" "$COMPILE_TOKEN" || true
+  if [ -n "$COMPILE_ROOT" ] && [ -n "$COMPILE_TOKEN" ]; then
+    lock_write "$COMPILE_ROOT" lock_free_mine "$COMPILE_ROOT" "$COMPILE_TOKEN" || true
+  elif [ -n "$COMPILE_ROOT" ]; then
+    lock_write "$COMPILE_ROOT" lock_free_run "$COMPILE_ROOT" "$$" || true
+  fi
   COMPILE_ROOT=""
 }
 # compile_wait_lock <wiki root>: wait until the lock names this process, and keep its token
@@ -3928,11 +4098,11 @@ compile_wait_lock() {
   COMPILE_TOKEN="$(printf '%s' "$line" | awk '{ print $2 }')"
 }
 compile_run() {
-  local root="$1" name n left start secs rc=0 result out oldest limit before after f last="" nl=$'\n' synced
+  local root="$1" name n left start secs rc=0 result out oldest limit before after f last="" nl=$'\n' synced timed
   name="${root##*/}"
-  compile_wait_lock "$root"
   COMPILE_ROOT="$root"
   trap compile_run_exit EXIT
+  compile_wait_lock "$root"
   before="$(pending_files "$root")"
   n="$(printf '%s' "$before" | grep -c . || true)"
   oldest="$(note_age_hours "$(printf '%s\n' "$before" | head -n 1)")"
@@ -3956,15 +4126,33 @@ compile_run() {
   start="$(date -u +%s)"
   compile_agent_run "$root" "$name" > "$out" 2>&1 &
   COMPILE_AGENT_PID=$!
-  # Only a sleep that ran its full time is a timeout. Calling the limit off stops the
-  # sleep first, and with ";" the lines after it could still run before they were stopped.
-  ( sleep "$limit" && : > "$out.timeout" && kill_tree "$COMPILE_AGENT_PID" ) >/dev/null 2>&1 &
+  # The watchdog has with_limit's shape: it sleeps in the background and waits, so a signal
+  # reaches it at once and it takes its sleep with it, and it ends with status 0 when stopped,
+  # so stopping it prints no "Terminated". Only a sleep that ran its full time is a timeout.
+  # From then on it ignores being stopped, by a signal or a terminal that closes: stopped in
+  # the middle of its kill, it left what ignored its own request running, with the agent's
+  # shell already gone and nothing left to find them by. kill_tree kills such processes
+  # outright, so the wait below ends. Stopped before its sleep's number is kept, it takes the
+  # sleep by $!, which until then is the agent's.
+  (
+    sl=""
+    trap 'w="${sl:-${!:-}}"; [ -z "$w" ] || [ "$w" = "$COMPILE_AGENT_PID" ] || kill "$w" 2>/dev/null || true; exit 0' INT TERM HUP
+    sleep "$limit" & sl=$!
+    wait "$sl" || exit 0
+    trap '' INT TERM HUP
+    # The kill happens even where the marker can't be written: the run is then a failure.
+    true > "$out.timeout" 2>/dev/null || true
+    kill_tree "$COMPILE_AGENT_PID" "$$" || true
+  ) >/dev/null 2>&1 &
   COMPILE_WATCH_PID=$!
-  # Disowned, so stopping it below doesn't print "Terminated".
-  disown "$COMPILE_WATCH_PID" 2>/dev/null || true
   wait "$COMPILE_AGENT_PID" || rc=$?
   COMPILE_AGENT_PID=""
-  kill_tree "$COMPILE_WATCH_PID"
+  # Once the time has run out, the watchdog is let finish, so what the agent started and
+  # left behind is killed too. Otherwise it is stopped, and one whose time ran out just now
+  # ignores that and finishes all the same. Either way it is waited for, so no timeout marker
+  # can be written after the look for one below.
+  [ -f "$out.timeout" ] || kill "$COMPILE_WATCH_PID" 2>/dev/null || true
+  wait "$COMPILE_WATCH_PID" 2>/dev/null || true
   COMPILE_WATCH_PID=""
   secs=$(( $(date -u +%s) - start ))
   # Only the notes that were waiting at the start count as left. One captured while
@@ -3977,8 +4165,11 @@ compile_run() {
   done <<EOF
 $before
 EOF
-  if [ -f "$out.timeout" ]; then
-    rm -f "$out.timeout"
+  timed=0
+  if [ -f "$out.timeout" ]; then rm -f "$out.timeout"; timed=1; fi
+  # A run that ended well just as the time ran out, with every note compiled, ended well.
+  [ "$rc" -ne 0 ] || [ "$left" -ne 0 ] || timed=0
+  if [ "$timed" = 1 ]; then
     result=timeout
   elif [ "$rc" -ne 0 ]; then
     result=failed
@@ -4027,6 +4218,7 @@ compile_background() {
   [ "${n:-0}" -gt 0 ] || return 1
   compile_agent_ready || return 1
   compile_agent_runs || return 1
+  compile_limit_ok || return 1
   [ -z "$(lock_holder "$root")" ] || return 1
   # The run is started first, so the lock can name its process in the write that takes it.
   # It waits until the lock is its own, and is stopped if the take fails. nohup runs the
@@ -4060,10 +4252,18 @@ cmd_compile() {
       *) [ -z "$wiki" ] || die_usage "compile takes one wiki"; wiki="$1"; shift ;;
     esac
   done
+  # The time limit is checked before anything is started or taken.
+  case "$wiki" in
+    on | off | '') ;;
+    *) compile_limit_ok || die "$COMPILE_LIMIT_BAD, so nothing was started: a run has to end inside the 30 minutes the compile lock lasts. Do: set it to such a number, or unset it for 20 minutes" ;;
+  esac
   # A background run does nothing before the lock is its own: not the inbox, and not the
-  # links, which the dispatch leaves to it for this.
+  # links, which the dispatch leaves to it for this. Its cleanup is armed before it waits,
+  # so a run killed once the lock names it, before it reaches its agent, still frees it.
   if [ "$locked" = 1 ]; then
     root="$(wiki_root "$wiki")"
+    COMPILE_ROOT="$root"
+    trap compile_run_exit EXIT
     compile_wait_lock "$root"
     links_off_all "$WIKIS_DIR"
   fi
@@ -4122,8 +4322,12 @@ cmd_compile() {
     echo "compiling: $n note(s) in $(tilde "$root"), in the background. See how it went with: $WIKI_CMD compile"
     return 0
   fi
-  # $$ is this process in the substitution too: the one that runs compile_run below.
-  out="$(LLM_WIKI_LOCK_KIND=background LLM_WIKI_LOCK_PID=$$ cmd_lock "$root" 2>&1)" || { echo "$out"; exit 1; }
+  # $$ is this process in the substitution too: the one that runs compile_run below. The
+  # cleanup is armed first, so one killed just after the take frees what it took. A take that
+  # is refused took nothing, so the cleanup is told to leave the lock alone.
+  COMPILE_ROOT="$root"
+  trap compile_run_exit EXIT
+  out="$(LLM_WIKI_LOCK_KIND=background LLM_WIKI_LOCK_PID=$$ cmd_lock "$root" 2>&1)" || { COMPILE_ROOT=""; echo "$out"; exit 1; }
   export LLM_WIKI_BACKGROUND=1
   compile_run "$root" || exit 1
 }
@@ -4372,29 +4576,42 @@ remote_env() {
 # stop it after that long. 124 when it was stopped. The output goes to a file because a
 # watchdog inside $( ) doesn't return until every child has let go of the pipe.
 with_limit() {
-  local limit="$1" out="$2" pid wd rc=0
+  local limit="$1" out="$2" pid wd rc=0 me
   shift 2
   rm -f "$out.timeout"
+  # This shell's own process, which the command's parent is: kill_tree stops the command
+  # only while it still is. $$ is the script's in a subshell, and bash 3.2 has no BASHPID, so
+  # one there would be the environment's: sh, made by exec in place of the substitution's own
+  # process, says its parent instead. Anything but a number is no parent to check.
+  me=""
+  if [ "${BASH_VERSINFO[0]}" -ge 4 ]; then me="$BASHPID"; else me="$(exec sh -c 'echo "$PPID"' 2>/dev/null || true)"; fi
+  case "$me" in '' | *[!0-9]*) me="" ;; esac
   # Without set -e: what runs here reads a command's exit code itself, as track_remote
   # does with ls-remote's, and in a background shell a failing command would end it first.
   ( set +e; "$@" ) > "$out" 2>&1 </dev/null &
   pid=$!
   # The watchdog sleeps in the background and waits, so a signal reaches it at once and it
   # takes its sleep with it: nothing is left to wake later and stop a process that has since
-  # been given the same number. Only a sleep that ran its full time is a timeout. What is
-  # still there two seconds after being asked to stop is stopped without asking.
+  # been given the same number. Only a sleep that ran its full time is a timeout. kill_tree
+  # stops what is still there two seconds after being asked to without asking, the command's
+  # children too. Once the time has run out it ignores being stopped, as compile_run's does,
+  # and stopped before its sleep's number is kept, it takes the sleep by $!.
   (
-    trap 'kill "$sl" 2>/dev/null; exit 0' TERM
+    sl=""
+    trap 'w="${sl:-${!:-}}"; [ -z "$w" ] || [ "$w" = "$pid" ] || kill "$w" 2>/dev/null || true; exit 0' INT TERM HUP
     sleep "$limit" & sl=$!
     wait "$sl" || exit 0
-    : > "$out.timeout"
-    kill_tree "$pid"
-    sleep 2
-    kill -9 "$pid" 2>/dev/null
+    trap '' INT TERM HUP
+    # The kill happens even where the marker can't be written: the call then fails as itself.
+    true > "$out.timeout" 2>/dev/null || true
+    kill_tree "$pid" "$me" || true
   ) >/dev/null 2>&1 &
   wd=$!
   wait "$pid" 2>/dev/null || rc=$?
-  kill "$wd" 2>/dev/null || true
+  # Once the time has run out, the watchdog is let finish, so a child that ignored the
+  # request to stop is killed too: from then on it ignores being stopped. Otherwise it is
+  # stopped.
+  [ -f "$out.timeout" ] || kill "$wd" 2>/dev/null || true
   wait "$wd" 2>/dev/null || true
   # A command that ended well just as the time ran out ended well.
   if [ -f "$out.timeout" ]; then

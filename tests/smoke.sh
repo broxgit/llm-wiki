@@ -403,6 +403,15 @@ racy_met() { head -n 1 "$1/met" 2>/dev/null || echo 0; }
 racy_reset() { rm -rf "${1:?}/at" "${1:?}/met" "${1:?}/go"; }
 # outs <file>...: each file's text on one line, in brackets, for a failure's details.
 outs() { local f; for f in "$@"; do printf '%s: [%s] ' "${f##*/}" "$(tr '\n' ' ' < "$f" 2>&1)"; done; }
+# proc_gone <pid>: whether the process has ended. One that has ended and waits for its parent to
+# collect it counts as gone: it runs nothing more. Without ps, by kill -0.
+proc_gone() {
+  command -v ps >/dev/null 2>&1 || { ! kill -0 "$1" 2>/dev/null; return; }
+  case "$(ps -o stat= -p "$1" 2>/dev/null || true)" in '' | *Z*) return 0 ;; esac
+  return 1
+}
+# lk_reap <pid>...: kill outright those of a test's processes still going, after a check failed.
+lk_reap() { local p; for p in "$@"; do [ -z "$p" ] || proc_gone "$p" || kill -9 "$p" 2>/dev/null || true; done; }
 # tty_run <command...>: run it at a pseudo-terminal, as a person at a terminal would: standard
 # input, output and error, and /dev/tty, are a terminal 80 columns wide, with echo off. This
 # function's standard input is the answers, each line typed once the command asks: give </dev/null
@@ -2651,6 +2660,108 @@ expect "and the lock is freed then too" "free" cat "$BG/.compile-lock"
 mkdir -p "$T/nosleep" && printf '#!/bin/sh\nexit 1\n' > "$T/nosleep/sleep" && chmod +x "$T/nosleep/sleep"
 out="$(PATH="$T/nosleep:$PATH" "$W" compile bg 2>&1)"
 case "$out" in *"1 of 1 note(s)"*", ok."*) ok "a time limit that ends early stops nothing" ;; *) bad "a time limit that ends early stops nothing" "$out" ;; esac
+# A time limit that isn't a whole number of seconds from 1 to 1799 is refused before anything
+# starts. One sleep couldn't read turned the limit off without a word, and one of 30 minutes or
+# more outlasted the lock.
+BGN="$BG/raw/2026-01-01-000010-limit.md"
+printf 'Captured: 2026-01-01\n\nLimit.\n' > "$BGN"
+rm -f "$T/fake-prompt"
+n="$(grep -c ',bg,' "$BGR")"
+why=""
+for v in abc 0 1800 -5 1.5 99999; do
+  out="$(LLM_WIKI_COMPILE_TIMEOUT="$v" "$W" compile bg 2>&1)" && why="$why [$v: ran: $out]" || case "$out" in
+    "error: LLM_WIKI_COMPILE_TIMEOUT isn't a whole number of seconds from 1 to 1799, so nothing was started: "*"Do: "*) ;;
+    *) why="$why [$v: $out]" ;;
+  esac
+done
+[ -z "$why" ] && ok "a time limit of abc, 0, 1800, -5, 1.5 or 99999 seconds is refused, saying what to do" || bad "a time limit of abc, 0, 1800, -5, 1.5 or 99999 seconds is refused, saying what to do" "$why"
+out="$(LLM_WIKI_COMPILE_TIMEOUT=abc "$W" compile bg --background 2>&1)" && bad "in the background too" "$out" || case "$out" in *"LLM_WIKI_COMPILE_TIMEOUT isn't a whole number"*) ok "in the background too" ;; *) bad "in the background too" "$out" ;; esac
+check "and nothing was started: no agent ran, no run was recorded, and the lock is free" bash -c "[ ! -e '$T/fake-prompt' ] && [ \"\$(grep -c ',bg,' '$BGR')\" = '$n' ] && [ \"\$(head -n 1 '$BG/.compile-lock')\" = free ]"
+printf 'auto=on\nagent=%s\n' "$T/bin/fake-agent" > "$BGC"
+out="$(LLM_WIKI_COMPILE_TIMEOUT=abc "$W" start bg 2>&1)"
+case "$out" in *"Background compile is on, but LLM_WIKI_COMPILE_TIMEOUT isn't a whole number of seconds from 1 to 1799, so it didn't start."*) ok "start with such a limit says why nothing started" ;; *) bad "start with such a limit says why nothing started" "$out" ;; esac
+case "$out" in *"Answer the user's request first, then compile them"*) ok "and leaves the notes to the session" ;; *) bad "and leaves the notes to the session" "$out" ;; esac
+check "and starts no run" bash -c "[ \"\$(head -n 1 '$BG/.compile-lock')\" = free ] && [ ! -e '$T/fake-prompt' ]"
+printf 'agent=%s\n' "$T/bin/fake-agent" > "$BGC"
+out="$(LLM_WIKI_COMPILE_TIMEOUT=1799 "$W" compile bg 2>&1)"
+case "$out" in *"1 of 1 note(s)"*", ok."*) ok "a time limit of 1799 seconds runs" ;; *) bad "a time limit of 1799 seconds runs" "$out" ;; esac
+# An agent that ignores the request to stop, and has started a child that started another,
+# which ignore it too, as an agent's tools may: three deep. Past its time limit, all three are
+# killed outright and the run ends as a timeout. It used to wait for them for as long as they
+# lasted, here a minute. Then the same where ps can't list the processes, so pgrep walks them.
+mkdir -p "$T/deep" "$T/nops"
+printf '#!/bin/sh\nexit 1\n' > "$T/nops/ps"
+cat > "$T/bin/deep-agent" <<FAKE
+#!/bin/sh
+cat > /dev/null
+trap '' TERM
+echo \$PPID > "$T/deep/0"
+echo \$\$ > "$T/deep/1"
+"$T/bin/deep-2" &
+wait
+FAKE
+cat > "$T/bin/deep-2" <<FAKE
+#!/bin/sh
+echo \$\$ > "$T/deep/2"
+"$T/bin/deep-3" &
+wait
+FAKE
+cat > "$T/bin/deep-3" <<FAKE
+#!/bin/sh
+echo \$\$ > "$T/deep/3"
+exec sleep 60
+FAKE
+chmod +x "$T/nops/ps" "$T/bin/deep-agent" "$T/bin/deep-2" "$T/bin/deep-3"
+printf 'agent=%s\n' "$T/bin/deep-agent" > "$BGC"
+# The third time, the run itself is stopped once its time has run out and the agent's own shell
+# has gone, while the watchdog waits to kill what ignored it: stopping the watchdog then left
+# all three going, with nothing left to find them by, and the lock free. The limit is three
+# seconds, so three nested scripts start well inside it under load.
+for how in ps pgrep stopped; do
+  if [ "$how" = pgrep ] && ! command -v pgrep >/dev/null 2>&1; then skipped "a deaf agent three deep, found by pgrep (no pgrep here)"; continue; fi
+  rm -f "$T/deep"/[0-9] "$T/deep/out" "$T/deep/run" "${BGR%/*}"/*.timeout
+  # A name of its own each time: the log marks a note compiled by its name.
+  BGN="$BG/raw/2026-01-01-000011-deep-$how.md"
+  printf 'Captured: 2026-01-01\n\nDeep.\n' > "$BGN"
+  if [ "$how" = pgrep ]; then dpath="$T/nops:$PATH"; else dpath="$PATH"; fi
+  # Started from a shell of its own, which says nothing when the run is stopped.
+  ( PATH="$dpath" LLM_WIKI_COMPILE_TIMEOUT=3 "$W" compile bg > "$T/deep/out" 2>&1 & echo $! > "$T/deep/run"; wait ) 2>/dev/null &
+  dwrap=$!
+  i=0; while [ "$i" -lt 50 ] && [ ! -s "$T/deep/run" ]; do sleep 0.1; i=$((i + 1)); done
+  drun="$(cat "$T/deep/run" 2>/dev/null || true)"
+  case "$drun" in '' | *[!0-9]*) bad "a run with an agent that ignores the request to stop starts ($how)" "no process: [$drun]"; wait "$dwrap" 2>/dev/null; rm -f "$BGN"; continue ;; esac
+  if [ "$how" = stopped ]; then
+    # Until the marker is there and the agent's own shell has gone, or the run has ended,
+    # which removes the marker: that is a failure, not a wait of 30 seconds.
+    i=0
+    while [ "$i" -lt 300 ] && kill -0 "$drun" 2>/dev/null && { ! ls "${BGR%/*}"/*.timeout >/dev/null 2>&1 || [ ! -s "$T/deep/0" ] || ! proc_gone "$(cat "$T/deep/0")"; }; do sleep 0.1; i=$((i + 1)); done
+    check "the time runs out, and the agent's own shell goes, while the run still waits" bash -c "[ '$i' -lt 300 ] && kill -0 '$drun' 2>/dev/null"
+    kill "$drun" 2>/dev/null
+  fi
+  # Given 30 seconds under load. It takes about five.
+  i=0; while [ "$i" -lt 300 ] && kill -0 "$drun" 2>/dev/null; do sleep 0.1; i=$((i + 1)); done
+  if kill -0 "$drun" 2>/dev/null; then
+    bad "past its time, a run whose agent ignores the request to stop ends ($how)" "still going after 30 seconds"
+    kill -9 "$drun" 2>/dev/null
+  else
+    ok "past its time, a run whose agent ignores the request to stop ends ($how)"
+  fi
+  wait "$dwrap" 2>/dev/null || true
+  if [ "$how" = stopped ]; then
+    check "and frees the lock ($how)" test "$(head -n 1 "$BG/.compile-lock")" = free
+  else
+    case "$(cat "$T/deep/out")" in *"0 of 1 note(s)"*", timeout."*) ok "as a timeout ($how)" ;; *) bad "as a timeout ($how)" "$(cat "$T/deep/out")" ;; esac
+  fi
+  left=""
+  for d in 1 2 3; do
+    p="$(cat "$T/deep/$d" 2>/dev/null || true)"
+    if [ -z "$p" ]; then left="$left level $d never started;"; elif ! proc_gone "$p"; then left="$left level $d: $(ps -o pid=,stat=,command= -p "$p" 2>/dev/null);"; lk_reap "$p"; fi
+  done
+  [ -z "$left" ] && ok "and the agent, its child and its grandchild are all gone ($how)" || bad "and the agent, its child and its grandchild are all gone ($how)" "$left"
+  rm -f "$BGN" "${BGR%/*}"/*.timeout
+  "$W" unlock bg >/dev/null 2>&1 || true
+done
+printf 'agent=%s\n' "$T/bin/fake-agent" > "$BGC"
 bg_note 0
 "$W" lock bg >/dev/null
 rm -f "$T/fake-prompt"
@@ -2935,8 +3046,8 @@ M7Q="$T/m7 state"
 m7_compile "$M7B" FAKE_FAIL=1 XDG_STATE_HOME="$M7Q"
 expect "a log path with a space is quoted in the line" "Run: tail -n 20 '$M7Q/llm-wiki/compile/$m7log'" env XDG_STATE_HOME="$M7Q" WIKIS_DIR="$M7B" LLM_WIKI_NO_GO=1 "$W" status
 # The timeout marker is the run's own: of two runs in one second, one that runs out of time
-# doesn't make the other's ok run a timeout. The first can't be stopped, so its run ends after
-# the second's, and its marker is there when the second's ends.
+# doesn't make the other's ok run a timeout. The first ignores the request to stop, so its run
+# ends two seconds past its limit, when it is killed, and its marker is there when the second's ends.
 m7_compile "$M7A"
 m7_compile "$M7B"
 printf 'Captured: 2026-01-01\n\nA.\n' > "$M7A/global/raw/2026-01-01-000031-a.md"
@@ -2947,9 +3058,10 @@ PATH="$T/m7clock:$PATH" WIKIS_DIR="$M7B" FAKE_SLEEP=2 "$W" compile global --back
 check "a pair in one second, one of them past its time, both finish" m7_runs $((n + 2))
 m7r="$(tail -n 2 "$BGR" | awk -F , -v a="$M7A" -v b="$M7B" '$9 == a { x = $7 } $9 == b { y = $7 } END { print x " " y }')"
 [ "$m7r" = "timeout ok" ] && ok "the one past its time is a timeout, and the other is ok" || bad "the one past its time is a timeout, and the other is ok" "$(tail -n 2 "$BGR")"
-# The stand-in that can't be stopped outlives its run: it wakes after its four seconds and logs
-# every note then waiting in its collection as compiled. Wait for it to go, or it takes the note
-# of a check below, whose run then finds 0 of 0 (CI on Linux, 2026-11-28).
+# The stand-in that ignores the request to stop used to outlive its run: it woke after its four
+# seconds and logged every note then waiting in its collection as compiled, taking the note of a
+# check below, whose run then found 0 of 0 (CI on Linux, 2026-11-28). It is killed now; the wait
+# stays, for an older wiki.sh.
 i=0
 while [ "$i" -lt 100 ] && pgrep -f "$T/bin/m7-agent" >/dev/null 2>&1; do sleep 0.2; i=$((i + 1)); done
 # The log is made new: a link already at its name is not written through, and another name is taken.
@@ -3303,6 +3415,38 @@ kill "$lkr" 2>/dev/null; wait "$lkr" 2>/dev/null
 check "and the lock alone" test "$(head -n 1 "$LKF")" = free
 expect "which wiki inbox then takes in, as before" "taken: " env LLM_WIKI_INBOX_MINUTES=0 "$W" inbox
 rm -rf "$LKW/inbox"; rm -f "$LKW"/raw/*typed*
+# Killed once its lock is its own, before it reaches its agent, a background run frees the lock
+# all the same. It used to leave it held in the name of a process that was gone. A stand-in git
+# holds the run in its first step after the wait, which reads the collection's repository. The
+# agent is a stand-in that does nothing, should the run get past it: never a real agent.
+if [ -e "$WIKIS_DIR/.git" ]; then
+  mkdir -p "$LKT/slowgit" "$HOME/.config/llm-wiki"
+  lkc="$HOME/.config/llm-wiki/compile"
+  [ ! -f "$lkc" ] || mv "$lkc" "$LKT/compile.before-slowgit"
+  printf '#!/bin/sh\ncat >/dev/null\n' > "$LKT/agent-none" && chmod +x "$LKT/agent-none"
+  printf 'agent=%s\n' "$LKT/agent-none" > "$lkc"
+  printf '#!/bin/sh\ncase "$*" in "-C %s rev-parse --show-toplevel") echo $$ > "%s/slowgit.pid"; : > "%s/reached"; exec sleep 30 ;; esac\nexec %s "$@"\n' "$WIKIS_DIR" "$LKT" "$LKT" "$(command -v git)" > "$LKT/slowgit/git"
+  chmod +x "$LKT/slowgit/git"
+  "$W" unlock lk >/dev/null
+  rm -f "$LKT/reached" "$LKT/slowgit.pid"
+  PATH="$LKT/slowgit:$PATH" LLM_WIKI_BACKGROUND=1 "$W" compile lk --locked >/dev/null 2>&1 &
+  lkr=$!
+  LLM_WIKI_LOCK_KIND=background LLM_WIKI_LOCK_PID="$lkr" "$W" lock lk >/dev/null
+  i=0; while [ "$i" -lt 150 ] && [ ! -e "$LKT/reached" ]; do sleep 0.1; i=$((i + 1)); done
+  check "a background run whose lock is its own reaches its first step" test -e "$LKT/reached"
+  # Still held there when it is killed: a run that had gone on would free the lock itself.
+  check "and is still held there" kill -0 "$lkr"
+  # The run ends once the substitution it is in does, so the stand-in's sleep goes too.
+  kill "$lkr" 2>/dev/null
+  kill -9 "$(cat "$LKT/slowgit.pid" 2>/dev/null)" 2>/dev/null || true
+  wait "$lkr" 2>/dev/null
+  check "killed there, it frees the lock" test "$(head -n 1 "$LKF")" = free
+  rm -f "$lkc"
+  [ ! -f "$LKT/compile.before-slowgit" ] || mv "$LKT/compile.before-slowgit" "$lkc"
+  "$W" unlock lk >/dev/null
+else
+  skipped "a background run killed before its agent (the collection here has no repository)"
+fi
 
 # 10b and 11. A background run killed while its agent works: the agent and the time limit's
 # watchdog go with it, the lock is free, and the next take has it at once.
@@ -3347,6 +3491,45 @@ check "and leaves no lock folder" test ! -e "$LKW/.compile-lock.d"
 out="$(lka lock lk 2>&1)"
 case "$out" in "locked: "*) ok "so the next take has the lock at once" ;; *) bad "so the next take has the lock at once" "$out" ;; esac
 "$W" unlock lk >/dev/null
+# 10c. The same with an agent that ignores the request to stop. It is killed outright, and the
+# lock reads free only once it is gone. It used to be asked once, and the lock freed at once,
+# with the agent still going and free to write the wiki beside the next session's compile.
+printf '#!/bin/sh\ncat >/dev/null\ntrap "" TERM\necho $$ > "%s/deaf.pid"\nexec sleep 60\n' "$LKT" > "$LKT/agent-deaf"
+chmod +x "$LKT/agent-deaf"
+printf 'agent=%s\n' "$LKT/agent-deaf" > "$LKC"
+rm -f "$LKT/deaf.pid"
+out="$(LLM_WIKI_COMPILE_TIMEOUT=977 lka compile lk --background 2>&1)"
+run="$(lk_run)"
+# The agent and the watchdog's sleep both going, as in 10b, so the tree read below has both. The
+# run is read again until the lock names it, which it does from the take, so with none after two
+# seconds there is nothing to wait for. Without pgrep the watchdog can't be seen, and isn't waited for.
+i=0
+while [ "$i" -lt 150 ]; do
+  [ -n "$run" ] || run="$(lk_run)"
+  [ -n "$run" ] || [ "$i" -lt 20 ] || break
+  if [ -n "$run" ] && [ -s "$LKT/deaf.pid" ] && { ! command -v pgrep >/dev/null 2>&1 || lk_watch; }; then break; fi
+  sleep 0.1; i=$((i + 1))
+done
+deaf="$(cat "$LKT/deaf.pid" 2>/dev/null || true)"
+if [ -n "$run" ] && [ -n "$deaf" ]; then
+  kids="$(lk_tree "$run" | tr '\n' ' ')"
+  kill "$run" 2>/dev/null
+  # The agent is looked at the moment the lock reads free: the file says so, or the run that
+  # holds it is gone. Given 30 seconds under load; it takes about two.
+  i=0; while [ "$i" -lt 300 ] && [ "$(head -n 1 "$LKF")" != free ] && kill -0 "$run" 2>/dev/null; do sleep 0.1; i=$((i + 1)); done
+  proc_gone "$deaf" && ok "killed, a run whose agent ignores the request to stop frees the lock only once the agent is gone" || bad "killed, a run whose agent ignores the request to stop frees the lock only once the agent is gone" "the lock reads free, and the agent is still there: $(ps -o pid=,stat=,command= -p "$deaf" 2>/dev/null)"
+  i=0; while [ "$i" -lt 50 ] && kill -0 "$run" 2>/dev/null; do sleep 0.1; i=$((i + 1)); done
+  check "and the lock file says free" test "$(head -n 1 "$LKF")" = free
+  # Whatever a failure left goes, so nothing, such as the watchdog's sleep 977, outlives the suite.
+  # shellcheck disable=SC2086
+  lk_reap "$run" $kids "$deaf"
+else
+  bad "killed, a run whose agent ignores the request to stop frees the lock only once the agent is gone" "no run or agent: $out; lock $(cat "$LKF")"
+  # shellcheck disable=SC2046
+  [ -z "$run" ] || lk_reap "$run" $(lk_tree "$run")
+  [ -z "$deaf" ] || lk_reap "$deaf"
+fi
+"$W" unlock lk >/dev/null
 # Started from a folder with a bar in its name, a background run still finds its process in
 # the lock, and runs: the bar used to push the process number out of its field, and the run
 # waited for a lock it never saw while the lock stayed held.
@@ -3359,6 +3542,8 @@ run="$(lk_run)"
 check "and the lock names its process" test -n "$run"
 i=0; while [ "$i" -lt 150 ] && [ "$(head -n 1 "$LKF")" != free ]; do sleep 0.1; i=$((i + 1)); done
 check "and it runs, and frees the lock" test "$(head -n 1 "$LKF")" = free
+# The run syncs after it frees the lock: it is let end, or its commit races the suite's cleanup.
+i=0; while [ "$i" -lt 300 ] && [ -n "$run" ] && kill -0 "$run" 2>/dev/null; do sleep 0.1; i=$((i + 1)); done
 "$W" unlock lk >/dev/null
 rm -f "$LKC" "$LKW/raw/2026-01-01-000001-lk.md"
 [ ! -f "$LKT/compile.saved" ] || mv "$LKT/compile.saved" "$LKC"
