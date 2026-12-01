@@ -26,6 +26,12 @@ Each tape in `scripts/demos/` types real `wiki` commands in a sandbox of its own
 
 Run the dry run after changing a command a tape types. Render again when what it prints changes, and check each GIF stays under about 1 MB: `build.sh` warns when one doesn't.
 
+## Recording an agent's answers
+
+Demos of asking the agent replay answers recorded once from a real Claude Code session. `scripts/demos/record.sh` records them into `scripts/demos/transcripts/`. It needs a signed-in `claude`, so a person runs it in their own terminal, never `build.sh` or the tests. Each transcript starts with the date, the model and the exact command.
+
+The agent gets a Claude Code folder of its own (`CLAUDE_CONFIG_DIR`), so your CLAUDE.md, memory, settings and plugins stay out. It also gets this checkout as its only plugin, the sandbox's wikis, and read tools plus the `wiki` command. The first run asks you to sign in once in that folder, with the command to type. Before asking anything, it checks that `wiki start` and `wiki status` name only the sandbox's wikis. Afterwards it refuses to save an answer that holds your home folder, user name, git email, this checkout's path or one of your own wikis' names. `--dry-run` builds and checks the sandbox and prints the commands without asking.
+
 ## The Obsidian screenshot
 
 Nobody has taken it yet. To take it without any real vault on screen:
