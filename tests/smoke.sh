@@ -20896,106 +20896,35 @@ fi
 fi
 
 if section "Docs keep up with the code"; then
-# The docs fall behind quietly: a command ships and no guide names it, a heading is renamed
-# and a link to it lands at the top of the page. These read the docs as text, so they take a
-# second. Each failure says which file to change. Each check runs on this checkout, then on
-# a copy of the docs broken on purpose, so a check that can no longer fail fails too.
-# docs_slash <root>: the slash commands in <root>/commands that docs/claude-code.md doesn't name.
-docs_slash() {
-  local f n
-  for f in "$1"/commands/*.md; do
-    n="${f##*/}"; n="${n%.md}"
-    grep -qF -- "/llm-wiki:$n" "$1/docs/claude-code.md" || printf '%s ' "/llm-wiki:$n"
-  done
-}
-# docs_cmds <root>: the commands wiki.sh's usage lists that docs/using.md doesn't name as
-# "wiki <command>". The usage is this checkout's: a copy only has other docs.
-docs_cmds() {
-  local c
-  for c in $("$W" --help | sed -n 's/^  \([a-z][a-z-]*\)\( .*\)\{0,1\}$/\1/p' | sort -u); do
-    grep -qE -- "(^|[^a-z.-])wiki(\\.sh)? $c([^a-z-]|\$)" "$1/docs/using.md" || printf '%s ' "$c"
-  done
-}
-# docs_link_list <file>...: "file<TAB>line<TAB>target" for each relative link or image,
-# outside code blocks, inline code and HTML comments.
-docs_link_list() {
-  LC_ALL=C awk '
-    function out(t) {
-      if (t == "" || t ~ /^[A-Za-z][A-Za-z0-9+.-]*:/ || t ~ /^\//) return
-      printf "%s\t%d\t%s\n", FILENAME, FNR, t
-    }
-    FNR == 1 { fence = "" }
-    {
-      s = $0
-      if (fence != "") { if (s ~ "^[ \t]*" fence) fence = ""; next }
-      if (s ~ /^[ \t]*(```|~~~)/) { fence = substr(s, match(s, /(```|~~~)/), 3); next }
-      gsub(/`[^`]*`/, "", s)
-      gsub(/<!--.*-->/, "", s)
-      if (s ~ /^[ \t]*\[[^]]+\]:[ \t]+[^ \t]/) { t = s; sub(/^[ \t]*\[[^]]+\]:[ \t]+/, "", t); sub(/[ \t].*/, "", t); out(t) }
-      while (match(s, /\]\([^)]*\)/)) {
-        t = substr(s, RSTART + 2, RLENGTH - 3); s = substr(s, RSTART + RLENGTH)
-        sub(/^[ \t]*</, "", t); sub(/>[ \t]*$/, "", t); sub(/[ \t]+".*$/, "", t)
-        out(t)
-      }
-    }' "$@"
-}
-# docs_anchors <file>: the anchors a markdown file has: each heading as GitHub makes it (lower
-# case, punctuation dropped, spaces as hyphens, -1 and on for a repeat), and any HTML id or name.
-docs_anchors() {
-  LC_ALL=C awk '
-    BEGIN { fence = ""; keep = "abcdefghijklmnopqrstuvwxyz0123456789_- " }
-    {
-      s = $0
-      if (fence != "") { if (s ~ "^[ \t]*" fence) fence = ""; next }
-      if (s ~ /^[ \t]*(```|~~~)/) { fence = substr(s, match(s, /(```|~~~)/), 3); next }
-      while (match(s, /(id|name)="[^"]+"/)) { a = substr(s, RSTART, RLENGTH); sub(/^[a-z]*="/, "", a); sub(/"$/, "", a); print a; s = substr(s, RSTART + RLENGTH) }
-      s = $0
-      if (s !~ /^#+[ \t]/) next
-      sub(/^#+[ \t]+/, "", s); sub(/[ \t]+#+[ \t]*$/, "", s)
-      while (match(s, /\]\([^)]*\)/)) s = substr(s, 1, RSTART) substr(s, RSTART + RLENGTH)
-      s = tolower(s); t = ""
-      for (i = 1; i <= length(s); i++) { c = substr(s, i, 1); if (index(keep, c) || c > "~") t = t (c == " " ? "-" : c) }
-      if (t in seen) { n = seen[t]; seen[t] = n + 1; print t "-" n } else { seen[t] = 1; print t }
-    }' "$1"
-}
-# docs_links <root>: each link in README.md, docs/*.md and tour/guide.md under <root> whose
-# file isn't there, or whose #anchor is no heading in it, one a line, with what to do.
-docs_links() {
-  local f l t p a dest
-  set -- "$1/README.md" "$1"/docs/*.md "$1/tour/guide.md"
-  docs_link_list "$@" | while IFS="$TAB" read -r f l t; do
-    p="${t%%#*}"; a=""
-    case "$t" in *"#"*) a="${t#*#}" ;; esac
-    if [ -z "$p" ]; then dest="$f"; else dest="$(dirname "$f")/$p"; fi
-    if [ ! -e "$dest" ]; then
-      printf '%s:%s links to %s, which is not there. Point it at a file that is.\n' "${f#"$1"/}" "$l" "$t"
-    elif [ -n "$a" ] && [ -f "$dest" ] && ! docs_anchors "$dest" | grep -qxF -- "$a"; then
-      printf '%s:%s links to #%s in %s, which has no such heading. Link to a heading it has.\n' "${f#"$1"/}" "$l" "$a" "${dest#"$(dirname "$f")"/}"
-    fi
-  done
-}
-TAB="$(printf '\t')"
-m="$(docs_slash "$REPO")"
-[ -z "$m" ] && ok "docs/claude-code.md names every slash command" || bad "docs/claude-code.md names every slash command" "Not named there: ${m% }. Each file in commands/ is a slash command: say in docs/claude-code.md what it does."
-m="$(docs_cmds "$REPO")"
-[ -z "$m" ] && ok "docs/using.md names every command in wiki.sh's usage" || bad "docs/using.md names every command in wiki.sh's usage" "Not named there as \"wiki <command>\": ${m% }. Add each to \"All commands\" in docs/using.md."
-m="$(docs_links "$REPO")"
-[ -z "$m" ] && ok "every relative link in README.md, docs/*.md and tour/guide.md finds its file and heading" || bad "every relative link in README.md, docs/*.md and tour/guide.md finds its file and heading" "$m"
-# The same checks on a copy broken on purpose: a link to a file that isn't there, one to a
-# heading that isn't, a slash command no doc names, and a command using.md no longer names.
+# tests/docs-drift.sh fails when the docs fall behind the code. CI's lint job runs it on this
+# checkout for every pull request, a change to the guides alone included, which skips this
+# suite. Here it runs on a made-up tree, so the suite opens no guide (see "What CI skips"):
+# broken on purpose, each check must fail and say where; mended, all must pass.
 DD="$T/docs-drift"
-mkdir -p "$DD/docs" "$DD/tour" "$DD/commands"
-cp "$REPO/README.md" "$DD/" && cp "$REPO"/docs/*.md "$DD/docs/" && cp "$REPO/tour/guide.md" "$DD/tour/" && cp "$REPO"/commands/*.md "$DD/commands/"
-printf '\nSee [the gone page](docs/gone.md) and [a gone heading](docs/using.md#no-such-heading).\n' >> "$DD/README.md"
+DS="$REPO/tests/docs-drift.sh"
+mkdir -p "$DD/docs" "$DD/commands" "$DD/tour"
+printf '# Guide\n\nSee [a](docs/a.md), [a heading](docs/a.md#use-it-now), [the gone page](docs/gone.md) and [a gone heading](docs/a.md#no-such-heading).\n' > "$DD/README.md"
+printf '# A\n\n## Use it: now\n\n## Use it: now\n\n<a id="kept"></a>\n\n```\n## not a heading\n[nor a link](nowhere.md)\n```\n\nBack to [the start](#a) and [the second](#use-it-now-1).\n' > "$DD/docs/a.md"
+printf '# The tour\n' > "$DD/tour/guide.md"
+printf -- '---\ndescription: known\n---\n' > "$DD/commands/known.md"
 printf -- '---\ndescription: made up\n---\n' > "$DD/commands/made-up.md"
-LC_ALL=C sed 's/wiki tips/the tips command/g' "$DD/docs/using.md" > "$DD/using.tmp" && mv "$DD/using.tmp" "$DD/docs/using.md"
-m="$(docs_links "$DD")"
-case "$m" in *"README.md:"*"docs/gone.md, which is not there"*) ok "a link to a file that isn't there fails, with the line" ;; *) bad "a link to a file that isn't there fails, with the line" "$m" ;; esac
-case "$m" in *"#no-such-heading in docs/using.md, which has no such heading"*) ok "and so does one to a heading that isn't" ;; *) bad "and so does one to a heading that isn't" "$m" ;; esac
-case "$(docs_slash "$DD")" in *"/llm-wiki:made-up "*) ok "a slash command no doc names fails" ;; *) bad "a slash command no doc names fails" "$(docs_slash "$DD")" ;; esac
-case " $(docs_cmds "$DD")" in *" tips "*) ok "and so does a command using.md doesn't name" ;; *) bad "and so does a command using.md doesn't name" "$(docs_cmds "$DD")" ;; esac
-printf '# A\n\n## Use it: now\n\n## Use it: now\n\n<a id="kept"></a>\n\n```\n## not a heading\n```\n' > "$DD/anchors.md"
-[ "$(docs_anchors "$DD/anchors.md" | tr '\n' ' ')" = "a use-it-now use-it-now-1 kept " ] && ok "anchors are made as GitHub makes them, a repeat numbered, code left out" || bad "anchors are made as GitHub makes them, a repeat numbered, code left out" "$(docs_anchors "$DD/anchors.md")"
+printf '# Claude Code\n\nRun /llm-wiki:known.\n' > "$DD/docs/claude-code.md"
+# using.md names every command wiki.sh's usage lists, but tips.
+{ printf '# Using it\n\n'; "$W" --help | sed -n 's/^  \([a-z][a-z-]*\)\( .*\)\{0,1\}$/\1/p' | sort -u | grep -vx tips | sed 's/^/- `wiki /; s/$/`/'; } > "$DD/docs/using.md"
+out="$("$DS" "$DD" 2>&1)"; rc=$?
+[ "$rc" = 1 ] && ok "a tree that has fallen behind fails" || bad "a tree that has fallen behind fails" "exit $rc: $out"
+case "$out" in *"README.md:3 links to docs/gone.md, which is not there"*) ok "a link to a file that isn't there fails, with the line" ;; *) bad "a link to a file that isn't there fails, with the line" "$out" ;; esac
+case "$out" in *"#no-such-heading in docs/a.md, which has no such heading"*) ok "and so does one to a heading that isn't" ;; *) bad "and so does one to a heading that isn't" "$out" ;; esac
+case "$out" in *"nor a link"* | *"nowhere.md"*) bad "a link inside a code block is left alone" "$out" ;; *) ok "a link inside a code block is left alone" ;; esac
+case "$out" in *"Not named there: /llm-wiki:made-up."*) ok "a slash command no doc names fails" ;; *) bad "a slash command no doc names fails" "$out" ;; esac
+case "$out" in *'Not named there as "wiki <command>": tips.'*) ok "and so does a command using.md doesn't name" ;; *) bad "and so does a command using.md doesn't name" "$out" ;; esac
+printf '# Guide\n\nSee [a](docs/a.md) and [a heading](docs/a.md#use-it-now).\n' > "$DD/README.md"
+printf 'And /llm-wiki:made-up.\n' >> "$DD/docs/claude-code.md"
+printf -- '- `wiki tips`\n' >> "$DD/docs/using.md"
+out="$("$DS" "$DD" 2>&1)"; rc=$?
+[ "$rc" = 0 ] && [ "$(printf '%s\n' "$out" | grep -c '^ok ')" = 3 ] && ok "mended, all three checks pass" || bad "mended, all three checks pass" "exit $rc: $out"
+[ "$("$DS" --anchors "$DD/docs/a.md" | tr '\n' ' ')" = "a use-it-now use-it-now-1 kept " ] && ok "anchors are made as GitHub makes them, a repeat numbered, code left out" || bad "anchors are made as GitHub makes them, a repeat numbered, code left out" "$("$DS" --anchors "$DD/docs/a.md")"
+check "CI's lint job runs it on every pull request" grep -q 'run: tests/docs-drift.sh$' "$REPO/.github/workflows/ci.yml"
 rm -rf "$DD"
 fi
 

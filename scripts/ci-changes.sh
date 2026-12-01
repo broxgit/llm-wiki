@@ -10,7 +10,9 @@
 # kit's version and checksum, and docs/extensions.md, which the extension tests check
 # against the code. NEWS.md, CHANGELOG.md and the handbook are read by tests too.
 # tests/smoke.sh checks that nothing has started reading a file that is skipped: a test
-# that opens another guide has to take it off this list.
+# that opens another guide has to take it off this list. tests/docs-drift.sh does read the
+# guides, to check they keep up with the code, but CI's lint job runs it, which runs for
+# every change: a change to the guides alone skips the suite and is still checked.
 #
 # Anything it can't be sure of is true: no files at all, or a name it doesn't know.
 set -euo pipefail
