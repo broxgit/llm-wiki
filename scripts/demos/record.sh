@@ -9,24 +9,29 @@
 #   scripts/demos/record.sh --dry-run    build and check the sandbox, and print each command,
 #                                        without calling the agent
 #
-# The agent sees the sandbox and nothing of yours:
-# - Its own Claude Code folder, CLAUDE_CONFIG_DIR, at $DEMO_CLAUDE_CONFIG or
-#   ~/.local/state/llm-wiki/demo-claude-config, so your CLAUDE.md, memory, settings,
-#   plugins and MCP servers aren't loaded. It signs in once, there: the first run says how.
+# The agent sees the sandbox and nothing of yours. claude runs with the sandbox as its HOME,
+# in a cleared environment (env -i, with PATH, TERM, LANG, TMPDIR, USER and SHELL passed
+# on), so its session hooks and every command it runs have that HOME too, and nothing it
+# reads under ~ is yours: not your wikis, your ~/.claude, your plugin install or your setup.
+# - The sandbox lives at $DEMO_SANDBOX or ~/.local/state/llm-wiki/demo-sandbox, rebuilt at
+#   each run: the tour's wikis and code, the demos' made-up week, every note compiled.
+# - Claude Code's folder, CLAUDE_CONFIG_DIR, is the demo's own, at $DEMO_CLAUDE_CONFIG or
+#   ~/.local/state/llm-wiki/demo-claude-config, kept between runs, so your CLAUDE.md, memory,
+#   settings, plugins and MCP servers aren't loaded. Claude Code keys its sign-in to that
+#   folder. It signs in once, with the sandbox as HOME: the first run says how.
 # - This checkout as its only plugin (--plugin-dir), no MCP servers (--strict-mcp-config).
-# - The demo sandbox's wikis: WIKIS_DIR and XDG_* point into it, and it starts in the
-#   sandbox's code/harbor-api. The sandbox is settled: every note compiled, and `wiki` on
-#   the PATH is the plugin's own command, as on a machine set up with the plugin, so the
-#   session hook tells the agent to run `wiki` and has nothing to offer to set up.
+# - `wiki` on the PATH is the plugin's own command, as on a machine set up with the plugin,
+#   so the session hook tells the agent to run `wiki` and has nothing to offer to set up.
 # - Read, Grep, Glob, and Bash for the wiki command alone; anything else is refused
 #   (--permission-mode dontAsk). No edits, no web.
+# Before any question, `wiki start`, `wiki status` and the session hook run in the agent's
+# environment and in a bare one (the sandbox's own variables and a minimal PATH), and the
+# recording stops on any difference, or if they name anything outside the sandbox.
 # An answer isn't saved when the agent was refused a tool call (each refused command is
-# printed), when it says it couldn't run something, or when it offers to set wiki up.
-# Before any question, `wiki start` and `wiki status` run as the agent's would, and the
-# recording stops if either names anything outside the sandbox. Afterwards each answer is
-# checked for your home folder, user name, git email, this checkout's path and the names of
-# your own wikis, and isn't saved if one turns up. The sandbox's folder is written as ~ in a
-# transcript, as the demos show it; nothing else is changed.
+# printed), when it says it couldn't run something, or offers to set wiki up, or when it
+# holds your home folder, user name, git email, this checkout's path or one of your own
+# wikis' names. The sandbox's folder is written as ~ in a transcript, as the demos show it;
+# nothing else is changed.
 # Works with the bash that ships on macOS (3.2) and on Linux.
 set -u
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -34,6 +39,7 @@ REPO="$(cd "$HERE/../.." && pwd)"
 OUT="$HERE/transcripts"
 MODEL="${DEMO_MODEL:-sonnet}"
 CFG="${DEMO_CLAUDE_CONFIG:-$HOME/.local/state/llm-wiki/demo-claude-config}"
+DEMO="${DEMO_SANDBOX:-$HOME/.local/state/llm-wiki/demo-sandbox}"
 
 # The questions: name, then what is asked.
 QUESTIONS="standup	Give me today's stand-up update
@@ -45,7 +51,7 @@ names=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --dry-run) dry=yes ;;
-    -h | --help) sed -n '2,32p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h | --help) sed -n '2,36p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     -*) printf 'error: no option %s. Run: scripts/demos/record.sh --help\n' "$1" >&2; exit 2 ;;
     *) names[${#names[@]}]="$1" ;;
   esac
@@ -78,8 +84,15 @@ done
 T0="$(mktemp -d "${TMPDIR:-/tmp}/llm-wiki-record.XXXXXX")" || { echo "can't make a temp folder" >&2; exit 2; }
 case "$T0" in /*) [ -d "$T0" ] || exit 2 ;; *) exit 2 ;; esac
 trap 'rm -rf "$T0"' EXIT
-S="$(cd "$T0" && pwd -P)/sandbox"
-"$HERE/build.sh" --sandbox "$S" >/dev/null || { echo "error: the demo sandbox didn't build" >&2; exit 1; }
+# The sandbox, at the same place each run, since claude's sign-in is made with it as HOME.
+# Only a folder this made before is removed.
+if [ -e "$DEMO" ]; then
+  [ -f "$DEMO/demo-env.sh" ] || { echo "error: $DEMO isn't a demo sandbox, so it stays. Name another with DEMO_SANDBOX." >&2; exit 2; }
+  rm -rf "$DEMO"
+fi
+mkdir -p "${DEMO%/*}"
+"$HERE/build.sh" --sandbox "$DEMO" >/dev/null || { echo "error: the demo sandbox didn't build" >&2; exit 1; }
+S="$(cd "$DEMO" && pwd -P)"
 SH="$S/home"
 # The wiki command for the checks below: the sandbox is its HOME, so what it prints says ~,
 # and nothing it reads is yours.
@@ -123,12 +136,31 @@ SHIM=""
 for f in "$CFG"/plugins/data/*/bin/wiki; do [ ! -x "$f" ] || SHIM="$f"; done
 [ -z "$SHIM" ] || ln -sf "$SHIM" "$S/bin/wiki"
 
-# agent_env <command>...: run a command in the environment the agent gets.
+# sandbox_vars: the variables both environments below set, one a line.
+sandbox_vars() {
+  printf '%s\n' "HOME=$SH" "WIKIS_DIR=$SH/wikis" "LLM_WIKI_DEFAULT_DIR=$SH/wikis" \
+    "XDG_CONFIG_HOME=$SH/.config" "XDG_STATE_HOME=$SH/.state" "XDG_DATA_HOME=$SH/.local/share" \
+    "LLM_WIKI_NO_GO=1" "LLM_WIKI_CMD=wiki" "LLM_WIKI_NO_NOTIFY=1" "TZ=UTC" "DISABLE_AUTOUPDATER=1"
+}
+# agent_env <command>...: run a command in the environment the agent gets: cleared, with the
+# sandbox as HOME, and only what claude needs from yours passed on.
 agent_env() {
-  env -u LLM_WIKI_GO -u LLM_WIKI_EXTENSIONS_DIR -u LLM_WIKI_HELPER_DIR -u CLAUDE_PLUGIN_ROOT -u CLAUDECODE -u CLAUDE_CODE_ENTRYPOINT \
-    CLAUDE_CONFIG_DIR="$CFG" WIKIS_DIR="$SH/wikis" LLM_WIKI_DEFAULT_DIR="$SH/wikis" \
-    XDG_CONFIG_HOME="$SH/.config" XDG_STATE_HOME="$SH/.state" XDG_DATA_HOME="$SH/.local/share" \
-    LLM_WIKI_NO_GO=1 LLM_WIKI_CMD=wiki LLM_WIKI_NO_NOTIFY=1 TZ=UTC PATH="$S/bin:$PATH" "$@"
+  local IFS='
+'
+  # shellcheck disable=SC2046
+  env -i $(sandbox_vars) PATH="$S/bin:$PATH" TERM="${TERM:-dumb}" LANG="${LANG:-en_US.UTF-8}" \
+    TMPDIR="${TMPDIR:-/tmp}" USER="${USER:-}" LOGNAME="${LOGNAME:-${USER:-}}" SHELL="${SHELL:-/bin/sh}" \
+    CLAUDE_CONFIG_DIR="$CFG" "$@"
+}
+# bare_env <command>...: the sandbox's own variables and the plainest PATH that runs wiki.sh.
+# shellcheck disable=SC2329
+bare_env() {
+  local IFS='
+' p c
+  p="$S/bin:/usr/bin:/bin"
+  for c in python3 git; do p="$p:$(dirname "$(command -v "$c")")"; done
+  # shellcheck disable=SC2046
+  env -i $(sandbox_vars) PATH="$p" "$@"
 }
 
 # leaks <file>: each thing of yours in a file, one a line, after the sandbox's folder is ~.
@@ -147,26 +179,26 @@ tidy() { LC_ALL=C sed "s#$SH#~#g; s#$S#~#g" "$1"; }
 # The check before any question: what the agent will read first names the sandbox alone.
 echo "The sandbox is built. Checking what the agent will see first."
 # Three things: wiki start and wiki status, run by the agent's own wiki command, and what
-# the plugin's session hook hands the agent, run as claude runs it. They run twice: once
-# with your HOME, as the agent's will, and once with the sandbox as HOME, which can't reach
-# anything of yours. Any difference between the two, once the plugin's data folder is
-# written alike, is something your HOME brought in, whatever it is called, and stops the
-# recording. The name check below can't tell a wiki called llm-wiki from the product's own
-# name, which the hook prints, so a name that the sandbox-only run prints too is left out
-# of it: the comparison, the `wiki list` check and the path checks still cover that wiki.
+# the plugin's session hook hands the agent, run as claude runs it. They run twice: in the
+# agent's environment, and in a bare one with only the sandbox's own variables. Any
+# difference, once the plugin's data folder is written alike, is something the agent's
+# environment brought in, whatever it is called, and stops the recording. The name check
+# below can't tell a wiki called llm-wiki from the product's own name, which the hook
+# prints, so a name that the bare run prints too is left out of it: the comparison, the
+# `wiki list` check and the path checks still cover that wiki.
 pdata="${SHIM%/bin/wiki}"
 [ -n "$SHIM" ] || pdata="$T0/plugin-data"
-# precheck <home>: the three, as the agent would see them with that HOME, tidied.
+# precheck <env function>: the three, in that environment, tidied.
 precheck() {
   {
-    (cd "$SH/code/harbor-api" && agent_env HOME="$1" "$S/bin/wiki" start && agent_env HOME="$1" "$S/bin/wiki" status)
+    (cd "$SH/code/harbor-api" && "$1" "$S/bin/wiki" start && "$1" "$S/bin/wiki" status)
     printf '{"session_id":"record-check","cwd":"%s","hook_event_name":"SessionStart","source":"startup"}' "$SH/code/harbor-api" \
-      | (cd "$SH/code/harbor-api" && agent_env HOME="$1" CLAUDE_PLUGIN_ROOT="$REPO" CLAUDE_PLUGIN_DATA="$pdata" bash "$REPO/hooks/session-start.sh") \
+      | (cd "$SH/code/harbor-api" && "$1" CLAUDE_PLUGIN_ROOT="$REPO" CLAUDE_PLUGIN_DATA="$pdata" bash "$REPO/hooks/session-start.sh") \
       | python3 -c 'import json, sys; print(json.load(sys.stdin)["hookSpecificOutput"]["additionalContext"])'
   } 2>&1 | tidy /dev/stdin | LC_ALL=C sed "s#$pdata#<plugin data>#g; s#~${pdata#"$REAL_HOME"}#<plugin data>#g"
 }
-precheck "$REAL_HOME" > "$T0/first"
-precheck "$SH" > "$T0/baseline"
+precheck agent_env > "$T0/first"
+precheck bare_env > "$T0/baseline"
 kept=""
 for w in $REAL_WIKIS; do grep -qw -- "$w" "$T0/baseline" || kept="$kept $w"; done
 REAL_WIKIS="$kept"
@@ -176,11 +208,11 @@ wikis="$(agent_env "$S/bin/wiki" list --names 2>/dev/null | sort | tr '\n' ' ')"
 if [ -n "$bad" ] || [ -n "$diffs" ] || [ "$wikis" != "billing global harbor-api " ]; then
   echo "error: stopped before asking anything. What the agent would read first isn't the sandbox alone:" >&2
   [ -z "$bad" ] || printf '  %s\n' "$bad" >&2
-  [ -z "$diffs" ] || { echo "  with your HOME it differs from the sandbox's own (> is yours):"; printf '%s\n' "$diffs" | sed 's/^/    /'; } >&2
+  [ -z "$diffs" ] || { echo "  the agent's environment reads differently from a bare one (> is the agent's):"; printf '%s\n' "$diffs" | sed 's/^/    /'; } >&2
   [ "$wikis" = "billing global harbor-api " ] || echo "  the wikis it would see: $wikis" >&2
   exit 1
 fi
-echo "ok: wiki start, wiki status and the session hook name only billing, global and harbor-api, and read the same with your HOME as with the sandbox's."
+echo "ok: wiki start, wiki status and the session hook name only billing, global and harbor-api, and read the same in the agent's environment as in a bare one."
 pend="$(cd "$SH/code/harbor-api" && agent_env "$S/bin/wiki" pending 2>/dev/null | grep -v 'nothing waiting' || true)"
 if [ -n "$pend" ]; then echo "error: notes still wait to be compiled: $pend" >&2; exit 1; fi
 echo "ok: no notes wait to be compiled."
@@ -212,7 +244,7 @@ for n in "${names[@]}"; do
   rc=$?
   if grep -qiE 'not logged in|please run /login|failed to authenticate|oauth' "$T0/$n.raw"; then
     echo "The demo's own Claude Code folder isn't signed in. Sign in there once, then run this again:" >&2
-    printf '  CLAUDE_CONFIG_DIR=%s claude auth login\n' "$CFG" >&2
+    printf '  env HOME=%s CLAUDE_CONFIG_DIR=%s claude auth login\n' "$SH" "$CFG" >&2
     exit 3
   fi
   if [ "$rc" != 0 ] || [ ! -s "$T0/$n.raw" ]; then
