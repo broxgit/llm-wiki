@@ -1,0 +1,18 @@
+# Recorded 2026-12-01 by scripts/demos/record.sh, with 2.1.316 (Claude Code), model sonnet.
+# Command, in the demo sandbox: cd ~/code/harbor-api && claude -p "What are my open tasks?" --model sonnet --output-format json --plugin-dir <this checkout> --strict-mcp-config --tools "Read,Grep,Glob,Bash" --allowedTools "Bash(wiki *)" "Bash(*/bin/wiki *)" --add-dir ~/wikis --no-session-persistence
+# The answer below is as the agent gave it. The sandbox's folder is written as ~.
+# Question: What are my open tasks?
+You have two open items in the harbor-api wiki (`~/wikis/harbor-api/open.md`):
+
+1. **Confirm the invoice event fields**
+   - This is waiting on Dana from billing.
+   - Its status is open.
+   - It was noted on 2026-12-01.
+2. **Turn off XML payloads**
+   - It was due on 2026-11-29, so it's **2 days overdue**.
+   - Its status is open.
+   - It was noted on 2026-12-01.
+
+Both came from the same note, `raw/2026-12-01-161926-invoice-fields.md`. I only read the open-items list, not that note, so I don't know more about either item.
+
+The repo has no `ROADMAP.md` or task tracker that I checked. These items are the only open ones the wiki shows.

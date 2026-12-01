@@ -45,10 +45,10 @@ Two files hold most of the code: `wiki.sh` (about 18,300 lines, 742 functions) a
 | `mcp/server.py` | The Python MCP server, used where there is no compiled helper. |
 | `extensions/` | Five shipped extensions (`wiki-jira`, `wiki-confluence`, `wiki-github`, `wiki-gitlab`, `wiki-jenkins`) and two shared Python modules. |
 | `obsidian-plugin/` | An Obsidian plugin that puts llm-wiki's commands inside Obsidian. |
-| `scripts/` | Maintainer and setup scripts: helper build, gallery, handbook hashes, CI change filter, plugin migration, Microsoft Copilot setup. |
-| `tests/` | The smoke suite, its part checker, the size budget, the UI lint, a pseudo-terminal runner, the Obsidian plugin test, and the output gallery. |
+| `scripts/` | Maintainer and setup scripts: helper build, gallery, handbook hashes, CI change filter, plugin migration, Microsoft Copilot setup. `scripts/demos/` holds the terminal demos: `vhs` tapes, the made-up week of work their sandbox starts from, `build.sh`, which renders them into `docs/assets/`, `record.sh`, which a person runs to record a real agent's answers into `transcripts/`, and `chat.py`, which the chat demos use to replay them. |
+| `tests/` | The smoke suite, its part checker, the size budget, the UI lint, the docs drift check, a pseudo-terminal runner, the Obsidian plugin test, and the output gallery. |
 | `tour/` | The guided tour: `guide.md`, three sample wikis and a sample code repository. The Go under it is sample code, not part of the helper. |
-| `docs/` | User guides (`claude-code`, `other-agents`, `using`, `teams`, `obsidian`, `extensions`, `troubleshooting`), and for maintainers `maintaining`, `conventions`, `agent-test` and this map. |
+| `docs/` | User guides (`claude-code`, `other-agents`, `using`, `teams`, `obsidian`, `extensions`, `troubleshooting`), and for maintainers `maintaining`, `conventions`, `agent-test` and this map. `docs/assets/` holds what the guides show: the Mermaid diagrams' sources and the rendered terminal demos. |
 | `.github/workflows/ci.yml` | The one CI workflow. |
 | `README.md`, `LICENSE` | The landing page, and the MIT licence. |
 | `AGENTS.md`, `CLAUDE.md` | Instructions for an agent working on this repo. `CLAUDE.md` only imports `AGENTS.md`. |
@@ -284,6 +284,7 @@ The repo has no package manifest with third-party libraries. The Go module has n
 | `node`, `npx` | The Obsidian plugin's test, and Microsoft's Agents Toolkit for `wiki setup microsoft-copilot` (version pinned in the script). |
 | `launchctl`, `systemctl`, `crontab` | The tick schedule. |
 | `iconv`, `open`, `xdg-open`, `osascript`, `notify-send` | Cleaning text for the hook, opening Obsidian, desktop notifications. |
+| `vhs` | For a maintainer only: rendering the terminal demos in `docs/assets/` with `scripts/demos/build.sh`. Its `--dry-run` needs only `python3`, which the demo sandbox's fixtures need too. |
 
 ### Services it talks to
 
@@ -342,6 +343,7 @@ A download is hashed once. `helper_fetch` writes `.verified` beside the binary: 
 | `tests/gallery/` | `scripts/gallery.sh` | Yes |
 | `handbook-hashes.tsv` | `scripts/handbook-hashes.sh` | Yes |
 | `tests/budget.tsv` | `tests/budget.sh --update` | Yes |
+| `docs/assets/*.gif` | `scripts/demos/build.sh`, which needs `vhs`. `--dry-run` runs each tape's commands without it. | No. CI doesn't render them. |
 
 ## Tests and CI
 
@@ -351,10 +353,11 @@ One large smoke suite covers the shell, the hooks, the extensions and the helper
 
 | Test | What it checks | How to run |
 | --- | --- | --- |
-| `tests/smoke.sh` | 78 named sections of end-to-end checks against `wiki.sh`, the hooks, the secret scan, each extension, the MCP servers and the plugin setups. Everything runs in a temp folder with its own `HOME`, so real wikis are never touched. | `tests/smoke.sh --section "<name>"` for one section, `--list` to name them, `--part <n>` for a CI part, no option for everything. |
+| `tests/smoke.sh` | 79 named sections of end-to-end checks against `wiki.sh`, the hooks, the secret scan, each extension, the MCP servers and the plugin setups. Everything runs in a temp folder with its own `HOME`, so real wikis are never touched. | `tests/smoke.sh --section "<name>"` for one section, `--list` to name them, `--part <n>` for a CI part, no option for everything. |
 | Helper parity | Inside the smoke suite: when `go` is installed it builds the helper and compares each ported command's output with the Bash, and the two MCP servers' replies as JSON. | Runs with the sections that cover a ported command. |
 | Go unit tests | 15 test files across `cmd/llm-wiki` and `internal/`. | `go test ./cmd/... ./internal/...`, with `gofmt -l cmd internal` and `go vet ./cmd/... ./internal/...`. Name the packages: `tour/` holds sample Go. |
 | `tests/smoke-parts.sh` | That the four parts add up to the whole suite: every check runs in exactly one part. | `tests/smoke-parts.sh` |
+| `tests/docs-drift.sh` | That the docs keep up with the code: every slash command named in `docs/claude-code.md`, every command in `wiki.sh`'s usage in `docs/using.md`, every relative link in `README.md`, `docs/*.md` and `tour/guide.md` finding its file and heading. The suite's "Docs keep up with the code" section tests it on a made-up tree. | `tests/docs-drift.sh`; CI's `lint` job runs it on every change |
 | `tests/budget.sh` | The size budget: bytes of text an agent is handed (hook output, `wiki start`, the handbook, the skill description, the MCP instructions), compared with `tests/budget.tsv`. | `tests/budget.sh` |
 | `tests/wiki-use-cases.tsv` | Command lines, each with whether it counts as a wiki lookup, upkeep or neither. It holds the three copies of that rule to one answer: two in `wiki.sh`'s Python and one in `internal/tokens`. A new spelling is added here. | The "Weekly report" section of `tests/smoke.sh`, and `go test ./internal/tokens/` |
 | `tests/ui-lint.sh` | No colour code outside `ui.sh`, and no command printing without the kit. | `tests/ui-lint.sh` |
@@ -376,7 +379,7 @@ The suite never uses the network or the machine's real services. `LLM_WIKI_*` va
 | Job | Runs on | Does |
 | --- | --- | --- |
 | `changes` | Linux | Decides whether the `go`, `helper` and smoke jobs run. `scripts/ci-changes.sh` says no only when every changed file is one nothing reads, such as the README, the roadmap and most guides in `docs/`. When it can't tell what changed, they run. |
-| `lint` | Linux | `shellcheck` on the shell scripts its step in `ci.yml` lists by name (a new script has to be added there, and a smoke test fails until it is), a check that the smoke matrix lists every part, and `claude plugin validate .` with a pinned Claude Code version. Always runs. |
+| `lint` | Linux | `shellcheck` on the shell scripts its step in `ci.yml` lists by name (a new script has to be added there, and a smoke test fails until it is), `tests/docs-drift.sh`, which fails when the docs fall behind the code (so a change to the guides alone, which skips the suite, is still checked), a check that the smoke matrix lists every part, and `claude plugin validate .` with a pinned Claude Code version. Always runs. |
 | `go` | Linux | `gofmt`, `go vet`, `go test` on the helper's packages, with the compiler `helper.lock` names. |
 | `helper` | Linux | Builds every platform with the compiler `helper.lock` names and fails unless the bytes match the lock. It publishes nothing. |
 | `release` | Linux | Once `lint`, `go`, `helper` and every smoke part have passed, publishes what `helper` built as the release `helper-<source hash>`, if it is not there yet. The one job whose token can write, and it checks out and runs none of the change's code. |
@@ -428,6 +431,8 @@ Function names are given instead of line numbers, because `wiki.sh` moves every 
 | What a command does | `cmd_<name>` in `wiki.sh`. The dispatcher is the last 300 lines or so of the file. | Add a smoke test. |
 | Adding a command | `cmd_<name>`, a line in the dispatcher, its lines in `usage_text`, and its name in `COMMANDS`, all in `wiki.sh` | `COMMANDS` feeds tab completion and keeps an extension from taking the name. A command an agent reads also goes in the `style_off` list in the dispatcher, so it prints plain. One an agent runs that writes goes in `PERM_SUBCOMMANDS`, the allow rules setup offers. |
 | How a command looks at a terminal | `ui.sh`, `docs/conventions.md` | Run `scripts/gallery.sh` and commit `tests/gallery/`. |
+| The demos and diagrams the guides show | `scripts/demos/`, `docs/assets/` | Run `scripts/demos/build.sh --dry-run` after changing a command a tape types, and re-render with `vhs` when its output changes. |
+| Keeping the docs in step with the code | `tests/docs-drift.sh`, run by CI's `lint` job, and its tests in the "Docs keep up with the code" section of `tests/smoke.sh` | A new slash command goes in `docs/claude-code.md`, and a new command in `docs/using.md`. A renamed heading breaks the links to it. |
 | A command that has a Go port | The Bash in `wiki.sh` and its package in `internal/`, together | Same bytes from both. Raise the protocol in both places. Run `scripts/helper.sh lock`. |
 | How `wiki.sh` finds and trusts a helper | In `wiki.sh`: `go_helper` (which one to use), `helper_ok` (the protocol check), `helper_fetch` (the download, kept only if its SHA-256 is the one in `helper.lock`), `helper_auto` (the background fetch at session start) | |
 | A rule agents follow | `template/AGENTS.md`, `template/rules/` | Bump the version, add a `CHANGELOG.md` section, run `scripts/handbook-hashes.sh`. |

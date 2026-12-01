@@ -8,7 +8,9 @@ It started with code, and it works the same for anything you come back to: resea
 - **It saves what matters, on its own.** Decisions and why, corrections, root causes, research findings. Not a log of everything, and nothing you mark off the record.
 - **It stays plain files.** One folder per project in `~/wikis`, readable in any editor or as an Obsidian vault. No database, no service. Keep its history with git, or let Obsidian Sync or iCloud carry the folder while llm-wiki keeps earlier versions on your computer.
 
-<!-- visual: hero demo -->
+![Asking the agent why the delivery queue is in Postgres and not Redis: it answers from the wiki, with the reason, the Redis trial that failed, the cost, and the page it read](docs/assets/chat-why.gif)
+
+*A recorded answer from a real Claude Code session, on a made-up project. The session had never seen the decision being made: it read the wiki.*
 
 ## Start here
 
@@ -20,6 +22,26 @@ It started with code, and it works the same for anything you come back to: resea
 | **Joining a team** that already shares its wikis | [Teams](docs/teams.md#join-a-shared-collection) | Copy the team's collection to your machine, then follow the guide for your agent. |
 
 Runs on macOS and Linux. Windows isn't supported on its own. WSL2 runs Linux, so llm-wiki may work there, but nobody has tested it.
+
+## What it looks like
+
+You ask in your own words, and the answer comes from what the wikis hold. Two more recorded answers, from the same made-up project:
+
+<details>
+<summary><b>"Give me today's stand-up update"</b></summary>
+
+![Asking the agent for today's stand-up update: it answers with yesterday, today and blockers, drawn from commits, journal entries and the wikis](docs/assets/chat-standup.gif)
+
+</details>
+
+<details>
+<summary><b>"What are my open tasks?"</b></summary>
+
+![Asking the agent for open tasks: it lists two items from the wiki, one waiting on a teammate and one two days overdue](docs/assets/chat-open.gif)
+
+</details>
+
+The commands you can type yourself, such as `wiki status` and `wiki find`, are shown in [Using it](docs/using.md#everyday-use).
 
 ## What it does
 
@@ -86,7 +108,21 @@ In Obsidian, your wikis are a vault. You read the pages there, type your own not
 
 ## How it works
 
-<!-- visual: loop diagram -->
+```mermaid
+flowchart TB
+    work["<b>You work with your agent</b>"]
+    note["<b>A note is saved in raw/</b><br/>a decision, a fix, a finding"]
+    inbox["<b>A note you type yourself</b><br/>in inbox/, taken in when a session starts"]
+    page["<b>At the next pause, notes become pages</b><br/>in wiki/"]
+    index["<b>Each page gets one line in index.md</b><br/>the short list of pages"]
+    read["<b>The next session reads index.md</b><br/>and opens only the pages it needs"]
+    work --> note
+    inbox --> note
+    note --> page
+    page --> index
+    index --> read
+    read --> work
+```
 
 Each project has a wiki in `~/wikis`, named after its repository. When the session produces something worth keeping, the assistant writes a short dated note into that wiki's `raw/` folder. After it has answered you, at the first pause, it compiles waiting notes into small linked pages and lists them in `index.md`. Every session starts by reading that index, so answers come from compiled pages instead of rereading everything.
 
