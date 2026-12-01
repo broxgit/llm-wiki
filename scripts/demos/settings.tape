@@ -2,7 +2,7 @@
 # build.sh renders each tape with this file beside it.
 Set Shell "bash"
 Set FontSize 16
-Set Width 1100
+Set Width 1320
 Set Height 620
 Set Padding 24
 Set TypingSpeed 45ms

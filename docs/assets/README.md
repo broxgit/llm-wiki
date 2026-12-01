@@ -11,7 +11,7 @@ What the guides show, and how each one is made. Nothing here is a guide of its o
 | `tour-opening.gif` | `wiki tour`, and how the tour opens. | `scripts/demos/build.sh tour-opening` |
 | `obsidian-vault.png` | The wikis as an Obsidian vault. | By hand: see below. |
 
-A GIF is listed before it exists: rendering needs [vhs](https://github.com/charmbracelet/vhs). Don't link one from a guide until it has been rendered and committed, or the link check in `tests/smoke.sh` fails.
+The GIFs were rendered with [vhs](https://github.com/charmbracelet/vhs) 0.12.1, 1320 by 620 at 15 frames a second, each under 200 KB. Link an image from a guide only once its file is committed, or the link check in `tests/smoke.sh` fails: the Obsidian screenshot isn't yet.
 
 ## The demos
 
