@@ -3720,10 +3720,13 @@ cmd_lock() {
 #   agent=...  claude (the default), or a command line that takes the prompt on stdin
 #   model=...  the model claude runs (default sonnet)
 # The script takes and frees the lock and syncs, so a run that dies can't leave the
-# lock held. The agent only writes pages, the index and the log.
+# lock held. The agent only writes pages, the index, the log, open.md and patterns.md.
 COMPILE_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/llm-wiki/compile"
 COMPILE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/llm-wiki/compile"
-COMPILE_SUBCOMMANDS="pending find capture index log"
+# The wiki commands a compile runs, separated by commas: open add, open done and patterns seen
+# file a note's Waiting:, Due:, Done: and Feedback: lines, as rules/compile.md says. Each is a
+# rule of its own, so open --data and the rest of patterns stay out.
+COMPILE_SUBCOMMANDS="pending,find,capture,index,log,open add,open done,patterns seen"
 
 compile_get() { sed -n "s/^$1=//p" "$COMPILE_FILE" 2>/dev/null | head -n 1; }
 # compile_limit_ok: whether LLM_WIKI_COMPILE_TIMEOUT, the seconds a run gets, is one it can
@@ -3782,7 +3785,62 @@ compile_agent_runs() {
   "$(compile_agent)" --version </dev/null >/dev/null 2>&1
 }
 
-# compile_prompt <wiki root> <name> <wiki command>: what the headless agent is told.
+# compile_word <text>: the text as one word for the agent's shell, as the prompt writes it: as
+# it is when it is plain, in single quotes otherwise, so a path with a space is still one word,
+# and a word that starts with ~ or holds a = is never opened out by a shell such as zsh.
+compile_word() {
+  local LC_ALL=C  # no command runs here, so the local is enough
+  case "$1" in
+    '' | *[!A-Za-z0-9_./@+-]*) sh_quote "$1" ;;
+    *) printf '%s' "$1" ;;
+  esac
+}
+
+# compile_rule_word <command form>: the form as a tool rule for Claude Code names it, and as
+# the prompt writes the command, so the two agree character for character: as it is when it is
+# plain, in single quotes when it has a space, with a ~/ at its start left outside them, where a
+# shell expands it. A form with a space is never named unquoted: the rule would match a command
+# that runs the first part of the path. Fails, and the form gets no rule, for one with a
+# character a rule could read as more than itself, as wiki-github's rule_safe refuses: a star,
+# a bracket, a quote, a comma, which may part one rule from the next, or a =, which makes an
+# assignment of it. And for one that isn't a command's path: one that starts with - or with ~
+# but not ~/, or that ends with /.
+compile_rule_word() {
+  local LC_ALL=C pre="" t="$1"  # no command runs here, so the local is enough
+  case "$t" in '' | -* | */ | . | .. | */. | */.. | *[!A-Za-z0-9\ _./@+~-]*) return 1 ;; esac
+  # shellcheck disable=SC2088
+  case "$t" in "~/"*) pre="~/"; t="${t:2}" ;; '~'*) return 1 ;; esac
+  # A tilde past the start is quoted too: zsh can read one inside a word as "but not".
+  case "$t" in *' '* | *'~'*) printf "%s'%s'" "$pre" "$t" ;; *) printf '%s%s' "$pre" "$t" ;; esac
+}
+
+# prompt_safe <text>: whether the prompt can carry it: no backtick, which would end a code span,
+# and no control character, such as a line break, which would add lines of its own.
+prompt_safe() {
+  case "$1" in *'`'*) return 1 ;; esac
+  ! has_cntrl "$1"
+}
+
+# compile_wiki_arg <wiki root, in full>: how the agent's wiki commands name the wiki. Its short
+# name when that reaches this same folder in the agent's shell too: the name is one valid_name
+# takes, so it can't read as an option, the wiki is in the collection, and the agent inherits
+# the collection in WIKIS_DIR, in full, since it runs in the wiki's folder. Its full path
+# otherwise. By name alone, a wiki outside the collection, or one named like a wiki in it, such
+# as another collection's global, had its pages edited while pending, index and log read and
+# wrote the other one.
+compile_wiki_arg() {
+  local name="${1##*/}" flags
+  flags="$(declare -p WIKIS_DIR 2>/dev/null || true)"
+  flags="${flags#declare -}"
+  flags="${flags%% *}"
+  case "$flags" in *x*) ;; *) printf '%s' "$1"; return 0 ;; esac
+  case "${WIKIS_DIR:-}" in /*) ;; *) printf '%s' "$1"; return 0 ;; esac
+  if valid_name "$name" && [ "$(resolve "$name")" = "$1" ]; then printf '%s' "$name"; return 0; fi
+  printf '%s' "$1"
+}
+
+# compile_prompt <wiki root> <the wiki, as one word> <wiki command, as one word>: what the
+# headless agent is told.
 compile_prompt() {
   cat <<EOF
 You are compiling the waiting notes in the wiki at $1, unattended. Nobody is watching, and nobody can answer a question.
@@ -3790,8 +3848,11 @@ You are compiling the waiting notes in the wiki at $1, unattended. Nobody is wat
 1. Read $1/AGENTS.md and $1/rules/compile.md, and follow them for an ingest, with the differences below.
 2. The compile lock is already held for you. Don't take it, renew it or release it.
 3. Compile every waiting note. \`$3 pending $2\` lists them, and \`$3 pending $2 --show\` prints them.
-4. Finish with \`$3 index $2\` and one \`$3 log $2 ingest\` entry per note, as rules/compile.md says.
-5. Don't commit or sync. That happens after you finish.
+4. File a note's \`Waiting:\`, \`Due:\` and \`Done:\` lines with \`$3 open add $2 ...\` and \`$3 open done $2 ...\`, and its \`Feedback:\` lines with \`$3 patterns seen $2 ...\`, as rules/open.md and rules/patterns.md say.
+5. Finish with \`$3 index $2\` and one \`$3 log $2 ingest\` entry per note, as rules/compile.md says.
+6. Don't commit or sync. That happens after you finish.
+
+Where the rules say \`wiki.sh <command> <wiki>\` for this wiki, run \`$3 <command> $2\`, exactly so: other spellings are refused.
 
 Because you are unattended:
 - Never resolve a contradiction, merge or delete pages, or restructure. Where a note disagrees with a page, flag it as rules/conflicts.md says and move on.
@@ -3804,27 +3865,53 @@ End with one line: pages created, pages updated, corrections, conflicts, and any
 EOF
 }
 
-# compile_agent_run <wiki root> <name>: run the agent on the prompt, in the wiki's folder.
+# compile_agent_run <wiki root>: run the agent on the prompt, in the wiki's folder.
+# LLM_WIKI_COMPILE_WIKI hands another agent the wiki as the prompt's commands name it.
 compile_agent_run() {
-  local root="$1" name="$2" agent c f s model rules=()
+  local root="$1" agent c w cw f s r model rules=() SPLIT=()
   agent="$(compile_agent)"
   if from_plugin; then c="$(plugin_cmd)"; else c="$REPO/wiki.sh"; fi
+  # In full: the agent runs in the wiki's folder, where a relative path leads elsewhere. The
+  # folder is opened to find it, not worked out from the text: with a link on the way, a ".."
+  # after it leads somewhere else than the folder the run locked.
+  case "$root" in
+    /*) ;;
+    *) root="$(CDPATH='' cd -P -- "./$root" 2>/dev/null && pwd -P)" || { echo "error: can't open the wiki's folder, so no agent was started"; return 1; } ;;
+  esac
+  if ! prompt_safe "$root"; then
+    echo "error: the wiki's path holds a backtick or a control character, which the agent's prompt can't carry, so no agent was started. Do: move the wiki to a folder whose path has neither"
+    return 1
+  fi
+  w="$(compile_wiki_arg "$root")"
   if ! compile_agent_is_claude; then
-    compile_prompt "$root" "$name" "$c" | (cd "$root" && LLM_WIKI_COMPILE_WIKI="$name" sh -c "$agent")
+    if ! prompt_safe "$c"; then
+      echo "error: the path of llm-wiki's command holds a backtick or a control character, which the agent's prompt can't carry, so no agent was started. Do: keep llm-wiki in a folder whose path has neither"
+      return 1
+    fi
+    cw="$(compile_rule_word "$c")" || cw="$(compile_word "$c")"
+    compile_prompt "$root" "$(compile_word "$w")" "$cw" | (cd "$root" && LLM_WIKI_COMPILE_WIKI="$w" sh -c "$agent")
     return $?
+  fi
+  # The prompt's command needs a rule, or every wiki command the agent runs is refused. It is
+  # written as its rule names it.
+  if ! cw="$(compile_rule_word "$c")"; then
+    echo "error: a tool rule can't hold the path $(tilde "$c"), so Claude Code wasn't started. Do: keep llm-wiki in a folder whose path has only letters, digits, spaces and . _ - / @ + ~"
+    return 1
   fi
   # A headless run refuses a tool nobody allowed, so it gets file tools and the wiki
   # commands a compile needs. The user's own allow rules still apply on top of these.
+  split_list , "$COMPILE_SUBCOMMANDS"
   while IFS= read -r f; do
     [ -n "$f" ] || continue
-    for s in $COMPILE_SUBCOMMANDS; do rules+=("Bash($f $s *)"); done
+    r="$(compile_rule_word "$f")" || continue
+    for s in "${SPLIT[@]}"; do rules+=("Bash($r $s *)"); done
   done <<EOF2
 $(perm_forms)
 EOF2
   model="$(compile_get model)"
-  compile_prompt "$root" "$name" "$c" \
+  compile_prompt "$root" "$(compile_word "$w")" "$cw" \
     | (cd "$root" && "$agent" -p --model "${model:-sonnet}" --permission-mode acceptEdits \
-        --allowedTools Read Glob Grep Edit Write "${rules[@]}")
+        --allowedTools Read Glob Grep Edit Write ${rules[@]+"${rules[@]}"})
 }
 
 # kill_tree <pid> [<its parent>]: stop a process and everything it started, and return once
@@ -4124,7 +4211,7 @@ compile_run() {
   rc=0
   limit="${LLM_WIKI_COMPILE_TIMEOUT:-1200}"
   start="$(date -u +%s)"
-  compile_agent_run "$root" "$name" > "$out" 2>&1 &
+  compile_agent_run "$root" > "$out" 2>&1 &
   COMPILE_AGENT_PID=$!
   # The watchdog has with_limit's shape: it sleeps in the background and waits, so a signal
   # reaches it at once and it takes its sleep with it, and it ends with status 0 when stopped,
@@ -4196,7 +4283,7 @@ EOF
   f="$COMPILE_DIR/runs.csv"
   [ -e "$f" ] || [ -L "$f" ] || ( set -C; echo "$COMPILE_RUNS_HEAD" > "$f" ) 2>/dev/null || true
   if [ -f "$f" ] && [ ! -L "$f" ]; then
-    printf '%s,%s,%s,%s,%s,%s,%s,%s,%s,,%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$name" "$n" "$left" "$secs" "$oldest" "$result" "$(compile_agent | awk '{ sub(/.*\//, "", $1); print $1 }')" "$(compile_coll "${root%/*}")" "$(csv_value "${out##*/}")" >> "$f" 2>/dev/null || true
+    printf '%s,%s,%s,%s,%s,%s,%s,%s,%s,,%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$(csv_value "$name")" "$n" "$left" "$secs" "$oldest" "$result" "$(compile_agent | awk '{ sub(/.*\//, "", $1); print $1 }')" "$(compile_coll "${root%/*}")" "$(csv_value "${out##*/}")" >> "$f" 2>/dev/null || true
   fi
   echo "compiled: $name, $((n - left)) of $n note(s) in ${secs}s, $result. Output: $(tilde "$out")"
   [ -z "$last" ] || echo "Its last line: $last"
@@ -15865,7 +15952,9 @@ PY
 # Claude Code's auto mode stops a session that pushes to a remote and asks, and a
 # session may not grant itself the permission. So setup offers allow rules for the
 # wiki commands that write, in the user's own ~/.claude/settings.json.
-PERM_SUBCOMMANDS="start capture lock log index sync"
+# Separated by commas, since a compile's open add, open done and patterns seen are two words:
+# each is a rule of its own, so open --data and the rest of patterns stay out.
+PERM_SUBCOMMANDS="start,capture,lock,log,index,sync,open add,open done,patterns seen"
 # What the rules for capture and sync allow, said where setup offers them. capture's check
 # on --copy and --file is a speed bump, and a note on stdin can be any file.
 PERM_REACH="With these, a session can save any file it can read into a wiki and push it."
@@ -15890,9 +15979,10 @@ perm_forms() {
 # A pipe, not < <(...): on bash 3.2 the substituted process's exit can interrupt
 # a printf here with EINTR ("write error: Interrupted system call", macOS CI).
 perm_rules() {
-  local f s
+  local f s SPLIT=()
+  split_list , "$PERM_SUBCOMMANDS"
   perm_forms | while IFS= read -r f; do
-    for s in $PERM_SUBCOMMANDS; do printf 'Bash(%s %s *)\n' "$f" "$s"; done
+    for s in "${SPLIT[@]}"; do printf 'Bash(%s %s *)\n' "$f" "$s"; done
   done
 }
 
@@ -15980,7 +16070,7 @@ setup_permissions() {
   fi
   ui_detail "Your assistant saves and backs up notes by running wiki commands. Claude Code stops to ask you each time,"
   ui_detail "and it can't give itself permission. Allowing these once lets it run them without asking, and nothing else:"
-  echo "  $WIKI_CMD $(printf '%s' "$PERM_SUBCOMMANDS" | sed 's/ /, /g')"
+  echo "  $WIKI_CMD $(printf '%s' "$PERM_SUBCOMMANDS" | sed 's/,/, /g')"
   ui_detail "$PERM_REACH"
   if ask_yn "Add $n allow rule(s) to ~/.claude/settings.json?" y; then
     [ ! -e "$HOME/.claude/settings.json" ] || had=" (backup beside it)"
@@ -17887,8 +17977,13 @@ plugin = re.compile(r"(?:%s|~)/\.claude/plugins/data/[^/]*llm-wiki[^/]*/bin/wiki
 def ours(rule):
     if not isinstance(rule, str) or not rule.startswith("Bash(") or not rule.endswith(" *)"):
         return False
-    cmd, _, sub = rule[5:-3].rpartition(" ")
-    return sub in os.environ["SUBS"].split() and (cmd in cmds or plugin.fullmatch(cmd) is not None)
+    # A word may be two, such as open add: the command is what comes before it.
+    for sub in os.environ["SUBS"].split(","):
+        if rule[5:-3].endswith(" " + sub):
+            cmd = rule[5:-3][:-len(sub) - 1]
+            if cmd in cmds or plugin.fullmatch(cmd) is not None:
+                return True
+    return False
 mine = [r for r in allow if ours(r)]
 if not remove:
     if mine:

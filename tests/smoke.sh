@@ -3083,6 +3083,149 @@ rm -f "$M7R/runs.csv" && mkdir "$M7R/runs.csv"
 m7_compile "$M7A" XDG_STATE_HOME="$T/m7r"
 case "$out" in *"Is a directory"*) bad "a runs.csv that is a folder gets no row, and no error" "$out" ;; *"compiled: global, 1 of 1 note(s)"*", ok."*) ok "a runs.csv that is a folder gets no row, and no error" ;; *) bad "a runs.csv that is a folder gets no row, and no error" "$out" ;; esac
 rm -rf "$M7A" "$M7B" "$M7N" "$M7S" "$T/m7link" "$T/m7r" "$M7Q" "$T/m7victim" "$T/m7victim.csv" "$T/m7clock" "$T/m7-before"
+# A wiki outside the collection, named like one inside it. The agent was told its base name,
+# so pending, index and log read and wrote the one inside while it edited this one's pages.
+printf 'agent=%s\n' "$T/bin/fake-agent" > "$BGC"
+OW="$T/outw/bg"
+mkdir -p "$T/outw" && "$W" new "$OW" >/dev/null 2>&1
+printf 'Captured: 2026-01-01\n\nOutside.\n' > "$OW/raw/2026-01-01-000001-outside.md"
+printf 'Captured: 2026-01-01\n\nInside.\n' > "$BG/raw/2026-01-01-000020-inside.md"
+out="$("$W" compile "$OW" 2>&1)"
+case "$out" in *"compiled: bg, 1 of 1 note(s)"*", ok."*) ok "a wiki outside the collection, named like one in it, is compiled as itself" ;; *) bad "a wiki outside the collection, named like one in it, is compiled as itself" "$out" ;; esac
+check "its own log has the entry" grep -q 'raw/2026-01-01-000001-outside.md' "$OW/log.md"
+expect "and the wiki in the collection still has its note waiting" "000020-inside" "$W" pending bg
+lacks "with nothing logged for the other's note" "000001-outside" cat "$BG/log.md"
+check "the agent is told the wiki by its path" grep -qF "pending $OW\`" "$T/fake-prompt"
+# The wiki in the collection keeps its short name where the agent inherits the collection in
+# WIKIS_DIR, as here. Where WIKIS_DIR isn't handed on, as with --collection or a collection
+# worked out from the folder, or isn't a full path, the agent's commands would go elsewhere by
+# name, so they name the wiki by its path.
+out="$("$W" compile bg 2>&1)"
+case "$out" in *"compiled: bg, "*", ok."*) ok "a wiki in the collection compiles" ;; *) bad "a wiki in the collection compiles" "$out" ;; esac
+check "named by its short name, with WIKIS_DIR handed on" grep -qF " pending bg\`" "$T/fake-prompt"
+SC="$T/sidec"
+WIKIS_DIR="$SC" "$W" new sw >/dev/null 2>&1
+printf 'side\t%s\n' "$SC" > "$HOME/.config/llm-wiki/collections"
+printf 'Captured: 2026-01-01\n\nSide.\n' > "$SC/sw/raw/2026-01-01-000001-side.md"
+out="$(env -u WIKIS_DIR "$W" --collection side compile sw 2>&1)"
+case "$out" in *"compiled: sw, 1 of 1 note(s)"*", ok."*) ok "with --collection, a wiki compiles" ;; *) bad "with --collection, a wiki compiles" "$out" ;; esac
+check "named by its path" grep -qF " pending $SC/sw\`" "$T/fake-prompt"
+rm -f "$HOME/.config/llm-wiki/collections"
+printf 'Captured: 2026-01-01\n\nSide.\n' > "$SC/sw/raw/2026-01-01-000002-side.md"
+out="$(cd "$T" && env -u WIKIS_DIR LLM_WIKI_DEFAULT_DIR="$SC" "$W" compile sw 2>&1)"
+case "$out" in *"compiled: sw, 1 of 1 note(s)"*", ok."*) ok "with the collection worked out from the folder, a wiki compiles" ;; *) bad "with the collection worked out from the folder, a wiki compiles" "$out" ;; esac
+check "named by its path" grep -qF " pending $SC/sw\`" "$T/fake-prompt"
+# A relative WIKIS_DIR: the agent runs in the wiki's folder, where it leads elsewhere.
+printf 'Captured: 2026-01-01\n\nRelative.\n' > "$BG/raw/2026-01-01-000021-relative.md"
+out="$(cd "$T" && WIKIS_DIR=wikis "$W" compile bg 2>&1)"
+case "$out" in *"compiled: bg, 1 of 1 note(s)"*", ok."*) ok "with a relative WIKIS_DIR, a wiki compiles" ;; *) bad "with a relative WIKIS_DIR, a wiki compiles" "$out" ;; esac
+check "and the agent is given its path in full" bash -c "grep -qF 'wiki at $BG, unattended' '$T/fake-prompt' && grep -qF ' pending $BG\`' '$T/fake-prompt'"
+# A path the prompt can't carry: a backtick would end a code span, a line break add lines.
+BT="$T/back\`tick/bt"
+mkdir -p "$T/back\`tick" && "$W" new "$BT" >/dev/null 2>&1
+printf 'Captured: 2026-01-01\n\nTick.\n' > "$BT/raw/2026-01-01-000001-tick.md"
+rm -f "$T/fake-prompt"
+out="$("$W" compile "$BT" 2>&1)" && bad "a wiki whose path holds a backtick starts no agent" "$out" || case "$out" in *"0 of 1 note(s)"*", failed."*"Its last line: error: the wiki's path holds a backtick or a control character"*) ok "a wiki whose path holds a backtick starts no agent" ;; *) bad "a wiki whose path holds a backtick starts no agent" "$out" ;; esac
+check "and no agent ran" test ! -e "$T/fake-prompt"
+# A wiki's name holding a comma is one field in runs.csv.
+CW="$T/comma/a,b"
+# new takes no such name, so the wiki is made under another and moved.
+mkdir -p "$T/comma" && "$W" new "$T/comma/ab" >/dev/null 2>&1 && mv "$T/comma/ab" "$CW"
+printf 'Captured: 2026-01-01\n\nComma.\n' > "$CW/raw/2026-01-01-000001-comma.md"
+"$W" compile "$CW" >/dev/null 2>&1
+check "a wiki's name with a comma is one field in the runs" bash -c "tail -n 1 '$BGR' | grep -q ',a_b,1,0,'"
+# A wiki in the collection whose name reads as an option is named by its path.
+"$W" new opsx >/dev/null 2>&1 && mv "$WIKIS_DIR/opsx" "$WIKIS_DIR/-ops"
+printf 'Captured: 2026-01-01\n\nOps.\n' > "$WIKIS_DIR/-ops/raw/2026-01-01-000001-ops.md"
+out="$("$W" compile "$WIKIS_DIR/-ops" 2>&1)"
+case "$out" in *"compiled: -ops, 1 of 1 note(s)"*", ok."*) ok "a wiki named like an option compiles" ;; *) bad "a wiki named like an option compiles" "$out" ;; esac
+check "named by its path, not as an option" grep -qF " pending $WIKIS_DIR/-ops\`" "$T/fake-prompt"
+rm -rf "$SC" "$T/back\`tick" "$T/comma" "$WIKIS_DIR/-ops"
+# Claude Code, as a stand-in that runs a wiki command only when a rule names it as typed, and
+# files a note's Waiting:, Done: and Feedback: lines as rules/compile.md says. The wiki is
+# outside the collection and named like one in it, and both its path and the command's have a
+# space, the command's under HOME, so one of its rules is ~/'...'. The compile agent wasn't allowed open add, open done or patterns seen, so a note with
+# such lines was left waiting, or logged without them.
+RD="$T/rule"
+mkdir -p "$RD/bin" "$T/out side"
+cat > "$RD/bin/claude" <<'FAKE'
+#!/bin/sh
+[ "$1" != --version ] || exit 0
+printf '%s\n' "$@" > "$RULE_DIR/args"
+cat > "$RULE_DIR/prompt"
+line="$(sed -n 's/.*`\(.* pending [^`]*\)` lists them.*/\1/p' "$RULE_DIR/prompt")"
+prefix="${line% pending *}"
+eval "set -- $line"
+cmd="$1" wiki="$3"
+run() {
+  sub="$1"; shift
+  if grep -qxF "Bash($prefix $sub *)" "$RULE_DIR/args"; then
+    # shellcheck disable=SC2086
+    "$cmd" $sub "$wiki" "$@"
+  else
+    echo "refused: $prefix $sub" >> "$RULE_DIR/refused"
+    return 1
+  fi
+}
+for f in $(run pending | sed -n 's/^\(raw\/[^ ]*\).*/\1/p'); do
+  done_ok=1
+  while IFS= read -r l; do
+    case "$l" in
+      "Waiting: "*) v="${l#Waiting: }"; run "open add" "${v#* | }" --who "${v%% | *}" --from "$f" >/dev/null || done_ok=0 ;;
+      "Done: "*) run "open done" "${l#Done: }" --from "$f" >/dev/null || done_ok=0 ;;
+      "Feedback: "*) v="${l#Feedback: }"; r="${v##* | }"; run "patterns seen" "$r" --kind "${v%% | *}" --rule "$r" --from "$f" >/dev/null || done_ok=0 ;;
+    esac
+  done < "$f"
+  [ "$done_ok" = 0 ] || run log ingest "Rule" --source "$f" >/dev/null
+done
+FAKE
+chmod +x "$RD/bin/claude"
+ln -s "$REPO" "$HOME/sp ace"
+RW="$T/out side/rb"
+"$W" new rb >/dev/null 2>&1
+"$W" new "$RW" >/dev/null 2>&1
+printf 'Captured: 2026-01-01\n\nInside.\n' > "$WIKIS_DIR/rb/raw/2026-01-01-000001-inside.md"
+printf 'Captured: 2026-01-01\n\nWaiting: user | Confirm the rule agent hook\nFeedback: lesson | here | Name the wiki by its path\n' > "$RW/raw/2026-01-01-000001-wait.md"
+printf 'Captured: 2026-01-01\n\nDone: Confirm the rule agent hook\n' > "$RW/raw/2026-01-01-000002-done.md"
+printf 'agent=%s\n' "$RD/bin/claude" > "$BGC"
+out="$(RULE_DIR="$RD" "$HOME/sp ace/wiki.sh" compile "$RW" 2>&1)"
+case "$out" in *"compiled: rb, 2 of 2 note(s)"*", ok."*) ok "Claude Code compiles notes with waiting, done and feedback lines" ;; *) bad "Claude Code compiles notes with waiting, done and feedback lines" "$out $(cat "$RD/refused" 2>/dev/null)" ;; esac
+check "running no wiki command a rule doesn't name" test ! -e "$RD/refused"
+check "allowed open add, open done and patterns seen" bash -c "grep -qxF 'Bash(wiki open add *)' '$RD/args' && grep -qxF 'Bash(wiki open done *)' '$RD/args' && grep -qxF 'Bash(wiki patterns seen *)' '$RD/args'"
+check "and not open --data, open or patterns on their own" bash -c "! grep -q '^Bash(wiki open [^ad]' '$RD/args' && ! grep -qxF 'Bash(wiki open *)' '$RD/args' && ! grep -qxF 'Bash(wiki patterns *)' '$RD/args' && ! grep -q '^Bash(wiki patterns [^s]' '$RD/args'"
+check "with a command whose path has a space in quotes, and never unquoted" bash -c "grep -qxF \"Bash('$HOME/sp ace/wiki.sh' open add *)\" '$RD/args' && ! grep -qF 'Bash($HOME/sp ace' '$RD/args'"
+check "and its form under HOME with ~/ outside the quotes" grep -qxF "Bash(~/'sp ace/wiki.sh' open add *)" "$RD/args"
+check "which a shell opens out to the command" sh -c "HOME='$HOME'; [ -x ~/'sp ace/wiki.sh' ]"
+check "the prompt names the wiki and the command in quotes" grep -qF "\`'$HOME/sp ace/wiki.sh' pending '$RW'\`" "$RD/prompt"
+check "open.md has the entry, closed" bash -c "grep -q 'Confirm the rule agent hook' '$RW/open.md' && grep -q 'done 20' '$RW/open.md'"
+check "patterns.md has the feedback" grep -qF 'Name the wiki by its path' "$RW/patterns.md"
+check "and the wiki in the collection named like it is untouched" bash -c "cmp -s '$REPO/template/open.md' '$WIKIS_DIR/rb/open.md' && cmp -s '$REPO/template/patterns.md' '$WIKIS_DIR/rb/patterns.md' && ! grep -q 'raw/' '$WIKIS_DIR/rb/log.md' && '$W' pending rb | grep -q 000001-inside"
+# The plugin's own command, as a plugin install runs it: from its folder under
+# ~/.claude/plugins, through the command in its data folder, which the prompt names.
+PLD="$HOME/.claude/plugins/cache/llm-wiki/llm-wiki"
+PLC="$HOME/.claude/plugins/data/llm-wiki-llm-wiki/bin/wiki"
+PLMADE=""
+[ -e "$PLC" ] || PLMADE=1
+mkdir -p "$PLD" "${PLC%/*}"
+ln -s "$REPO" "$PLD/9.9.9"
+[ -z "$PLMADE" ] || { printf '#!/bin/sh\nexec "%s/wiki.sh" "$@"\n' "$PLD/9.9.9" > "$PLC"; chmod +x "$PLC"; }
+printf 'Captured: 2026-01-01\n\nWaiting: user | Check the plugin form\n' > "$RW/raw/2026-01-01-000004-plugin.md"
+rm -f "$RD/args" "$RD/prompt" "$RD/refused"
+out="$(RULE_DIR="$RD" "$PLD/9.9.9/wiki.sh" compile "$RW" 2>&1)"
+case "$out" in *"compiled: rb, 1 of 1 note(s)"*", ok."*) ok "a plugin install's Claude Code compiles through the plugin's command" ;; *) bad "a plugin install's Claude Code compiles through the plugin's command" "$out $(cat "$RD/refused" 2>/dev/null)" ;; esac
+check "the prompt names the plugin's command as its rule does" bash -c "grep -qF '\`$PLC pending ' '$RD/prompt' && grep -qxF 'Bash($PLC open add *)' '$RD/args' && grep -qxF 'Bash(~/.claude/plugins/data/llm-wiki-llm-wiki/bin/wiki open add *)' '$RD/args'"
+check "and the entry is in open.md" grep -qF 'Check the plugin form' "$RW/open.md"
+rm -f "$PLD/9.9.9"
+[ -z "$PLMADE" ] || rm -f "$PLC"
+# A command path with a star, which a rule would read as a wildcard: Claude Code isn't
+# started, and the run says why.
+ln -s "$REPO" "$T/st*ar"
+printf 'Captured: 2026-01-01\n\nStar.\n' > "$RW/raw/2026-01-01-000003-star.md"
+rm -f "$RD/args" "$RD/prompt"
+out="$(RULE_DIR="$RD" "$T/st*ar/wiki.sh" compile "$RW" 2>&1)" && bad "a command path a rule can't hold runs no Claude Code" "$out" || case "$out" in *"0 of 1 note(s)"*", failed."*"Its last line: error: a tool rule can't hold the path "*) ok "a command path a rule can't hold runs no Claude Code" ;; *) bad "a command path a rule can't hold runs no Claude Code" "$out" ;; esac
+check "the stand-in was never started" bash -c "[ ! -e '$RD/args' ] && [ ! -e '$RD/prompt' ]"
+rm -rf "$T/outw" "$T/out side" "$RD" "$WIKIS_DIR/rb"
+rm -f "$HOME/sp ace" "$T/st*ar"
 rm -f "$BGC"
 fi
 
@@ -6515,14 +6658,17 @@ if section "Claude Code permissions"; then
 mkdir -p "$HOME/.claude" && printf '{"permissions":{"allow":["Bash(ls *)"]},"theme":"dark"}\n' > "$HOME/.claude/settings.json"
 mkdir -p "$HOME/.claude/plugins/data/llm-wiki-llm-wiki/bin" && printf '#!/bin/sh\n' > "$HOME/.claude/plugins/data/llm-wiki-llm-wiki/bin/wiki" && chmod +x "$HOME/.claude/plugins/data/llm-wiki-llm-wiki/bin/wiki"
 out="$("$W" permissions 2>&1)"
-for want in '"Bash(wiki sync *)",' "wiki.sh sync *)" "wiki.sh capture *)" "data/llm-wiki-llm-wiki/bin/wiki sync *)" "missing from ~/.claude/settings.json"; do
+for want in '"Bash(wiki sync *)",' "wiki.sh sync *)" "wiki.sh capture *)" "data/llm-wiki-llm-wiki/bin/wiki sync *)" '"Bash(wiki open add *)",' '"Bash(wiki open done *)",' '"Bash(wiki patterns seen *)",' "wiki.sh open add *)" "missing from ~/.claude/settings.json"; do
   case "$out" in *"$want"*) ok "permissions prints: $want" ;; *) bad "permissions prints: $want" "$out" ;; esac
 done
 expect "setup --list counts the missing rules" "allow rule(s) missing" "$W" setup --list
+# A compile files a note's open items and feedback, and those three take only their own rule.
+out="$("$W" permissions 2>&1)"
+case "$out" in *'"Bash(wiki open *)"'* | *'"Bash(wiki patterns *)"'* | *'"Bash(wiki open --data'*) bad "but not open or patterns whole, nor open --data" "$out" ;; *) ok "but not open or patterns whole, nor open --data" ;; esac
 # The offer says what the rules for capture and sync allow (code review M6, choice A).
 cp "$HOME/.claude/settings.json" "$T/perm-settings.before"
 out="$(printf 'n\n' | tty_run "$W" setup permissions 2>&1)"
-case "$out" in *"start, capture, lock, log, index, sync"*"With these, a session can save any file it can read into a wiki and push it."*"allow rule(s) to ~/.claude/settings.json?"*) ok "setup permissions says what the rules allow, before it asks" ;; *) bad "setup permissions says what the rules allow, before it asks" "$out" ;; esac
+case "$out" in *"start, capture, lock, log, index, sync, open add, open done, patterns seen"*"With these, a session can save any file it can read into a wiki and push it."*"allow rule(s) to ~/.claude/settings.json?"*) ok "setup permissions says what the rules allow, before it asks" ;; *) bad "setup permissions says what the rules allow, before it asks" "$out" ;; esac
 check "and a no adds none" cmp -s "$T/perm-settings.before" "$HOME/.claude/settings.json"
 rm -f "$T/perm-settings.before"
 "$W" permissions 2>/dev/null | sed 's/,$//' | python3 -c 'import json,sys; p=sys.argv[1]; s=json.load(open(p)); s["permissions"]["allow"]+= [json.loads(l) for l in sys.stdin.read().splitlines()]; json.dump(s,open(p,"w"))' "$HOME/.claude/settings.json"
@@ -15850,7 +15996,7 @@ unmake() {
   ln -sfn "$UNW/global/skills/team-skill" "$UNH/.claude/skills/team-skill"
   ln -sfn "$UN/outside/skill" "$UNH/.claude/skills/own-skill"
   printf 'export EDITOR=vim\n[ -f "%s/.config/llm-wiki/completion.zsh" ] && source "%s/.config/llm-wiki/completion.zsh"\nexport PATH="$HOME/.local/bin:$PATH"\nalias wiki-notes="echo mine"\n' "$UNH" "$UNH" > "$UNH/.zshrc"
-  printf '{"permissions":{"allow":["Bash(wiki sync *)","Bash(npm test)","Bash(%s/wiki.sh capture *)","Bash(~/.claude/plugins/data/llm-wiki-llm-wiki/bin/wiki log *)","Bash(wiki-notes sync *)","Bash(wiki delete *)"],"deny":["Bash(rm *)"]},"model":"x"}\n' "$REPO" > "$UNH/.claude/settings.json"
+  printf '{"permissions":{"allow":["Bash(wiki sync *)","Bash(npm test)","Bash(%s/wiki.sh capture *)","Bash(~/.claude/plugins/data/llm-wiki-llm-wiki/bin/wiki log *)","Bash(wiki-notes sync *)","Bash(wiki delete *)","Bash(wiki open add *)","Bash(wiki open *)"],"deny":["Bash(rm *)"]},"model":"x"}\n' "$REPO" > "$UNH/.claude/settings.json"
   printf '# Mine\n\nMy knowledge wikis live in ~/wikis, one folder per project. Wherever their handbooks say `wiki.sh`, run it.\n\nAnother line of mine.\n' > "$UNH/.claude/CLAUDE.md"
   : > "$UNH/Library/LaunchAgents/io.github.llm-wiki.tick.plist"
   : > "$UNH/Library/LaunchAgents/com.example.other.plist"
@@ -15862,7 +16008,7 @@ unmake
 before="$(unsum)"
 tree_before="$(cd "$UNH" && find . | sort)"
 out="$(unw uninstall --dry-run 2>&1)"; code=$?
-[ "$code" = 0 ] && case "$out" in *"UNINSTALL  What would be undone on this machine"*"the background job that runs every few minutes (launchd)"*"the wiki command's link, ~/.local/bin/wiki"*"the tab completion line in ~/.zshrc"*"3 allow rule(s) for wiki commands in ~/.claude/settings.json"*"the wiki line in ~/.claude/CLAUDE.md"*"1 link(s) to your wikis' skills in ~/.claude/skills"*"~/.config/llm-wiki, moved to ~/llm-wiki-removed-"*"~/.local/state/llm-wiki, moved to"*"~/.local/share/llm-wiki, moved to"*) true ;; *) false ;; esac && ok "--dry-run lists each thing it would undo" || bad "--dry-run lists each thing it would undo" "exit $code: $out"
+[ "$code" = 0 ] && case "$out" in *"UNINSTALL  What would be undone on this machine"*"the background job that runs every few minutes (launchd)"*"the wiki command's link, ~/.local/bin/wiki"*"the tab completion line in ~/.zshrc"*"4 allow rule(s) for wiki commands in ~/.claude/settings.json"*"the wiki line in ~/.claude/CLAUDE.md"*"1 link(s) to your wikis' skills in ~/.claude/skills"*"~/.config/llm-wiki, moved to ~/llm-wiki-removed-"*"~/.local/state/llm-wiki, moved to"*"~/.local/share/llm-wiki, moved to"*) true ;; *) false ;; esac && ok "--dry-run lists each thing it would undo" || bad "--dry-run lists each thing it would undo" "exit $code: $out"
 case "$out" in *"KEPT  What is left as it is"*"Your wikis in "*"untouched."*"This copy of llm-wiki, in "*"The line that puts ~/.local/bin on your PATH"*"A token in your keychain"*) ok "and what it leaves, with the wikis first" ;; *) bad "and what it leaves, with the wikis first" "$out" ;; esac
 [ "$(cd "$UNH" && find . | sort)" = "$tree_before" ] && ok "--dry-run changes nothing" || bad "--dry-run changes nothing"
 check "--dry-run works from an agent's shell" env CLAUDECODE=1 "$W" uninstall --dry-run
@@ -15892,10 +16038,10 @@ check "the job was unloaded through launchctl" grep -q 'io.github.llm-wiki.tick'
 check "the wiki link is gone, and another command in that folder is not" bash -c "[ ! -e '$UNH/.local/bin/wiki' ] && [ ! -L '$UNH/.local/bin/wiki' ] && [ -x '$UNH/.local/bin/other' ]"
 check "the startup file lost the completion line and kept every other line" bash -c "[ \"\$(cat '$UNH/.zshrc')\" = \"\$(printf 'export EDITOR=vim\nexport PATH=\"\$HOME/.local/bin:\$PATH\"\nalias wiki-notes=\"echo mine\"')\" ]"
 check "with a copy of how it was, named with the time" bash -c "grep -q 'completion.zsh' '$UNH'/.zshrc.llm-wiki-*.bak"
-check "the three allow rules for wiki commands are gone, and every other rule and setting is kept" python3 -c "
+check "the four allow rules for wiki commands are gone, open add's among them, and every other rule and setting is kept" python3 -c "
 import json, sys
 s = json.load(open(sys.argv[1]))
-sys.exit(0 if s == {'permissions': {'allow': ['Bash(npm test)', 'Bash(wiki-notes sync *)', 'Bash(wiki delete *)'], 'deny': ['Bash(rm *)']}, 'model': 'x'} else 1)" "$UNH/.claude/settings.json"
+sys.exit(0 if s == {'permissions': {'allow': ['Bash(npm test)', 'Bash(wiki-notes sync *)', 'Bash(wiki delete *)', 'Bash(wiki open *)'], 'deny': ['Bash(rm *)']}, 'model': 'x'} else 1)" "$UNH/.claude/settings.json"
 check "with a copy of how it was, named with the time" bash -c "grep -q 'wiki sync' '$UNH'/.claude/settings.json.llm-wiki-*.bak"
 check "CLAUDE.md lost the wiki line and kept the rest" bash -c "! grep -q 'knowledge wikis live in' '$UNH/.claude/CLAUDE.md' && grep -q 'Another line of mine' '$UNH/.claude/CLAUDE.md' && grep -q 'knowledge wikis live in' '$UNH'/.claude/CLAUDE.md.llm-wiki-*.bak"
 check "the link to a wiki's skill is gone, the skill itself is not, and a skill from elsewhere stays linked" bash -c "[ ! -L '$UNH/.claude/skills/team-skill' ] && [ -d '$UNW/global/skills/team-skill' ] && [ -L '$UNH/.claude/skills/own-skill' ]"

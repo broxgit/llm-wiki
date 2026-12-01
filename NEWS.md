@@ -5,6 +5,13 @@ What's new in llm-wiki outside the handbook, written for the person using it. Ha
 Format: one `## YYYY-MM-DD: title` section per entry, newest first. The date is the day the entry is written, in UTC, and several entries can share a day. Each title is different. Under it, one line starting `- ` for each change a user would notice, four at most, and nothing else. Leave out what they wouldn't notice: the pull request has that. Add a `- Do:` line only when there is something for them to do. `wiki update` prints these as they are, so a long entry is a long update.
 
 
+## 2026-12-01: A background compile files open items and feedback, in the right wiki
+
+- A background compile now files a note's `Waiting:`, `Due:`, `Done:` and `Feedback:` lines in `open.md` and `patterns.md`. Claude Code refused them before.
+- A wiki outside the collection, or one named like a wiki in it, is compiled as itself, not as the one that shares its name.
+- `wiki setup permissions` also offers `open add`, `open done` and `patterns seen`, so a session can file those without asking.
+- Do: run `wiki setup permissions` to add the three new rules.
+
 ## 2026-12-01: A stopped background compile takes its whole agent with it
 
 - An agent that ignores being asked to stop, and anything it started, is killed two seconds later, when its time runs out or its run is stopped.
