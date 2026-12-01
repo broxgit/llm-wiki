@@ -52,7 +52,7 @@ Commands are written as `wiki <command>`. From a clone without the link, that's 
 
 This part is for anyone who uses llm-wiki: what to say, what happens without you, and where your wikis are. Most days you need no command at all. When you want to know where things stand, run `wiki status`.
 
-<!-- visual: terminal output: wiki status in a collection with two wikis and one note waiting -->
+![wiki status listing three wikis and the notes waiting in each, then wiki find invoice finding a page, a mention and a waiting note across two wikis](assets/status-find.gif)
 
 ### What to say
 
@@ -461,6 +461,8 @@ wiki standup --day 2026-10-21 --only 'billing-*'
 ```
 
 `wiki open` lists what agents recorded as waiting on someone or due on a date, in every wiki, past-due first.
+
+![wiki open listing two open items in one wiki, one of them overdue, then wiki stale naming a page not verified in over 90 days](assets/open-stale.gif)
 
 The journal is personal. It sits beside the wikis, not in one, and isn't committed unless you set `commit` to `yes`. Add a line yourself with `wiki journal note <project> "what you did"`.
 
