@@ -11,6 +11,13 @@ Format: one `## YYYY-MM-DD: title` section per entry, newest first. The date is 
 - `schedule on` and `off` keep every crontab line of yours, even one with the words llm-wiki tick or a byte that isn't UTF-8.
 - Do: if the schedule is on, run `wiki extensions schedule on` once in a terminal. `wiki status` says when the job is an older one.
 
+## 2026-12-02: GitHub, GitLab and Jenkins notes mark outside text, and one bad repository no longer stops the rest
+
+- CI notes now quote what GitHub, GitLab or Jenkins said, under a line saying it is outside text to read as data; `check` prints the same line before failures.
+- `wiki gitlab comments` shows the oldest 20 unread comments and says how many more are waiting; the rest stay unread for next time.
+- A watched GitHub repository that can't be reached no longer stops the tick: it is skipped and the others are still checked.
+- `wiki jenkins unwatch` takes a job's address as `watch` does, and naming a Jenkins folder instead of a job now says so.
+
 ## 2026-12-02: Log, lint, feedback and the tour are stricter about what they take
 
 - `wiki log` refuses a note or page that isn't there, logs nothing, and says which waiting notes to name.
