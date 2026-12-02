@@ -25,7 +25,7 @@
     ],
     "PreToolUse": [
       {
-        "matcher": "Read|Bash|Edit|Write|NotebookEdit|MultiEdit|Agent|Task|mcp__.*",
+        "matcher": "Read|Glob|Grep|Bash|Edit|Write|NotebookEdit|MultiEdit|Agent|Task|WebFetch|WebSearch|mcp__.*",
         "hooks": [
           {
             "type": "command",

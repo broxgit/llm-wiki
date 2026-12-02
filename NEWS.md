@@ -11,6 +11,13 @@ Format: one `## YYYY-MM-DD: title` section per entry, newest first. The date is 
 - `schedule on` and `off` keep every crontab line of yours, even one with the words llm-wiki tick or a byte that isn't UTF-8.
 - Do: if the schedule is on, run `wiki extensions schedule on` once in a terminal. `wiki status` says when the job is an older one.
 
+## 2026-12-02: Reminders read a command the way the shell does
+
+- Reminders for a command now see through redirections, here-strings, `<( )`, `source`, wrappers like `sudo -Eu` and quoted heredoc ends.
+- Ordinary commands no longer set one off: `find -name bash -exec …`, `go test ./pkg/dash -cover`, or a commit message that mentions git push.
+- Reminders now also reach Read, searches, sub-agents and MCP tools, and a session in a folder of clones gets every placed wiki's reminders.
+- Session start asks for at most three background compiles, and starts extension checks only when your settings and data folders are the default ones.
+
 ## 2026-12-02: Setup tells Gemini CLI from Antigravity, and bash gets one profile file
 
 - `wiki setup` no longer takes Gemini CLI's `~/.gemini` for Antigravity, and keeps your `GEMINI.md` line by default when Gemini CLI is installed.
