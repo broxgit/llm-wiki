@@ -18,9 +18,11 @@ rebuilds anything, never pushes, and starts no agent to fix anything. The API to
 the Jenkins address you set, and is never printed, logged, stored or put in an error.
 """
 import base64
+import contextlib
 import datetime
 import importlib.util
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -79,7 +81,7 @@ STREAM_BYTES = 512 * 1024 * 1024     # the most that is read looking for the end
 STREAM_SECONDS = 60                  # and how long that may take
 JSON_BYTES = 4 * 1024 * 1024         # the most of any other answer that is read
 TIMEOUT = 15                         # seconds, for every request
-FOLDER_SECONDS = min(60, int(os.environ.get("LLM_WIKI_FOLDER_SECONDS") or 60))   # one job's time in a tick; a test can only lower it
+FOLDER_SECONDS = cc.folder_seconds(60)   # one job's time in a tick; a test can only lower it
 NOTE_WINDOW = 8192                   # how far from its start a console note's end is looked for
 DEFAULTS = {"remember": "no", "notice": "yes", "desktop": "yes"}
 FAILING = ("FAILURE", "UNSTABLE")
@@ -461,7 +463,7 @@ class Jenkins:
             if e.code == 404 or (soft and e.code not in (401, 403) and not 300 <= e.code < 400):
                 return None
             self.fail(e, path)
-        except (urllib.error.URLError, TimeoutError, OSError) as e:
+        except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException) as e:
             self.no_answer(e)
         if len(body) > JSON_BYTES:
             unreachable(f"Jenkins answered with more than {JSON_BYTES // 1024 // 1024} MB for {clean(path, 80)}")
@@ -484,7 +486,7 @@ class Jenkins:
             if e.code in (401, 403) or 300 <= e.code < 400:
                 self.fail(e, path)
             return None
-        except (urllib.error.URLError, TimeoutError, OSError) as e:
+        except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException) as e:
             self.no_answer(e)
         buf = bytearray()
         cut = False
@@ -506,7 +508,7 @@ class Jenkins:
                     cut = True
                 if total > STREAM_BYTES or time.time() > deadline:
                     return None
-        except (TimeoutError, OSError):
+        except (TimeoutError, OSError, http.client.HTTPException):
             return None
         finally:
             r.close()
@@ -737,6 +739,10 @@ class NoJob(Exception):
     pass
 
 
+class IsFolder(Exception):
+    """The path names a folder of jobs on Jenkins, not a job: it has no builds of its own."""
+
+
 class OutOfTime(Exception):
     """One job has used the time a tick gives it."""
 
@@ -796,7 +802,11 @@ def fetch(jk, folder, job):
     d = jk.get_json(f"{path}/api/json" + tree(f"_class,jobs[name],lastBuild[{BUILD_TREE}]"))
     if not isinstance(d, dict):
         raise NoJob()
-    multi = "WorkflowMultiBranchProject" in str(d.get("_class", "")) or bool(d.get("jobs"))
+    kind = str(d.get("_class", ""))
+    # A folder (or an organization folder) has jobs too, but no branch of the clone is one of them.
+    if "MultiBranch" not in kind and kind.endswith("Folder"):
+        raise IsFolder()
+    multi = "MultiBranch" in kind or bool(d.get("jobs"))
     if not multi:
         b = build_of(jk, d.get("lastBuild"), job, path, "")
         return False, [], [b] if b else []
@@ -873,7 +883,8 @@ def failure_detail(jk, o):
     lines = cc.excerpt_lines(cc.log_lines(raw, strip_notes)) if raw else []
     key = hashlib.sha1((o["job"] + "|" + o["branch"]).encode("utf-8")).hexdigest()[:8]
     path = cc.save_excerpt(STATE_DIR, LOG_DIR, o["job"].replace("/", "__"), f"{int(o['id'])}-{key}.txt", lines) if lines else ""
-    return {"stage": stage, "signature": signature_of(lines, o["workflow"], "build", JGENERIC), "excerpt": path}
+    return {"stage": stage, "signature": signature_of(lines, o["job"] + (f" on {o['branch']}" if o["branch"] else ""), "build", JGENERIC),
+            "excerpt": path}
 
 
 def label(o):
@@ -924,9 +935,14 @@ def cmd_check(args):
             multi, branches, builds = fetch(jk, folder, job)
         except NoJob:
             die(f"Jenkins has no job {job} at {jk.url}. Do: check the path, as Jenkins shows it: {CMD} jenkins watch {folder} <job>")
+        except IsFolder:
+            die(f"{job} is a folder of jobs on {jk.url}, not a job. Do: name the job in it that builds the clone, such as "
+                f"{job}/<job>: {CMD} jenkins watch {folder} <job>")
         print(f"== {job}  (Jenkins" + (f"; multibranch, looked at: {', '.join(branches) or 'no branch'}" if multi else "") + ")")
         bad = [o for o in builds if failing(o)]
         running = [o for o in builds if o["status"] == "RUNNING"]
+        if bad:
+            print(cc.check_data_line("Jenkins"))
         for o in bad:
             d = failure_detail(jk, o)
             where = known_in_wikis(d["signature"])
@@ -982,13 +998,15 @@ def cmd_watch(args):
                 + (f" under {conf['job_remote']}" if conf["job_remote"] else "") + f". Do: name the job: {CMD} jenkins watch {top} <job>")
     if "," in top or "#" in top or "=" in top:
         die(f"{top} has a comma, a = or a # in its path, which the settings file can't hold. Do: watch a clone whose path has none")
-    entries = conf["watch"]
-    if (top, job) in [(os.path.realpath(f), j) for f, j in entries]:
+    with settings_lock():
+        conf = settings(raw=True)
+        entries = conf["watch"]
+        if (top, job) in [(os.path.realpath(f), j) for f, j in entries]:
+            unskip(top, conf)
+            print(f"{top} is already watched, for {job}.")
+            return 0
+        write_watch(entries + [(top, job)])
         unskip(top, conf)
-        print(f"{top} is already watched, for {job}.")
-        return 0
-    write_watch(entries + [(top, job)])
-    unskip(top, conf)
     print(f"Watching {top} for the Jenkins job {job}. The tick event looks at it with the other watched folders, once a day unless {CMD} extensions every jenkins says otherwise.")
     print(f"To look now: {CMD} jenkins check {top}")
     hint = "" if conf["job_pattern"] else pattern_from(top, job)
@@ -1006,25 +1024,38 @@ def cmd_unwatch(args):
     if not os.path.isdir(folder):
         die_usage(f"{args[0]} isn't a folder. Do: name the clone")
     top = clone_top(folder) or os.path.realpath(folder)
-    entries = settings(raw=True)["watch"]
-    job = args[1].strip() if len(args) == 2 else None
+    # A job is named as watch takes it: its path, or its address, which comes to the same path.
+    job = job_from(args[1], settings(raw=True)) if len(args) == 2 else None
     mine = cc.common_dir(top)
 
     def same(f):
         return os.path.realpath(f) == top or bool(mine and cc.common_dir(f) == mine)
-    keep = [(f, j) for f, j in entries if not (same(f) and (job is None or j == job))]
-    if len(keep) == len(entries):
-        print(f"{top} wasn't watched.")
-        return 0
-    write_watch(keep)
-    conf = settings(raw=True)
-    gone = not any(same(f) for f, _ in keep)
-    if gone and conf["job_auto"] and derived_job(top, conf) and not skipped(top, conf) and path_fits_file(top):
-        set_conf(CONFIG, "job_skip", ", ".join(conf["job_skip"] + [top]))
-        print(f"No longer watching {top}, and job_auto won't watch it again. {CMD} jenkins watch {top} undoes that.")
-        return 0
+    with settings_lock():
+        entries = settings(raw=True)["watch"]
+        keep = [(f, j) for f, j in entries if not (same(f) and (job is None or j == job))]
+        if len(keep) == len(entries):
+            print(f"{top} wasn't watched.")
+            return 0
+        write_watch(keep)
+        conf = settings(raw=True)
+        gone = not any(same(f) for f, _ in keep)
+        if gone and conf["job_auto"] and derived_job(top, conf) and not skipped(top, conf) and path_fits_file(top):
+            set_conf(CONFIG, "job_skip", ", ".join(conf["job_skip"] + [top]))
+            print(f"No longer watching {top}, and job_auto won't watch it again. {CMD} jenkins watch {top} undoes that.")
+            return 0
     print(f"No longer watching {top}.")
     return 0
+
+
+@contextlib.contextmanager
+def settings_lock():
+    """One change to the settings file at a time, made from what it holds: a session that starts in a new clone with
+    job_auto on adds it while a typed watch or unwatch may be changing the list. A command that can't have the lock
+    within ten seconds stops, and writes nothing."""
+    with cc.conf_lock(STATE_DIR) as held:
+        if not held:
+            die(f"couldn't lock {CONFIG} to change it, so nothing was written. Do: run it again")
+        yield
 
 
 def wiki_watches(args):
@@ -1039,7 +1070,17 @@ def wiki_watches(args):
     job = derived_job(top, conf) if top else ""
     if not job or skipped(top, conf) or not path_fits_file(top):
         return 1
-    write_watch(conf["watch"] + [(top, job)])
+    # Read again under the lock and written there: a watch or unwatch typed meanwhile is kept. With no lock, nothing is
+    # written, and the next session start tries again.
+    with cc.conf_lock(STATE_DIR) as held:
+        if not held:
+            return 1
+        conf = settings(raw=True)
+        if cc.watches([f for f, _ in conf["watch"]], args) == 0:
+            return 0
+        if not conf["job_auto"] or skipped(top, conf):
+            return 1
+        write_watch(conf["watch"] + [(top, job)])
     return 0
 
 
@@ -1131,13 +1172,21 @@ def save_note(folder, o, prev, flaky):
     body = []
     if flaky:
         body += ["It failed, then passed on a re-run of the same commit, so nothing changed in between: it may be flaky.", ""]
-    body += [f"Job: {job}", f"Branch: {prev.get('branch') or '-'}", f"Stage: {prev.get('stage') or 'not known'}", f"Result: {prev.get('conclusion', '')}",
-             f"Signature: {prev['signature']}", "",
+    # What Jenkins and the log said is quoted, under the line ci_common puts before it that says it is data. The job and
+    # the branch are the user's own words and the clone's.
+    stage = prev.get("stage")
+    body += [f"Job: {job}", f"Branch: {prev.get('branch') or '-'}", f"Stage: {cc.quoted(stage, 100) if stage else 'not known'}",
+             f"Result: {clean(prev.get('conclusion', ''), 20)}", f"Signature: {cc.quoted(prev['signature'], 200)}", "",
              f"Failed build: #{prev['run_id']} {prev.get('url', '')}".rstrip(),
              f"Passing build: #{o['id']} {o['url']}".rstrip()]
     if o["sha"]:
-        body.append(f"Commit of the passing build: {sha} {commit_subject(folder, o['sha'])}".rstrip())
-    return cc.save_note(folder, job, os.path.basename(folder.rstrip("/")) or "jenkins", "jenkins", f"{job} on {prev['branch']}" if prev.get("branch") else job, body, flaky,
+        subject = commit_subject(folder, o["sha"])
+        body.append(f"Commit of the passing build: {sha} {cc.quoted(subject, 200) if subject else ''}".rstrip())
+    # The wiki asked is the one that covers the repository the clone's remote names, as GitHub's and GitLab's are; with
+    # no such remote, the clone's folder name.
+    rem = remote_of(folder)
+    cover = rem[1][-1] if rem else (os.path.basename(folder.rstrip("/")) or "jenkins")
+    return cc.save_note(folder, job, cover, "jenkins", f"{job} on {prev['branch']}" if prev.get("branch") else job, body, flaky,
                         state_dir=STATE_DIR)
 
 
@@ -1150,6 +1199,9 @@ def tick_folder(jk, folder, job, conf):
             _, _, builds = fetch(jk, folder, job)
         except NoJob:
             print(f"{folder}: Jenkins has no job {job}, so it was skipped.")
+            return True
+        except IsFolder:
+            print(f"{folder}: {job} is a folder of jobs on Jenkins, not a job, so it was skipped. Do: {CMD} jenkins watch {folder} <job>")
             return True
         repos = load_state().get("repos")
         book = repos.get(job, {}) if isinstance(repos, dict) else {}
@@ -1398,10 +1450,14 @@ def setup():
     cwd = clone_top(os.getcwd())
     entries = conf["watch"]
     found = derived_job(cwd, conf) if cwd else ""
-    if found and cwd not in [os.path.realpath(f) for f, _ in entries] and path_fits_file(cwd):
+    if cwd and not path_fits_file(cwd):
+        # Never asked about, and never shown: the settings file couldn't hold it, and it may hold a control character.
+        print("  This clone's path has a comma, a =, a # or a control character in it, which the settings file can't hold,")
+        print(f"  so it can't be watched. To watch a clone whose path has none: {CMD} jenkins watch <folder> <job>")
+    elif found and cwd not in [os.path.realpath(f) for f, _ in entries]:
         if ask_yn(f"job_pattern names {found} for {cwd}. Watch it?", True):
             write_watch(entries + [(cwd, found)])
-    elif cwd and cwd not in [os.path.realpath(f) for f, _ in entries] and not any(c in cwd for c in ",#="):
+    elif cwd and cwd not in [os.path.realpath(f) for f, _ in entries] and path_fits_file(cwd):
         job = ask(f"The Jenkins job that builds {cwd}: its path, such as team/app, or its address in your browser. Enter for none", "")
         if job:
             if job_problem(job) and "://" not in job:
@@ -1473,7 +1529,7 @@ def setting_rows():
          f"the user and where the token comes from. Then {CMD} jenkins config tests it", "terminal"),
         ("user", conf["user"], source_name(src["user"]), "Your Jenkins user name. Part of that setup", "terminal"),
     ]
-    tok_from = "environment (" + TOKEN_ENV + ")" if os.environ.get(TOKEN_ENV) else ("file" if conf["token_cmd"] else "")
+    tok_from = "environment (" + TOKEN_ENV + ")" if os.environ.get(TOKEN_ENV) else ("file" if conf["token_cmd"] else "default")
     rows.append(("token", "set" if os.environ.get(TOKEN_ENV) else ("not checked (token_cmd is set)" if conf["token_cmd"] else "not set"), tok_from,
                  "The user makes one in Jenkins (user, Configure, API Token) and "
                  + ("runs in their own terminal: security add-generic-password -a \"$USER\" -s jenkins -U -w \"$(pbpaste)\""
@@ -1596,7 +1652,8 @@ def wiki_set(args):
         if not clear and value.lower() not in ("yes", "no"):
             die_usage(f"{key} takes yes or no")
         out = "" if clear else value.lower()
-    set_conf(CONFIG, key, out)
+    with settings_lock():
+        set_conf(CONFIG, key, out)
     line = f"{key} {'cleared' if not out else 'set'} in {CONFIG}"
     print(line)
     return 0
