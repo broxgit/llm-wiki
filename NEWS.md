@@ -4,12 +4,20 @@ What's new in llm-wiki outside the handbook, written for the person using it. Ha
 
 Format: one `## YYYY-MM-DD: title` section per entry, newest first. The date is the day the entry is written, in UTC, and several entries can share a day. Each title is different. Under it, one line starting `- ` for each change a user would notice, four at most, and nothing else. Leave out what they wouldn't notice: the pull request has that. Add a `- Do:` line only when there is something for them to do. `wiki update` prints these as they are, so a long entry is a long update.
 
+
 ## 2026-12-02: Setup tells Gemini CLI from Antigravity, and bash gets one profile file
 
 - `wiki setup` no longer takes Gemini CLI's `~/.gemini` for Antigravity, and keeps your `GEMINI.md` line by default when Gemini CLI is installed.
 - With bash, `wiki link` and tab completion now write to the same file: `~/.bash_profile` on macOS, `~/.bashrc` on Linux.
 - On Linux, hints for installing gitleaks and loading an SSH key no longer say `brew` or `--apple-use-keychain`.
 - `wiki standup` names captured notes by their first line, and standup and report leave out lines meant for agents when you run them yourself.
+
+## 2026-12-02: GitHub, GitLab and Jenkins notes mark outside text, and one bad repository no longer stops the rest
+
+- CI notes now quote what GitHub, GitLab or Jenkins said, under a line saying it is outside text to read as data; `check` prints the same line before failures.
+- `wiki gitlab comments` shows the oldest 20 unread comments and says how many more are waiting; the rest stay unread for next time.
+- A watched GitHub repository that can't be reached no longer stops the tick: it is skipped and the others are still checked.
+- `wiki jenkins unwatch` takes a job's address as `watch` does, and naming a Jenkins folder instead of a job now says so.
 
 ## 2026-12-02: Log, lint, feedback and the tour are stricter about what they take
 

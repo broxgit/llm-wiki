@@ -244,25 +244,37 @@ class GhTimeout(Exception):
     pass
 
 
+class GhTooBig(GhTimeout):
+    """gh said more than is read, and was stopped. To a caller that only knows GhTimeout, it is no answer, as one that
+    took too long is."""
+
+
 class NotGitHub(Exception):
     """The folder isn't a clone of a repository GitHub knows, or the repository can't be seen."""
 
 
-def run_gh(args, timeout=30, cwd=None):
+LOG_BYTES = 2000000   # the most of a failing log that is kept: its end, as wiki-gitlab and wiki-jenkins keep
+
+
+def run_gh(args, timeout=30, cwd=None, tail=None):
     """(exit code, stdout, stderr) of one gh call. Never asks a question, and never waits for ever. gh runs git on
     the folder it is in, so it gets what every git here gets: no variable that points git at another repository.
-    Its own (GH_*, its config folder, PATH, HOME) are kept."""
+    Its own (GH_*, its config folder, PATH, HOME) are kept. What it says is never held whole: with tail, only the last
+    `tail` bytes are kept as they are read; without, an answer of more than 32 MB is refused (GhTooBig), and so is a
+    log of more than 64 MB. At most 64 KB of what it says on stderr is kept."""
     env = git_env()
     env["GH_PROMPT_DISABLED"] = "1"
     env["GH_NO_UPDATE_NOTIFIER"] = "1"
     env["NO_COLOR"] = "1"
     try:
-        r = subprocess.run([GH_BIN] + args, stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout, cwd=cwd, env=env)
+        code, out, err = cc.run_capped([GH_BIN] + args, timeout, cwd=cwd, env=env, tail=tail)
     except (FileNotFoundError, PermissionError):
         raise GhMissing()
-    except subprocess.TimeoutExpired:
+    except cc.RunTimeout:
         raise GhTimeout()
-    return r.returncode, r.stdout.decode("utf-8", "replace"), r.stderr.decode("utf-8", "replace")
+    except cc.RunTooBig:
+        raise GhTooBig()
+    return code, out.decode("utf-8", "replace"), err
 
 
 def gh_missing():
@@ -315,13 +327,17 @@ def gh_failed(what, err, soft):
     unreachable(f"gh couldn't {what}: {first_line(err) or 'no reason given'}")
 
 
-def gh_ok(args, what, timeout=30, cwd=None, soft=False):
+def gh_ok(args, what, timeout=30, cwd=None, soft=False, tail=None):
     """Standard output of a gh call that worked. When it didn't: NotGitHub for a folder GitHub
     doesn't know, an exit for no gh or no sign-in or no network, or None when soft and that is all."""
     try:
-        code, out, err = run_gh(args, timeout, cwd)
+        code, out, err = run_gh(args, timeout, cwd, tail=tail)
     except GhMissing:
         gh_missing()
+    except GhTooBig:
+        if soft:
+            return None
+        unreachable(f"gh answered with more than {cc.RUN_JSON_BYTES // 1024 // 1024} MB when asked to {what}")
     except GhTimeout:
         unreachable(f"gh took more than {timeout} seconds to {what}")
     if code != 0:
@@ -336,6 +352,9 @@ def gh_json(args, what, **kw):
     try:
         return json.loads(out)
     except (ValueError, RecursionError):
+        # Asked softly, an answer that isn't JSON (a proxy's page) is no answer, and the rest goes on.
+        if kw.get("soft"):
+            return None
         unreachable(f"gh didn't answer with JSON when asked to {what}")
 
 
@@ -382,17 +401,17 @@ def fetch(folder, info):
     for p in listed if isinstance(listed, list) else []:
         if not isinstance(p, dict):
             continue
-        n, b = int_or_none(p.get("number")), clean(p.get("headRefName") or "", 250)
-        if n is not None and n > 0 and b and not b.startswith("-"):
+        # A branch's name is passed to gh and quoted in a notice, so only one branch_ok passes is looked at.
+        n, b = int_or_none(p.get("number")), p.get("headRefName")
+        if n is not None and n > 0 and branch_ok(b):
             prs[b] = n
             login = (p.get("headRepositoryOwner") or {}).get("login") if isinstance(p.get("headRepositoryOwner"), dict) else None
             mine = p.get("isCrossRepository") is False and isinstance(login, str) and login.lower() == owner
             same[b] = mine if same.get(b, True) else False
-            if branch_ok(b):
-                info.setdefault("prs", {})[n] = {"branch": b, "updated": clean(p.get("updatedAt") or "", 40), "me": login_of(p.get("author"))}
+            info.setdefault("prs", {})[n] = {"branch": b, "updated": clean(p.get("updatedAt") or "", 40), "me": login_of(p.get("author"))}
     branches = []
-    for b in [clean(git(folder, "branch", "--show-current"), 250), info["default"]] + list(prs):
-        if b and not b.startswith("-") and b not in branches:
+    for b in [git(folder, "branch", "--show-current"), info["default"]] + list(prs):
+        if branch_ok(b) and b not in branches:
             branches.append(b)
     runs = []
     for b in branches:
@@ -465,7 +484,9 @@ def failure_detail(info, o):
     job_name = clean(job.get("name") or "-", 100)
     step_name = clean(steps[0].get("name") or "-", 100) if steps else "-"
     job_id = int_or_none(job.get("databaseId")) or 0
-    log = gh_ok(["run", "view", str(o["id"]), "-R", repo, "--log-failed"], "read the failing log", timeout=60, soft=True)
+    # Only the end of the log is kept as it is read: a log of any size is never held whole.
+    log = gh_ok(["run", "view", str(o["id"]), "-R", repo, "--log-failed"], "read the failing log", timeout=60, soft=True,
+                tail=LOG_BYTES)
     lines = excerpt_lines(log, job_name, step_name) if log else []
     path = save_excerpt(repo, o["id"], job_id, lines) if lines else ""
     return {"job": job_name, "step": step_name, "signature": signature_of(lines, step_name), "excerpt": path,
@@ -491,6 +512,8 @@ def cmd_check(args):
     bad = [o for o in runs if failing(o)]
     running = [o for o in runs if o["status"] in RUNNING]
     print(f"== {repo}  (looked at: {', '.join(branches) or 'no branch'})")
+    if bad:
+        print(cc.check_data_line("GitHub"))
     for o in bad:
         d = failure_detail(info, o)
         where = known_in_wikis(d["signature"])
@@ -1043,7 +1066,7 @@ def put_notice(nid, folder, o, d, note=""):
     """Leave one line for the next session in this repository on this branch."""
     log = f" The failing step's log, cut down: {d['excerpt']}." if d["excerpt"] else ""
     tail = f".{log}{(' ' + note) if note else ''} More: {CMD} github check"
-    text = notice_text(f"CI failed on {o['branch']}: ", f"{o['workflow']} / {d['job']} / {d['step']}: {d['signature']}", tail)
+    text = notice_text(f"CI failed on {cc.cap(o['branch'])}: ", f"{o['workflow']} / {d['job']} / {d['step']}: {d['signature']}", tail)
     return cc.put_notice(nid, folder, o["branch"], text)
 
 
@@ -1067,11 +1090,13 @@ def save_note(folder, info, o, prev, flaky, fixes=()):
     body = []
     if flaky:
         body += ["It failed, then passed on a re-run of the same commit, so nothing changed in between: it may be flaky.", ""]
-    body += [f"Workflow: {prev['workflow']}", f"Job: {prev['job']}", f"Step: {prev['step']}",
-             f"Signature: {prev['signature']}", "",
+    # What GitHub and the log said is quoted, under the line ci_common puts before it that says it is data.
+    subject = commit_subject(folder, o["sha"], o["title"])
+    body += [f"Workflow: {cc.quoted(prev['workflow'], 100)}", f"Job: {cc.quoted(prev['job'], 100)}", f"Step: {cc.quoted(prev['step'], 100)}",
+             f"Signature: {cc.quoted(prev['signature'], 200)}", "",
              f"Failed run: {prev['run_id']} {prev.get('url', '')}".rstrip(),
              f"Passing run: {o['id']} {o['url']}".rstrip(),
-             f"Commit of the passing run: {sha} {commit_subject(folder, o['sha'], o['title'])}".rstrip()]
+             f"Commit of the passing run: {sha} {cc.quoted(subject, 200) if subject else ''}".rstrip()]
     if pr:
         body.append(f"Pull request: #{pr}")
     for f in fixes:
@@ -2321,6 +2346,7 @@ def on_event(args):
     state = load_state()
     begun = time.time()
     all_ok = held_ok
+    read = out_of_reach = 0
     for folder in conf["watch"]:
         if not os.path.isdir(folder):
             print(f"{folder} is gone, so it was skipped.")
@@ -2328,8 +2354,22 @@ def on_event(args):
         if time.time() - begun > 240:
             print(f"Out of time before {folder}. The rest wait for the next tick.")
             break
-        all_ok = tick_folder(folder, state, conf) and all_ok
+        # A repository that can't be read is logged and skipped, and the others go on: the event ends 75 only if
+        # every folder was out of reach.
+        try:
+            all_ok = tick_folder(folder, state, conf) and all_ok
+            read += 1
+        except NotGitHub:
+            out_of_reach += 1
+            print(f"{folder} couldn't be read just now, so it was skipped. The rest go on.")
+        except SystemExit as e:
+            if e.code not in (1, 75):
+                raise
+            out_of_reach += 1
+            print(f"{folder} couldn't be read just now, so it was skipped. The rest go on.")
         save_state(state)
+    if out_of_reach and not read:
+        return 75
     return 0 if all_ok else 1
 
 
