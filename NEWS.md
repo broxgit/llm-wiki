@@ -4,6 +4,13 @@ What's new in llm-wiki outside the handbook, written for the person using it. Ha
 
 Format: one `## YYYY-MM-DD: title` section per entry, newest first. The date is the day the entry is written, in UTC, and several entries can share a day. Each title is different. Under it, one line starting `- ` for each change a user would notice, four at most, and nothing else. Leave out what they wouldn't notice: the pull request has that. Add a `- Do:` line only when there is something for them to do. `wiki update` prints these as they are, so a long entry is a long update.
 
+## 2026-12-02: Log, lint, feedback and the tour are stricter about what they take
+
+- `wiki log` refuses a note or page that isn't there, logs nothing, and says which waiting notes to name.
+- `wiki lint` no longer calls links inside backticks or code blocks broken, and now sees citations of wikis with capital letters.
+- Feedback drafts also scrub names in any letter case, your own git servers and your Jira, Confluence or Jenkins site.
+- The tour now lives in `~/.cache/llm-wiki/tour`, private to you. One left in your temp folder is no longer used.
+
 ## 2026-12-02: A wiki named inbox keeps its files
 
 - A wiki that is itself named `inbox` is no longer treated as the collection's inbox, so its pages and handbook stay where they are.
