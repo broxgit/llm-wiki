@@ -20133,6 +20133,151 @@ mkdir -p "$RN/docs/research"; git -C "$RN" mv wiki.sh docs/research/wiki.sh; git
 check "as git lists it, the move needs the suite" test "$(git -C "$RN" diff --name-only --no-renames "$RNB...HEAD" | "$REPO/scripts/ci-changes.sh")" = true
 check "and without that word it did not" test "$(git -C "$RN" diff --name-only -M "$RNB...HEAD" | "$REPO/scripts/ci-changes.sh")" = false
 
+# scripts/ci-news-merge.sh: a pull request's commit that only merges main into the branch,
+# where git's one conflict was NEWS.md and every entry was kept, needs no suite once the
+# branch's commit before it passed. Anything else, or anything it can't tell, runs it.
+# Made-up repositories, and a gh on the PATH that answers from $NM/checks.
+NM="$T/newsmerge"; mkdir -p "$NM/bin"
+cat > "$NM/bin/gh" <<EOF
+#!/bin/sh
+printf '%s\n' "\$*" >> "$NM/gh.args"
+[ ! -e "$NM/gh.fail" ] || exit 1
+cat "$NM/checks"
+EOF
+chmod +x "$NM/bin/gh"
+nmg() { git -C "$NMD" -c user.name=t -c user.email=t@example.com -c commit.gpgsign=false "$@"; }
+nmnews() { printf '# News\n'; for e in "$@"; do printf '\n## 2026-01-0%s: Entry %s\n\n- Line %s.\n' "$e" "$e" "$e"; done; }
+# nmstart <name> [clean|two]: main (NMB, the pull request's base) and a branch (whose last
+# commit is NMP1) each put an entry at the top of NEWS.md and change a different line of
+# wiki.sh; then main is merged into the branch. It conflicts in NEWS.md only, left for the
+# caller to resolve. clean: the branch leaves NEWS.md alone, so the merge has no conflict.
+# two: the branch changes main's line of wiki.sh too, so that conflicts as well.
+nmstart() {
+  NMD="$NM/$1"; mkdir -p "$NMD"; git -C "$NMD" init -q
+  nmnews 1 > "$NMD/NEWS.md"; seq 1 50 > "$NMD/wiki.sh"
+  nmg add -A; nmg commit -q -m base; nmg branch -M trunk
+  NMC0="$(nmg rev-parse HEAD)"
+  nmnews 2 1 > "$NMD/NEWS.md"; { seq 1 39; echo forty; seq 41 50; } > "$NMD/wiki.sh"
+  nmg commit -q -am main; NMB="$(nmg rev-parse HEAD)"
+  nmg checkout -q -b work "$NMC0"
+  [ "${2:-}" = clean ] || nmnews 3 1 > "$NMD/NEWS.md"
+  if [ "${2:-}" = two ]; then { seq 1 9; echo ten; seq 11 39; echo FORTY; seq 41 50; } > "$NMD/wiki.sh"; else { seq 1 9; echo ten; seq 11 50; } > "$NMD/wiki.sh"; fi
+  nmg commit -q -am work; NMP1="$(nmg rev-parse HEAD)"
+  nmg merge -q --no-edit "$NMB" >/dev/null 2>&1 || true
+}
+# Every entry kept, and wiki.sh as git merged it.
+nmkeep() { nmnews 3 2 1 > "$NMD/NEWS.md"; }
+nmdone() { nmg add -A; nmg commit -q --no-edit; }
+NMPASSED="$(printf 'changes\tcompleted\tsuccess\nlint\tcompleted\tsuccess\ngo\tcompleted\tsuccess\nhelper\tcompleted\tsuccess\nsmoke part 1 (ubuntu-latest)\tcompleted\tsuccess\nsmoke part 1 (macos-latest)\tcompleted\tsuccess\nrelease\tcompleted\tskipped\nsmoke (ubuntu-latest)\tcompleted\tsuccess\nsmoke (macos-latest)\tcompleted\tsuccess')"
+printf '%s\n' "$NMPASSED" > "$NM/checks"
+# nm [<base> [<event> [<head>]]]: what the script says for the repository's last commit, its why in $NM/why.
+nm() { env GIT_DIR="$NMD/.git" PATH="$NM/bin:$PATH" GH_REPO=owner/repo "$REPO/scripts/ci-news-merge.sh" "${2:-pull_request}" "${1:-$NMB}" "${3:-$(nmg rev-parse HEAD)}" 2>"$NM/why"; }
+# nmis <true|false> <why it says> <name> [<nm's arguments>...]
+nmis() {
+  local want="$1" why="$2" name="$3" got
+  shift 3
+  got="$(nm "$@")"
+  if [ "$got" = "$want" ] && grep -qF -- "$why" "$NM/why"; then ok "$name"; else bad "$name" "said ${got:-nothing}: $(cat "$NM/why" 2>/dev/null)"; fi
+}
+nmstart ok; nmkeep; nmdone
+NMH="$(nmg rev-parse HEAD)"
+: > "$NM/gh.args"
+nmis false "so the suite is skipped" "a merge of main whose one conflict, NEWS.md, kept every entry skips the suite once the branch's last commit passed"
+check "and it asked about the checks of the branch's last commit" grep -q "^api --paginate repos/owner/repo/commits/$NMP1/check-runs?filter=latest&per_page=100 --jq " "$NM/gh.args"
+nmis true "not a pull request" "a push of that commit runs it" "$NMB" push
+nmis true "not a pull request" "and so does a run started by hand" "$NMB" workflow_dispatch
+nmis true "second parent is not on the base branch" "a merge of a commit that isn't on the base branch runs it" "$NMC0"
+nmis true "first parent is on the base branch" "and a merge whose first parent is on it, as when main took the branch, runs it" "$NMH"
+nmis true "the head commit is not a merge" "an ordinary commit is left to the list of files" "$NMB" pull_request "$NMP1"
+nmis true "base commit isn't here" "a base commit that isn't there runs it" 0123456789012345678901234567890123456789
+check "and so does none" test "$(env GIT_DIR="$NMD/.git" "$REPO/scripts/ci-news-merge.sh" pull_request 2>/dev/null)" = true
+NMO="$(nmg commit-tree "$NMH^{tree}" -p "$NMP1" -p "$NMB" -p "$NMC0" -m octopus)"
+nmis true "merges more than two commits" "an octopus merge runs it" "$NMB" pull_request "$NMO"
+# P1 must have passed: every check finished, none failed, and the four that stand for the
+# workflow passed. A required smoke check that was skipped is not a pass.
+# nmwith <name> <status> <conclusion>: the passed checks, with that one's line instead.
+nmwith() { printf '%s\n' "$NMPASSED" | awk -F '\t' -v n="$1" '$1 != n'; [ -z "$2" ] || printf '%s\t%s\t%s\n' "$1" "$2" "$3"; }
+while IFS='|' read -r label name status conclusion why; do
+  nmwith "$name" "$status" "$conclusion" > "$NM/checks"
+  nmis true "$why" "it runs the suite when, on the branch's last commit, $label"
+done <<EOF
+a smoke part failed|smoke part 1 (macos-latest)|completed|failure|ended failure
+lint is still running|lint|in_progress||"lint" on $NMP1 hasn't finished
+a check is queued|go|queued||hasn't finished
+a check was cancelled|helper|completed|cancelled|ended cancelled
+one timed out|go|completed|timed_out|ended timed_out
+lint was skipped|lint|completed|skipped|"lint" on $NMP1 didn't pass
+the required check on macOS was skipped|smoke (macos-latest)|completed|skipped|didn't pass
+changes was skipped|changes|completed|skipped|"changes" on $NMP1 didn't pass
+the required check on Linux is missing|smoke (ubuntu-latest)|||"smoke (ubuntu-latest)" on $NMP1 didn't pass
+EOF
+: > "$NM/checks"
+nmis true "has no checks yet" "and when it has no checks yet, as when CI was still starting on it"
+printf '%s\n' "$NMPASSED" > "$NM/checks"; : > "$NM/gh.fail"
+nmis true "can't be read" "and when its checks can't be read"
+rm -f "$NM/gh.fail"
+nmis false "skipped" "with them passed again, it skips"
+nmstart evil; nmkeep; echo extra >> "$NMD/wiki.sh"; nmdone
+nmis true "differs from git's merge in more than NEWS.md: NEWS.md wiki.sh" "a merge that also changes another file runs it"
+nmstart sub; nmkeep; nmg add -A; nmg update-index --add --cacheinfo "160000,$NMC0,vendor/x"; nmg config diff.ignoreSubmodules all; nmg commit -q --no-edit
+nmis true "in more than NEWS.md: NEWS.md vendor/x" "and one that adds a submodule, though the repository's git is told to ignore them"
+nmstart mode; nmkeep; nmg add -A; nmg update-index --chmod=+x NEWS.md; nmg commit -q --no-edit
+nmis true "not a plain file" "and one that makes NEWS.md executable"
+nmstart two two; nmkeep; { seq 1 9; echo ten; seq 11 39; echo forty; seq 41 50; } > "$NMD/wiki.sh"; nmdone
+nmis true "conflicts are not NEWS.md alone: NEWS.md wiki.sh" "a conflict in a second file runs it"
+nmstart drop; nmnews 3 1 > "$NMD/NEWS.md"; nmdone
+nmis true "lost entries: ## 2026-01-02: Entry 2;" "a NEWS.md that dropped main's entry runs it"
+nmstart drop2; nmnews 2 1 > "$NMD/NEWS.md"; nmdone
+nmis true "lost entries: ## 2026-01-03: Entry 3;" "and one that dropped the branch's"
+nmstart marks; nmdone
+nmis true "so the suite runs" "a NEWS.md committed with git's conflict markers runs it"
+nmstart marks2; { nmnews 3 2 1; printf '>>>>>>> trunk\n'; } > "$NMD/NEWS.md"; nmdone
+nmis true "has a conflict marker" "and so does one with a marker left over"
+nmstart clean clean
+check "a merge of main with no conflict is still a merge of two parents" test "$(nmg rev-list --parents -n 1 HEAD | wc -w | tr -d ' ')" = 3
+nmis true "had no conflict" "a merge of main with no conflict runs it: nothing made it necessary, so it is there to test the two together"
+# Two merge bases: main and the branch each merged the other's commit before the entries.
+NMD="$NM/criss"; mkdir -p "$NMD"; git -C "$NMD" init -q
+nmnews 1 > "$NMD/NEWS.md"; seq 1 50 > "$NMD/wiki.sh"; echo a > "$NMD/a"; echo b > "$NMD/b"
+nmg add -A; nmg commit -q -m base; nmg branch -M trunk; NMC0="$(nmg rev-parse HEAD)"
+echo a2 > "$NMD/a"; nmg commit -q -am m1; NMM1="$(nmg rev-parse HEAD)"
+nmg checkout -q -b work "$NMC0"; echo b2 > "$NMD/b"; nmg commit -q -am w1; NMW1="$(nmg rev-parse HEAD)"
+nmg merge -q --no-edit "$NMM1" >/dev/null 2>&1
+nmg checkout -q trunk; nmg merge -q --no-edit "$NMW1" >/dev/null 2>&1
+nmnews 2 1 > "$NMD/NEWS.md"; nmg commit -q -am m2; NMB="$(nmg rev-parse HEAD)"
+nmg checkout -q work; nmnews 3 1 > "$NMD/NEWS.md"; nmg commit -q -am w2
+nmg merge -q --no-edit "$NMB" >/dev/null 2>&1 || true; nmkeep; nmdone
+nmis true "more than one merge base" "a merge whose parents have two merge bases runs it"
+# What gh is asked to print, as GitHub's answer has it: GitHub Actions' runs only.
+NMJQ="$(sed -n "s/^JQ='\(.*\)'\$/\1/p" "$REPO/scripts/ci-news-merge.sh")"
+if command -v jq >/dev/null 2>&1; then
+  check "gh prints each of GitHub Actions' checks as its name, status and conclusion" test "$(printf '%s' '{"check_runs":[{"name":"lint","status":"completed","conclusion":"success","app":{"slug":"github-actions"}},{"name":"go","status":"in_progress","conclusion":null,"app":{"slug":"github-actions"}},{"name":"lint","status":"completed","conclusion":"success","app":{"slug":"another-app"}}]}' | jq -r "$NMJQ")" = "$(printf 'lint\tcompleted\tsuccess\ngo\tin_progress\t')"
+else
+  skipped "gh prints each of GitHub Actions' checks as its name, status and conclusion (jq isn't installed)"
+fi
+# The checks it wants passed are the ones the workflow has: changes, lint, and the name of
+# smoke-result, which branch protection requires, on each system in its matrix.
+NMWANT="$(printf 'changes\nlint\n'; sed -n '/^  smoke-result:/,/^  [a-z]/p' "$CIY" | sed -n 's/^        os: \[\(.*\)\]$/\1/p' | tr -d ' ' | tr ',' '\n' | sed 's/^\(..*\)$/smoke (\1)/')"
+NMHAS="$(sed -n '/^REQUIRED="/,/"$/p' "$REPO/scripts/ci-news-merge.sh" | sed 's/^REQUIRED="//; s/"$//')"
+check "it wants passed the checks that stand for the workflow: changes, lint and both required smoke checks" test "$NMHAS" = "$NMWANT"
+NMSR="$(sed -n '/^  smoke-result:/,$p' "$CIY")"
+NMJOBS="$(sed -n '/^  changes:/,/^  [a-z]/p;/^  lint:/,/^  [a-z]/p' "$CIY")"
+# shellcheck disable=SC2016
+case "$NMSR" in
+  *'
+    name: smoke (${{ matrix.os }})
+'*) case "$NMJOBS" in *'
+    name:'*) bad "which are the names CI gives them" "changes or lint has a name of its own" ;; *) ok "which are the names CI gives them" ;; esac ;;
+  *) bad "which are the names CI gives them" "smoke-result is named otherwise" ;;
+esac
+# The workflow asks it only when the list of files said the suite is needed.
+check "CI asks it, after the list of files, when that said the suite is needed" grep -q 'if \[ "\$suite" = true \] && \[ "\$(scripts/ci-news-merge.sh "\$EVENT" "\$BASE" "\$HEAD")" = false \]; then' "$CIY"
+NMCH="$(sed -n '/^  changes:/,/^  [a-z]/p' "$CIY" | tr -d ' \n')"
+# shellcheck disable=SC2016
+case "$NMCH" in *'EVENT:${{github.event_name}}GH_TOKEN:${{github.token}}GH_REPO:${{github.repository}}'*) ok "and gives it the event, the token and the repository" ;; *) bad "and gives it the event, the token and the repository" ;; esac
+check "the lint job, which runs for every change, checks NEWS.md as the suite does" grep -q '^        run: LLM_WIKI_NO_GO=1 tests/smoke.sh --section News$' "$CIY"
+check "and that section is the one that checks NEWS.md's entries" bash -c "sed -n '/^if section \"News\"; then/,/^if section /p' '$REPO/tests/smoke.sh' | grep -q 'NEWS.md entries are one line per change, four at most'"
+
 # A note that grew past the limit after it was looked at was cut at the limit, saved, and the
 # rest lost with the inbox's copy. Now it is put back whole.
 check "an inbox note that has grown past the limit since it was looked at is put back whole, not cut and saved" bash -c "
@@ -20194,8 +20339,9 @@ done
 # Only the release job can write, and it runs none of the pull request's code: it checks
 # nothing out. It publishes only once every test has passed on the commit (W0-3-F1).
 # Every permissions: block in the file, with what it grants: the workflow's, exactly
-# contents: read, and one job's, the release's, exactly contents: write. Any other scope,
-# or write-all, anywhere, fails here.
+# contents: read; the changes job's, that and checks: read, to read whether a branch's
+# commit passed; and the release's, exactly contents: write. Any other scope, or
+# write-all, anywhere, fails here.
 CIPERM="$(awk '
   /^jobs:/ { injobs = 1 }
   /^  [a-z][a-z0-9_-]*:$/ { job = substr($1, 1, length($1) - 1) }
@@ -20203,7 +20349,7 @@ CIPERM="$(awk '
   inperm && /^ *#/ { next }
   inperm { if (match($0, /[^ ]/) > ind) { l = $0; sub(/^ */, "", l); print where " " l; next } inperm = 0 }
 ' "$CIY" | tr '\n' ';')"
-check "the workflow's token can only read, and only the release job's can write, its contents and nothing else" test "$CIPERM" = "workflow permissions:;workflow contents: read;release permissions:;release contents: write;"
+check "the workflow's token can only read, the changes job's reads checks too, and only the release job's can write, its contents and nothing else" test "$CIPERM" = "workflow permissions:;workflow contents: read;changes permissions:;changes contents: read;changes checks: read;release permissions:;release contents: write;"
 check "which checks out nothing" bash -c "! sed -n '/^  release:/,/^  [a-z]/p' '$CIY' | grep -q 'actions/checkout'"
 check "and waits for lint, the Go tests, the helper's check and every smoke part" bash -c "sed -n '/^  release:/,/^  [a-z]/p' '$CIY' | grep -qx '    needs: \[changes, lint, go, helper, smoke\]'"
 CIRELIF="$(sed -n '/^  release:/,/^  [a-z]/p' "$CIY" | sed -n 's/^    if: //p')"
