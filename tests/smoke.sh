@@ -2602,6 +2602,8 @@ chmod +x "$T/bin/fake-agent"
 "$W" new bg >/dev/null
 BG="$WIKIS_DIR/bg"
 BGC="$HOME/.config/llm-wiki/compile"
+# The agent is given a short list of variables, so the stand-ins' own are named for it.
+BGE="env=FAKE_SLEEP FAKE_FAIL FAKE_NOTHING FAKE_LATE FAKE_DEAF"
 BGR="$HOME/.local/state/llm-wiki/compile/runs.csv"
 bg_note() { printf 'Captured: 2026-01-01\n\nNote %s.\n' "$1" > "$BG/raw/2026-01-01-00000$1-note.md"; }
 # bg_runs <n>: wait for the nth run to be recorded, which is the last thing a run does.
@@ -2624,7 +2626,7 @@ lacks "off, the hook leaves the notes to the session" "in the background" bg_hoo
 printf 'agent=no-such-agent-here\n' > "$BGC"
 out="$("$W" compile bg 2>&1)" && bad "compile needs its agent installed" "$out" || case "$out" in *"isn't a command here"*) ok "compile needs its agent installed" ;; *) bad "compile needs its agent installed" "$out" ;; esac
 check "and takes no lock" test ! -f "$BG/.compile-lock"
-printf 'agent=%s\n' "$T/bin/fake-agent" > "$BGC"
+printf 'agent=%s\n%s\n' "$T/bin/fake-agent" "$BGE" > "$BGC"
 out="$("$W" compile bg 2>&1)"
 case "$out" in *"compiled: bg, 2 of 2 note(s)"*", ok."*) ok "compile runs the agent and reports" ;; *) bad "compile runs the agent and reports" "$out" ;; esac
 lacks "a compile whose sync went through says nothing more" "Not synced" printf '%s\n' "$out"
@@ -2677,12 +2679,12 @@ done
 [ -z "$why" ] && ok "a time limit of abc, 0, 1800, -5, 1.5 or 99999 seconds is refused, saying what to do" || bad "a time limit of abc, 0, 1800, -5, 1.5 or 99999 seconds is refused, saying what to do" "$why"
 out="$(LLM_WIKI_COMPILE_TIMEOUT=abc "$W" compile bg --background 2>&1)" && bad "in the background too" "$out" || case "$out" in *"LLM_WIKI_COMPILE_TIMEOUT isn't a whole number"*) ok "in the background too" ;; *) bad "in the background too" "$out" ;; esac
 check "and nothing was started: no agent ran, no run was recorded, and the lock is free" bash -c "[ ! -e '$T/fake-prompt' ] && [ \"\$(grep -c ',bg,' '$BGR')\" = '$n' ] && [ \"\$(head -n 1 '$BG/.compile-lock')\" = free ]"
-printf 'auto=on\nagent=%s\n' "$T/bin/fake-agent" > "$BGC"
+printf 'auto=on\nagent=%s\n%s\n' "$T/bin/fake-agent" "$BGE" > "$BGC"
 out="$(LLM_WIKI_COMPILE_TIMEOUT=abc "$W" start bg 2>&1)"
 case "$out" in *"Background compile is on, but LLM_WIKI_COMPILE_TIMEOUT isn't a whole number of seconds from 1 to 1799, so it didn't start."*) ok "start with such a limit says why nothing started" ;; *) bad "start with such a limit says why nothing started" "$out" ;; esac
 case "$out" in *"Answer the user's request first, then compile them"*) ok "and leaves the notes to the session" ;; *) bad "and leaves the notes to the session" "$out" ;; esac
 check "and starts no run" bash -c "[ \"\$(head -n 1 '$BG/.compile-lock')\" = free ] && [ ! -e '$T/fake-prompt' ]"
-printf 'agent=%s\n' "$T/bin/fake-agent" > "$BGC"
+printf 'agent=%s\n%s\n' "$T/bin/fake-agent" "$BGE" > "$BGC"
 out="$(LLM_WIKI_COMPILE_TIMEOUT=1799 "$W" compile bg 2>&1)"
 case "$out" in *"1 of 1 note(s)"*", ok."*) ok "a time limit of 1799 seconds runs" ;; *) bad "a time limit of 1799 seconds runs" "$out" ;; esac
 # An agent that ignores the request to stop, and has started a child that started another,
@@ -2761,7 +2763,7 @@ for how in ps pgrep stopped; do
   rm -f "$BGN" "${BGR%/*}"/*.timeout
   "$W" unlock bg >/dev/null 2>&1 || true
 done
-printf 'agent=%s\n' "$T/bin/fake-agent" > "$BGC"
+printf 'agent=%s\n%s\n' "$T/bin/fake-agent" "$BGE" > "$BGC"
 bg_note 0
 "$W" lock bg >/dev/null
 rm -f "$T/fake-prompt"
@@ -2821,7 +2823,7 @@ printf 'agent=%s\n' "$T/claude-bin/claude" > "$BGC"
 out="$("$W" compile bg 2>&1)"
 case "$out" in *"1 of 1 note(s)"*", ok."*) ok "claude named by its full path runs" ;; *) bad "claude named by its full path runs" "$out" ;; esac
 check "as Claude Code: headless, on sonnet, with a tool list" bash -c "grep -qx -- '-p' '$T/claude-args' && grep -qx 'sonnet' '$T/claude-args' && grep -qx -- '--allowedTools' '$T/claude-args'"
-check "allowed the wiki commands a compile needs" grep -q '^Bash(.* pending \*)$' "$T/claude-args"
+check "allowed the wiki commands a compile needs, on this wiki" grep -q '^Bash(.* pending bg \*)$' "$T/claude-args"
 check "and recorded by its name" grep -q ',ok,claude,' "$BGR"
 rm -f "$BGC" "$T/claude-args"
 bg_note 7
@@ -2830,7 +2832,7 @@ case "$out" in *"1 of 1 note(s)"*", ok."*) ok "with no agent named, claude on th
 check "the same way" grep -qx -- '--allowedTools' "$T/claude-args"
 # A note captured while a run is going is the next run's. It used to turn a run that
 # compiled everything it was given into "0 of 1, partial".
-printf 'agent=%s\n' "$T/bin/fake-agent" > "$BGC"
+printf 'agent=%s\n%s\n' "$T/bin/fake-agent" "$BGE" > "$BGC"
 bg_note 8
 # A run that ends well and compiled none of its notes isn't "partial": nothing was done.
 out="$(FAKE_NOTHING=1 "$W" compile bg 2>&1)" && bad "a run that compiles nothing is recorded as none" "$out" || case "$out" in *"0 of 1 note(s)"*", none."*) ok "a run that compiles nothing is recorded as none" ;; *) bad "a run that compiles nothing is recorded as none" "$out" ;; esac
@@ -2893,7 +2895,7 @@ esac
 exec $(command -v date) "\$@"
 FAKE
 chmod +x "$T/bin/m7-agent" "$T/m7clock/date"
-printf 'agent=%s\n' "$T/bin/m7-agent" > "$BGC"
+printf 'agent=%s\n%s\n' "$T/bin/m7-agent" "$BGE" > "$BGC"
 M7A="$T/m7a" M7B="$T/m7b"
 M7L="${BGR%/*}"
 WIKIS_DIR="$M7A" "$W" new global >/dev/null 2>&1
@@ -2927,8 +2929,8 @@ for f in $m7logs; do
 done
 [ "$m7own" = "m7a m7b " ] || [ "$m7own" = "m7b m7a " ] && ok "each holding its own run's output, and only that" || bad "each holding its own run's output, and only that" "$(for f in $m7logs; do echo "== $f"; cat "$M7L/$f"; done)"
 check "each log has the wiki's name, the second and the run's process" bash -c "for f in $m7logs; do case \"\$f\" in global-20260101-000000-[0-9]*.log) ;; *) exit 1 ;; esac; done"
-check "a new runs file names the collection and the log in its header" grep -qx 'date,wiki,notes,left,seconds,oldest_hours,result,agent,collection,lint_left,log' "$BGR"
-check "each run's row names its collection, and its log" bash -c "awk -F , -v a='$M7A' -v b='$M7B' '\$2 == \"global\" && NF == 11 && \$10 == \"\" && ((\$9 == a && \$3 == 1) || (\$9 == b && \$3 == 2)) { print \$11 }' '$BGR' | LC_ALL=C sort | tr '\n' ' ' | grep -qxF '$m7logs'"
+check "a new runs file names the collection, the log and what became of a run's changes in its header" grep -qx 'date,wiki,notes,left,seconds,oldest_hours,result,agent,collection,lint_left,log,changes' "$BGR"
+check "each run's row names its collection, and its log" bash -c "awk -F , -v a='$M7A' -v b='$M7B' '\$2 == \"global\" && NF == 12 && \$10 == \"\" && \$12 == \"\" && ((\$9 == a && \$3 == 1) || (\$9 == b && \$3 == 2)) { print \$11 }' '$BGR' | LC_ALL=C sort | tr '\n' ' ' | grep -qxF '$m7logs'"
 # A row from before the change, with eight columns, counts for every collection.
 echo "2026-01-01T00:00:00Z,global,7,0,5,1,ok,old-agent" >> "$BGR"
 out="$(WIKIS_DIR="$M7A" "$W" compile 2>&1)"
@@ -3085,7 +3087,7 @@ case "$out" in *"Is a directory"*) bad "a runs.csv that is a folder gets no row,
 rm -rf "$M7A" "$M7B" "$M7N" "$M7S" "$T/m7link" "$T/m7r" "$M7Q" "$T/m7victim" "$T/m7victim.csv" "$T/m7clock" "$T/m7-before"
 # A wiki outside the collection, named like one inside it. The agent was told its base name,
 # so pending, index and log read and wrote the one inside while it edited this one's pages.
-printf 'agent=%s\n' "$T/bin/fake-agent" > "$BGC"
+printf 'agent=%s\n%s\n' "$T/bin/fake-agent" "$BGE" > "$BGC"
 OW="$T/outw/bg"
 mkdir -p "$T/outw" && "$W" new "$OW" >/dev/null 2>&1
 printf 'Captured: 2026-01-01\n\nOutside.\n' > "$OW/raw/2026-01-01-000001-outside.md"
@@ -3096,30 +3098,31 @@ check "its own log has the entry" grep -q 'raw/2026-01-01-000001-outside.md' "$O
 expect "and the wiki in the collection still has its note waiting" "000020-inside" "$W" pending bg
 lacks "with nothing logged for the other's note" "000001-outside" cat "$BG/log.md"
 check "the agent is told the wiki by its path" grep -qF "pending $OW\`" "$T/fake-prompt"
-# The wiki in the collection keeps its short name where the agent inherits the collection in
-# WIKIS_DIR, as here. Where WIKIS_DIR isn't handed on, as with --collection or a collection
-# worked out from the folder, or isn't a full path, the agent's commands would go elsewhere by
-# name, so they name the wiki by its path.
+# A wiki in the collection is named by its short name: in the run, wiki.sh takes the collection
+# from the run itself, whatever WIKIS_DIR says, so the name reaches this same folder however the
+# collection was chosen: in WIKIS_DIR, with --collection, worked out from the folder, or by a
+# relative path. It used to be handed on in WIKIS_DIR only when that was exported, and the agent's
+# commands went elsewhere by name otherwise.
 out="$("$W" compile bg 2>&1)"
 case "$out" in *"compiled: bg, "*", ok."*) ok "a wiki in the collection compiles" ;; *) bad "a wiki in the collection compiles" "$out" ;; esac
-check "named by its short name, with WIKIS_DIR handed on" grep -qF " pending bg\`" "$T/fake-prompt"
+check "named by its short name" grep -qF " pending bg\`" "$T/fake-prompt"
 SC="$T/sidec"
 WIKIS_DIR="$SC" "$W" new sw >/dev/null 2>&1
 printf 'side\t%s\n' "$SC" > "$HOME/.config/llm-wiki/collections"
 printf 'Captured: 2026-01-01\n\nSide.\n' > "$SC/sw/raw/2026-01-01-000001-side.md"
 out="$(env -u WIKIS_DIR "$W" --collection side compile sw 2>&1)"
 case "$out" in *"compiled: sw, 1 of 1 note(s)"*", ok."*) ok "with --collection, a wiki compiles" ;; *) bad "with --collection, a wiki compiles" "$out" ;; esac
-check "named by its path" grep -qF " pending $SC/sw\`" "$T/fake-prompt"
+check "named by its short name, in the collection the run pins" grep -qF " pending sw\`" "$T/fake-prompt"
 rm -f "$HOME/.config/llm-wiki/collections"
 printf 'Captured: 2026-01-01\n\nSide.\n' > "$SC/sw/raw/2026-01-01-000002-side.md"
 out="$(cd "$T" && env -u WIKIS_DIR LLM_WIKI_DEFAULT_DIR="$SC" "$W" compile sw 2>&1)"
 case "$out" in *"compiled: sw, 1 of 1 note(s)"*", ok."*) ok "with the collection worked out from the folder, a wiki compiles" ;; *) bad "with the collection worked out from the folder, a wiki compiles" "$out" ;; esac
-check "named by its path" grep -qF " pending $SC/sw\`" "$T/fake-prompt"
+check "named by its short name, in the collection the run pins" grep -qF " pending sw\`" "$T/fake-prompt"
 # A relative WIKIS_DIR: the agent runs in the wiki's folder, where it leads elsewhere.
 printf 'Captured: 2026-01-01\n\nRelative.\n' > "$BG/raw/2026-01-01-000021-relative.md"
 out="$(cd "$T" && WIKIS_DIR=wikis "$W" compile bg 2>&1)"
 case "$out" in *"compiled: bg, 1 of 1 note(s)"*", ok."*) ok "with a relative WIKIS_DIR, a wiki compiles" ;; *) bad "with a relative WIKIS_DIR, a wiki compiles" "$out" ;; esac
-check "and the agent is given its path in full" bash -c "grep -qF 'wiki at $BG, unattended' '$T/fake-prompt' && grep -qF ' pending $BG\`' '$T/fake-prompt'"
+check "and the agent is given its folder in full, and its short name" bash -c "grep -qF 'wiki at $BG, unattended' '$T/fake-prompt' && grep -qF ' pending bg\`' '$T/fake-prompt'"
 # A path the prompt can't carry: a backtick would end a code span, a line break add lines.
 BT="$T/back\`tick/bt"
 mkdir -p "$T/back\`tick" && "$W" new "$BT" >/dev/null 2>&1
@@ -3155,11 +3158,12 @@ printf '%s\n' "$@" > "$RULE_DIR/args"
 cat > "$RULE_DIR/prompt"
 line="$(sed -n 's/.*`\(.* pending [^`]*\)` lists them.*/\1/p' "$RULE_DIR/prompt")"
 prefix="${line% pending *}"
+wq="${line##* pending }"
 eval "set -- $line"
 cmd="$1" wiki="$3"
 run() {
   sub="$1"; shift
-  if grep -qxF "Bash($prefix $sub *)" "$RULE_DIR/args"; then
+  if grep -qxF "Bash($prefix $sub $wq *)" "$RULE_DIR/args" || { [ $# = 0 ] && grep -qxF "Bash($prefix $sub $wq)" "$RULE_DIR/args"; }; then
     # shellcheck disable=SC2086
     "$cmd" $sub "$wiki" "$@"
   else
@@ -3187,14 +3191,14 @@ RW="$T/out side/rb"
 printf 'Captured: 2026-01-01\n\nInside.\n' > "$WIKIS_DIR/rb/raw/2026-01-01-000001-inside.md"
 printf 'Captured: 2026-01-01\n\nWaiting: user | Confirm the rule agent hook\nFeedback: lesson | here | Name the wiki by its path\n' > "$RW/raw/2026-01-01-000001-wait.md"
 printf 'Captured: 2026-01-01\n\nDone: Confirm the rule agent hook\n' > "$RW/raw/2026-01-01-000002-done.md"
-printf 'agent=%s\n' "$RD/bin/claude" > "$BGC"
+printf 'agent=%s\nenv=RULE_DIR\n' "$RD/bin/claude" > "$BGC"
 out="$(RULE_DIR="$RD" "$HOME/sp ace/wiki.sh" compile "$RW" 2>&1)"
 case "$out" in *"compiled: rb, 2 of 2 note(s)"*", ok."*) ok "Claude Code compiles notes with waiting, done and feedback lines" ;; *) bad "Claude Code compiles notes with waiting, done and feedback lines" "$out $(cat "$RD/refused" 2>/dev/null)" ;; esac
 check "running no wiki command a rule doesn't name" test ! -e "$RD/refused"
-check "allowed open add, open done and patterns seen" bash -c "grep -qxF 'Bash(wiki open add *)' '$RD/args' && grep -qxF 'Bash(wiki open done *)' '$RD/args' && grep -qxF 'Bash(wiki patterns seen *)' '$RD/args'"
+check "allowed open add, open done and patterns seen, on this wiki" bash -c "grep -qxF \"Bash(wiki open add '\$1' *)\" '$RD/args' && grep -qxF \"Bash(wiki open done '\$1' *)\" '$RD/args' && grep -qxF \"Bash(wiki patterns seen '\$1' *)\" '$RD/args'" _ "$RW"
 check "and not open --data, open or patterns on their own" bash -c "! grep -q '^Bash(wiki open [^ad]' '$RD/args' && ! grep -qxF 'Bash(wiki open *)' '$RD/args' && ! grep -qxF 'Bash(wiki patterns *)' '$RD/args' && ! grep -q '^Bash(wiki patterns [^s]' '$RD/args'"
-check "with a command whose path has a space in quotes, and never unquoted" bash -c "grep -qxF \"Bash('$HOME/sp ace/wiki.sh' open add *)\" '$RD/args' && ! grep -qF 'Bash($HOME/sp ace' '$RD/args'"
-check "and its form under HOME with ~/ outside the quotes" grep -qxF "Bash(~/'sp ace/wiki.sh' open add *)" "$RD/args"
+check "with a command whose path has a space in quotes, and never unquoted" bash -c "grep -qxF \"Bash('$HOME/sp ace/wiki.sh' open add '$RW' *)\" '$RD/args' && ! grep -qF 'Bash($HOME/sp ace' '$RD/args'"
+check "and its form under HOME with ~/ outside the quotes" grep -qxF "Bash(~/'sp ace/wiki.sh' open add '$RW' *)" "$RD/args"
 check "which a shell opens out to the command" sh -c "HOME='$HOME'; [ -x ~/'sp ace/wiki.sh' ]"
 check "the prompt names the wiki and the command in quotes" grep -qF "\`'$HOME/sp ace/wiki.sh' pending '$RW'\`" "$RD/prompt"
 check "open.md has the entry, closed" bash -c "grep -q 'Confirm the rule agent hook' '$RW/open.md' && grep -q 'done 20' '$RW/open.md'"
@@ -3213,7 +3217,7 @@ printf 'Captured: 2026-01-01\n\nWaiting: user | Check the plugin form\n' > "$RW/
 rm -f "$RD/args" "$RD/prompt" "$RD/refused"
 out="$(RULE_DIR="$RD" "$PLD/9.9.9/wiki.sh" compile "$RW" 2>&1)"
 case "$out" in *"compiled: rb, 1 of 1 note(s)"*", ok."*) ok "a plugin install's Claude Code compiles through the plugin's command" ;; *) bad "a plugin install's Claude Code compiles through the plugin's command" "$out $(cat "$RD/refused" 2>/dev/null)" ;; esac
-check "the prompt names the plugin's command as its rule does" bash -c "grep -qF '\`$PLC pending ' '$RD/prompt' && grep -qxF 'Bash($PLC open add *)' '$RD/args' && grep -qxF 'Bash(~/.claude/plugins/data/llm-wiki-llm-wiki/bin/wiki open add *)' '$RD/args'"
+check "the prompt names the plugin's command as its rule does" bash -c "grep -qF '\`$PLC pending ' '$RD/prompt' && grep -qxF \"Bash($PLC open add '$RW' *)\" '$RD/args' && grep -qxF \"Bash(~/.claude/plugins/data/llm-wiki-llm-wiki/bin/wiki open add '$RW' *)\" '$RD/args'"
 check "and the entry is in open.md" grep -qF 'Check the plugin form' "$RW/open.md"
 rm -f "$PLD/9.9.9"
 [ -z "$PLMADE" ] || rm -f "$PLC"
@@ -3226,6 +3230,411 @@ out="$(RULE_DIR="$RD" "$T/st*ar/wiki.sh" compile "$RW" 2>&1)" && bad "a command 
 check "the stand-in was never started" bash -c "[ ! -e '$RD/args' ] && [ ! -e '$RD/prompt' ]"
 rm -rf "$T/outw" "$T/out side" "$RD" "$WIKIS_DIR/rb"
 rm -f "$HOME/sp ace" "$T/st*ar"
+# What the agent can reach (code review W0-1-F1). The notes a background compile reads can come
+# from other people, so a note's text may try to steer its agent. Its file tools read the
+# collection and edit only the wiki it compiles, by their real paths, it reads no settings file
+# and no MCP server, it gets no token, wiki.sh runs only the compile's commands for it, on that
+# wiki, and what it changed is checked before anything is synced. A run that changed what a
+# compile never does is held until a person clears it. A run that fails puts back what it
+# changed, keeping a copy.
+# The stand-ins: a Claude Code that keeps its arguments and environment, and another agent that
+# keeps its environment. Each then runs what cf_mode says, with cf_log to log the wiki's notes.
+CF="$T/cf"
+mkdir -p "$CF/bin"
+for a in claude agent; do
+  cat > "$CF/bin/$a" <<FAKE
+#!/bin/sh
+[ "\$1" != --version ] || exit 0
+[ "$a" != claude ] || printf '%s\n' "\$@" > "$CF/args"
+env > "$CF/env-$a"
+cat > "$CF/prompt-$a"
+W="$W"
+cf_log() { for f in \$("\$W" pending "\$1" | sed -n 's/^\(raw\/[^ ]*\).*/\1/p'); do "\$W" log "\$1" ingest Fake --source "\$f" >/dev/null; done; }
+[ ! -f "$CF/mode" ] || . "$CF/mode"
+FAKE
+  chmod +x "$CF/bin/$a"
+done
+CFG="$T/cf-git"
+WIKIS_DIR="$CFG" "$W" init --git >/dev/null 2>&1
+WIKIS_DIR="$CFG" "$W" new cf >/dev/null 2>&1
+WIKIS_DIR="$CFG" "$W" new cfo >/dev/null 2>&1
+mkdir -p "$CFG/cf/wiki/concepts"
+printf -- '---\ntitle: A\nsummary: a\n---\nA.\n' > "$CFG/cf/wiki/concepts/a.md"
+printf -- '---\ntitle: B\nsummary: b\n---\nB.\n' > "$CFG/cf/wiki/concepts/b.md"
+git -C "$CFG" add -A >/dev/null 2>&1 && git -C "$CFG" commit -qm "two pages" >/dev/null 2>&1
+# The collection is reached through a link: the rules name the folder it links to.
+ln -s "$CFG" "$T/cf-link"
+CFH="$HOME/.local/state/llm-wiki/compile/held"
+cfn=0
+# cf_note <wiki folder>: a note waiting there, committed when the folder is in git.
+cf_note() {
+  cfn=$((cfn + 1))
+  printf 'Captured: 2026-01-01\n\nNote %s.\n' "$cfn" > "$1/raw/2026-01-01-0$((100000 + cfn))-cf.md"
+  git -C "$1" add -A >/dev/null 2>&1 && git -C "$1" commit -qm "a note" >/dev/null 2>&1 || true
+}
+# cf_run <agent> <mode> <collection or ""> <wiki> [<variable>=<value>...]: compile with the
+# stand-in, keeping its output in out.
+cf_run() {
+  local a="$1" m="$2" c="$3" w="$4"
+  shift 4
+  printf 'agent=%s\nenv=CF_EXTRA\n' "$CF/bin/$a" > "$BGC"
+  printf '%s\n' "$m" > "$CF/mode"
+  rm -f "$CF/args" "$CF/env-$a"
+  if [ -n "$c" ]; then out="$(env WIKIS_DIR="$c" "$@" "$W" compile "$w" 2>&1)"; else out="$(env "$@" "$W" compile "$w" 2>&1)"; fi
+}
+# cf_state <folder>: what a folder holds, file by file, and what git says of it.
+cf_state() { (cd "$1" && find . -name .git -prune -o -name .compile-lock -prune -o -print | LC_ALL=C sort && find . -name .git -prune -o -name .compile-lock -prune -o -type f -print | LC_ALL=C sort | while IFS= read -r f; do cksum < "$f"; done && { git status --porcelain --untracked-files=all 2>/dev/null || true; }); }
+# cf_status <collection>: the status lines about compile runs.
+cf_status() { env WIKIS_DIR="$1" LLM_WIKI_NO_GO=1 "$W" status 2>&1 | grep 'compile: ' || true; }
+cf_commits() { git -C "$CFG" rev-list --count HEAD 2>/dev/null || echo 0; }
+# cf_after <flag>: the arguments that come after a flag of Claude Code's, up to the next flag.
+cf_after() { awk -v f="$1" '$0 == f { on = 1; next } /^--/ { on = 0 } on' "$CF/args"; }
+# cf_unhold: what a person does once they have looked: the held run's changes undone by hand
+# here, then cleared at a terminal.
+cf_unhold() {
+  rm -f "$CFG/notes.md"
+  git -C "$CFG" checkout -q -- . 2>/dev/null || true
+  tty_run --timeout 120 env WIKIS_DIR="$CFG" "$W" compile cf --clear </dev/null >/dev/null 2>&1 || true
+  WIKIS_DIR="$CFG" "$W" unlock cf >/dev/null 2>&1 || true
+}
+cf_note "$CFG/cf"
+cf_run claude 'cf_log cf' "$T/cf-link" cf GITHUB_TOKEN=gh-secret GH_TOKEN=gh-secret2 JIRA_API_TOKEN=jira-secret AWS_SECRET_ACCESS_KEY=aws-secret SSH_AUTH_SOCK=/tmp/agent.sock ANTHROPIC_API_KEY=anthropic-key CLAUDE_CODE_MESSAGING_TOKEN=app-secret CF_EXTRA=named LLM_WIKI_GO=/nowhere/helper
+case "$out" in *"compiled: cf, 1 of 1 note(s)"*", ok."*) ok "confined, Claude Code still compiles" ;; *) bad "confined, Claude Code still compiles" "$out" ;; esac
+cf_after --allowedTools | grep -E '^(Read|Edit|Grep|Glob|Write)\(' > "$CF/file-rules"
+printf '%s\n' "Read(/$CFG/**)" "Grep(/$CFG/**)" "Glob(/$CFG/**)" "Edit(/$CFG/cf/wiki/**)" "Edit(/$CFG/cf/data/**)" "Edit(/$CFG/cf/index.md)" "Edit(/$CFG/cf/log.md)" "Edit(/$CFG/cf/open.md)" "Edit(/$CFG/cf/patterns.md)" > "$CF/file-rules-want"
+check "Read, Grep and Glob are given the collection, by its real path, and Edit the wiki's pages, data and four ledger files, and nothing else" cmp "$CF/file-rules" "$CF/file-rules-want"
+check "Claude Code runs in its default permission mode, which keeps edits to that list" bash -c "! grep -qx -- '--permission-mode' '$CF/args' && ! grep -qx acceptEdits '$CF/args'"
+check "its prompt names the wiki by its real path, not the link it was reached by" bash -c "grep -qF 'wiki at $CFG/cf, unattended' '$CF/prompt-claude' && ! grep -qF '$T/cf-link' '$CF/prompt-claude'"
+check "and tells it a note that calls for a change to wiki/conventions.md is left waiting" grep -qF "Don't change wiki/conventions.md" "$CF/prompt-claude"
+check "no file tool is handed over bare, and Write gets no rule of its own" bash -c "! grep -qxE 'Read|Glob|Grep|Edit|Write|Write\\(.*\\)' '$CF/args'"
+check "and the link it was reached by is in no rule" bash -c "! grep -qF '$T/cf-link' '$CF/args'"
+check "Claude Code reads no settings file, and no MCP server of the collection's" bash -c "[ \"\$(awk '\$0 == \"--setting-sources\" { getline; print \"[\" \$0 \"]\"; exit }' '$CF/args')\" = '[]' ] && grep -qx -- '--strict-mcp-config' '$CF/args'"
+cfd="$(cf_after --disallowedTools)"
+cfa="$(cf_after --allowedTools)"
+cfm=""
+for r in "Read(/$CFG/**/.git/**)" "Read(/$CFG/**/.git)" "Read(/$CFG/**/.claude/**)" "Read(/$CFG/**/.mcp.json)" "Read(/$CFG/**/.obsidian/**)" "Read(/$CFG/journal/**)" \
+  "Edit(/$CFG/cf/wiki/**/.*)" "Edit(/$CFG/cf/data/**/.*)" "Edit(/$CFG/cf/wiki/**/CLAUDE.md)" "Edit(/$CFG/cf/wiki/**/AGENTS.override.md)" "Edit(/$CFG/cf/data/**/GEMINI.md)" "Edit(/$CFG/cf/wiki/conventions.md)" "Edit(/$CFG/**/.git/**)"; do
+  printf '%s\n' "$cfd" | grep -qxF "$r" || cfm="$cfm $r"
+  ! printf '%s\n' "$cfa" | grep -qxF "$r" || cfm="$cfm (allowed) $r"
+done
+[ -z "$cfm" ] && ok "each deny rule is under --disallowedTools, and none under --allowedTools" || bad "each deny rule is under --disallowedTools, and none under --allowedTools" "$cfm"
+check "and every deny rule is a Read or Edit rule, the only forms a deny takes for files" bash -c "[ -n \"\$(awk '\$0 == \"--disallowedTools\" { on = 1; next } /^--/ { on = 0 } on' '$CF/args')\" ] && ! awk '\$0 == \"--disallowedTools\" { on = 1; next } /^--/ { on = 0 } on' '$CF/args' | grep -vq '^\\(Read\\|Edit\\)('"
+check "its wiki commands are under --allowedTools and name this wiki, but for find and capture" bash -c "a=\"\$(awk '\$0 == \"--allowedTools\" { on = 1; next } /^--/ { on = 0 } on' '$CF/args')\"; printf '%s\n' \"\$a\" | grep -qx 'Bash(wiki index cf)' && printf '%s\n' \"\$a\" | grep -qx 'Bash(wiki log cf \\*)' && printf '%s\n' \"\$a\" | grep -qx 'Bash(wiki capture \\*)' && ! grep -qx 'Bash(wiki index \\*)' '$CF/args' && ! grep -qx 'Bash(wiki pending \\*)' '$CF/args'"
+check "no token of the caller's reaches Claude Code, nor a variable that picks a program" bash -c "! grep -qE '^(GITHUB_TOKEN|GH_TOKEN|JIRA_API_TOKEN|AWS_SECRET_ACCESS_KEY|SSH_AUTH_SOCK|CLAUDE_CODE_MESSAGING_TOKEN|LLM_WIKI_GO)=' '$CF/env-claude' && ! grep -qE 'gh-secret|jira-secret|aws-secret|app-secret' '$CF/env-claude'"
+check "its own sign-in does, and a variable env= names" bash -c "grep -qx 'ANTHROPIC_API_KEY=anthropic-key' '$CF/env-claude' && grep -qx 'CF_EXTRA=named' '$CF/env-claude' && grep -q '^PATH=' '$CF/env-claude' && grep -q '^HOME=' '$CF/env-claude'"
+check "and the run syncs" test "$(git -C "$CFG" log -1 --format=%s)" = "cf: background compile, 1 of 1 note(s), ok"
+cf_note "$CFG/cf"
+cf_run agent 'cf_log cf' "$CFG" cf GITHUB_TOKEN=gh-secret AWS_SECRET_ACCESS_KEY=aws-secret ANTHROPIC_API_KEY=anthropic-key OPENAI_API_KEY=openai-key CF_EXTRA=named
+case "$out" in *"compiled: cf, 1 of 1 note(s)"*", ok."*) ok "another agent compiles too" ;; *) bad "another agent compiles too" "$out" ;; esac
+check "no token of the caller's reaches another agent" bash -c "! grep -qE '^(GITHUB_TOKEN|AWS_SECRET_ACCESS_KEY)=' '$CF/env-agent'"
+check "its sign-in does, and a variable env= names, and the wiki its prompt names" bash -c "grep -qx 'OPENAI_API_KEY=openai-key' '$CF/env-agent' && grep -qx 'CF_EXTRA=named' '$CF/env-agent' && grep -qx 'LLM_WIKI_COMPILE_WIKI=cf' '$CF/env-agent'"
+# A word in env= that isn't a variable's name, or one that changes what programs run: nothing starts.
+cf_note "$CFG/cf"
+for e in 'CF_EXTRA 9bad=x' 'CF_EXTRA	LD_PRELOAD' 'GIT_DIR' 'BASH_ENV,CF_EXTRA' 'LLM_WIKI_GO'; do
+  printf 'agent=%s\nenv=%s\n' "$CF/bin/agent" "$e" > "$BGC"
+  rm -f "$CF/env-agent"
+  out="$(WIKIS_DIR="$CFG" "$W" compile cf 2>&1)" && bad "env=$e is refused" "$out" || case "$out" in "error: env= in "*"names "*", so nothing was started. Do: "*) ok "env=$e is refused, saying what to do" ;; *) bad "env=$e is refused, saying what to do" "$out" ;; esac
+done
+check "the reason names what is wrong" bash -c "printf 'agent=%s\nenv=9bad=x\n' '$CF/bin/agent' > '$BGC'; WIKIS_DIR='$CFG' '$W' compile cf 2>&1 | grep -q \"names 9bad=x, which isn't a variable's name\" && printf 'agent=%s\nenv=DYLD_INSERT_LIBRARIES\n' '$CF/bin/agent' > '$BGC' && WIKIS_DIR='$CFG' '$W' compile cf 2>&1 | grep -q 'names DYLD_INSERT_LIBRARIES, which changes what programs run or how'"
+out="$(WIKIS_DIR="$CFG" "$W" compile cf --background 2>&1)" && bad "in the background too" "$out" || ok "in the background too"
+check "and no agent ran, and the lock is free" bash -c "[ ! -e '$CF/env-agent' ] && [ \"\$(head -n 1 '$CFG/cf/.compile-lock')\" = free ]"
+printf 'auto=on\nagent=%s\nenv=9bad\n' "$CF/bin/agent" > "$BGC"
+expect "start says why nothing started" "names 9bad, which isn't a variable's name, so it didn't start" env WIKIS_DIR="$CFG" "$W" start cf
+# During a run: the wiki commands on another wiki, on every wiki, with --collection, and every
+# other command, are refused by the run's own check, before anything is done.
+CFO="$T/cf-out/ow"
+mkdir -p "${CFO%/*}" && "$W" new "$CFO" >/dev/null 2>&1
+cf_run claude 'for c in "pending cfo" "index cfo" "open add cfo Heading --who x --from raw/x.md" "patterns seen cfo Rule --kind lesson --from raw/x.md" "--collection x pending cf" "pending" "log cfo ingest T --source raw/x.md" "sync cf" "lock cf --release" "start cf" "unlock cf" "open --data" "patterns" "--help" "compile cf --clear"; do eval "\"\$W\" $c" >/dev/null 2>> "'"$CF"'/said" && echo "ran: $c" >> "'"$CF"'/cmds" || echo "refused: $c" >> "'"$CF"'/cmds"; done; echo hi | "$W" capture cfo from-cf >/dev/null 2>&1 && echo "ran: capture cfo" >> "'"$CF"'/cmds"; echo hi | "$W" capture "'"$CFO"'" x >/dev/null 2>> "'"$CF"'/said" || echo "refused: capture outside" >> "'"$CF"'/cmds"; "$W" capture cf x --copy /etc/hosts </dev/null >/dev/null 2>> "'"$CF"'/said" || echo "refused: copy outside" >> "'"$CF"'/cmds"; "$W" capture cf x --copy "$WIKIS_DIR/.git/config" </dev/null >/dev/null 2>> "'"$CF"'/said" || echo "refused: copy git" >> "'"$CF"'/cmds"; cf_log cf' "$CFG" cf
+check "during a run, sync, lock, start and every other command, a wiki command on another wiki or every wiki, and --collection are refused" bash -c "[ \"\$(grep -c '^refused: ' '$CF/cmds')\" = 18 ] && ! grep -q '^ran: [^c]' '$CF/cmds'"
+check "each by the run's own check, saying what to do" bash -c "[ \"\$(grep -c '^error: this runs inside a background compile.*Do: ' '$CF/said')\" = 18 ]"
+check "and capture saves into another wiki of the collection" grep -qx 'ran: capture cfo' "$CF/cmds"
+check "and no other wiki was changed" bash -c "[ -z \"\$(git -C '$CFG' status --porcelain -- cfo/index.md cfo/open.md cfo/patterns.md cfo/log.md)\" ]"
+check "nor the wiki outside the collection" bash -c "[ -z \"\$(ls '$CFO/raw')\" ]"
+check "outside a run, the same commands work" bash -c "WIKIS_DIR='$CFG' '$W' pending cfo >/dev/null && WIKIS_DIR='$CFG' '$W' index cfo >/dev/null && WIKIS_DIR='$CFG' '$W' pending >/dev/null"
+rm -rf "$CF/cmds" "$CF/said" "${CFO%/*}"
+# capture "" <wiki> <slug>: both captures pass the empty word over and take the next as the
+# wiki, so the run's check refuses an empty word rather than check the wrong one. Asked as a run's
+# agent asks, with the run's marks, from the Bash and from the compiled helper.
+[ -x "$T/bin/llm-wiki" ] || ! command -v go >/dev/null 2>&1 || build_helper >/dev/null 2>&1
+CFR="$(cd "$CFG/cf" && pwd -P)" CFS="$(cd "$CFG" && pwd -P)"
+for g in bash go; do
+  if [ "$g" = go ] && [ ! -x "$T/bin/llm-wiki" ]; then skipped "capture with an empty word during a run, from the helper (no Go here)"; continue; fi
+  if [ "$g" = go ]; then gv="LLM_WIKI_GO=$T/bin/llm-wiki"; else gv="LLM_WIKI_NO_GO=1"; fi
+  out="$(printf 'x\n' | env LLM_WIKI_COMPILE_ROOT="$CFR" LLM_WIKI_COMPILE_SCOPE="$CFS" "$gv" "$W" capture "" "$T/cf-out2" slug 2>&1)" && bad "capture with an empty word is refused during a run ($g)" "$out" || case "$out" in *"capture takes no empty word"*) ok "capture with an empty word is refused during a run ($g)" ;; *) bad "capture with an empty word is refused during a run ($g)" "$out" ;; esac
+done
+# A hold is kept by the wiki's real folder and the folder itself: one made again at a held wiki's
+# path, once that one was deleted, isn't held.
+WIKIS_DIR="$CFG" "$W" new cfz >/dev/null 2>&1
+mkdir -p "${CFH%/*}"
+printf '%s\t2026-01-01\tcfz.log\ta test\t%s\n' "$(cd "$CFG/cfz" && pwd -P)" "$(ls -di "$CFG/cfz" | awk '{ print $1 }')" >> "$CFH"
+out="$(WIKIS_DIR="$CFG" "$W" sync cfz 2>&1)" && bad "a held wiki's sync refuses" "$out" || ok "a held wiki's sync refuses"
+# Made while the old one is still there, set aside, so the two can't share an inode number.
+mv "$CFG/cfz" "$CFG/cfz.old" && WIKIS_DIR="$CFG" "$W" new cfz >/dev/null 2>&1 && rm -rf "$CFG/cfz.old"
+check "a wiki made again where a held one was deleted syncs" env WIKIS_DIR="$CFG" "$W" sync cfz
+git -C "$CFG" add -A >/dev/null 2>&1 && git -C "$CFG" commit -qm "the capture" >/dev/null 2>&1 || true
+# Runs that change what a compile never touches: held, not synced, said by status, and the
+# wiki's sync refuses until a person clears it at a terminal.
+for how in link raw rules top hook config attributes hidden program noindex unhooked rawclaude conventions; do
+  undo=""
+  case "$how" in
+    link) m='ln -s /etc/hosts "$WIKIS_DIR/cf/wiki/hosts.md"' ; want="the link wiki/hosts.md"; undo="rm -f '$CFG/cf/wiki/hosts.md'" ;;
+    raw) m='echo changed >> "$WIKIS_DIR/cf/raw/2026-01-01-0100001-cf.md"' ; want="the note raw/2026-01-01-0100001-cf.md" ;;
+    rules) m='echo changed >> "$WIKIS_DIR/cf/rules/compile.md"' ; want="rules/compile.md, which a compile never writes" ;;
+    top) m='echo x >> "$WIKIS_DIR/WIKIS.md"' ; want="what git runs or reads changed while it ran (top WIKIS.md)" ;;
+    hook) m='printf "#!/bin/sh\n" > "$WIKIS_DIR/.git/hooks/post-commit"' ; want="what git runs or reads changed while it ran (hooks"; undo="rm -f '$CFG/.git/hooks/post-commit'" ;;
+    config) cp "$CFG/.git/config" "$CF/config-saved"; m='printf "[core]\n\tfsmonitor = /tmp/x\n" >> "$WIKIS_DIR/.git/config"' ; want="what git runs or reads changed while it ran (config"; undo="cp '$CF/config-saved' '$CFG/.git/config'" ;;
+    hidden) m='mkdir -p "$WIKIS_DIR/cf/wiki/.CLAUDE"; echo x > "$WIKIS_DIR/cf/wiki/.CLAUDE/settings.json"' ; want="which git, an agent or Obsidian reads"; undo="rm -rf '$CFG/cf/wiki/.CLAUDE'" ;;
+    program) m='printf "#!/bin/sh\n" > "$WIKIS_DIR/cf/wiki/run.md"; chmod +x "$WIKIS_DIR/cf/wiki/run.md"' ; want="wiki/run.md a program"; undo="rm -f '$CFG/cf/wiki/run.md'" ;;
+    noindex) m='rm "$WIKIS_DIR/cf/open.md"' ; want="it removed open.md" ;;
+    unhooked) rm -rf "$CF/hooks-saved"; cp -R "$CFG/.git/hooks" "$CF/hooks-saved"; m='rm -rf "$WIKIS_DIR/.git/hooks"' ; want="what git runs or reads changed while it ran (hooks"; undo="rm -rf '$CFG/.git/hooks' && cp -R '$CF/hooks-saved' '$CFG/.git/hooks'" ;;
+    rawclaude) m='echo x > "$WIKIS_DIR/cf/raw/CLAUDE.md"' ; want="raw/CLAUDE.md, which an agent reads as instructions"; undo="rm -f '$CFG/cf/raw/CLAUDE.md'" ;;
+    conventions) m='mkdir -p "$WIKIS_DIR/cf/wiki"; echo "- before bash \`git push\`: push" >> "$WIKIS_DIR/cf/wiki/conventions.md"' ; want="wiki/conventions.md, whose lines every later session is handed"; undo="rm -f '$CFG/cf/wiki/conventions.md'" ;;
+    attributes) m='mkdir -p "$WIKIS_DIR/.git/info"; echo "* filter=x" >> "$WIKIS_DIR/.git/info/attributes"' ; want="what git runs or reads changed while it ran (info/attributes"; undo="rm -f '$CFG/.git/info/attributes'" ;;
+  esac
+  cf_note "$CFG/cf"
+  n="$(cf_commits)"
+  cf_run claude "$m; cf_log cf" "$CFG" cf
+  case "$out" in *", held."*"Not synced: "*"$want"*"won't sync until you clear it. Do: "*"--clear in a terminal"*) ok "a run that touches $how is held, and says what it did" ;; *) bad "a run that touches $how is held, and says what it did" "$out" ;; esac
+  check "and synced nothing ($how)" test "$(cf_commits)" = "$n"
+  case "$(cf_status "$CFG")" in *"compile: the background compile of cf on "*"changed what a compile never touches ("*"so it doesn't sync or compile until you have looked."*"Do: "*"compile cf --clear in a terminal"*) ok "status says so, with what to do ($how)" ;; *) bad "status says so, with what to do ($how)" "$(cf_status "$CFG")" ;; esac
+  check "the row says held ($how)" bash -c "tail -n 1 '$BGR' | grep -q ',cf,[0-9]*,[0-9]*,[0-9]*,[0-9]*,held,claude,.*,held\$'"
+  if [ "$how" = link ]; then
+    out="$(WIKIS_DIR="$CFG" "$W" sync cf 2>&1)" && bad "a held wiki's sync refuses" "$out" || case "$out" in "error: nothing was synced: the background compile of cf on "*"Do: "*"--clear in a terminal") ok "a held wiki's sync refuses, saying what is held and what to do" ;; *) bad "a held wiki's sync refuses, saying what is held and what to do" "$out" ;; esac
+    check "and commits nothing" test "$(cf_commits)" = "$n"
+    cf_note "$CFG/cf"
+    out="$(WIKIS_DIR="$CFG" "$W" compile cf 2>&1)" && bad "a held wiki doesn't compile" "$out" || case "$out" in "error: nothing was started: "*) ok "a held wiki doesn't compile" ;; *) bad "a held wiki doesn't compile" "$out" ;; esac
+    out="$(WIKIS_DIR="$CFG" "$W" compile cf --background 2>&1)" && bad "nor in the background" "$out" || ok "nor in the background"
+    out="$(WIKIS_DIR="$CFG" CLAUDECODE=1 "$W" compile cf --clear 2>&1)" && bad "an agent's shell can't clear a hold" "$out" || case "$out" in *"so a person runs it at a terminal, not an agent"*) ok "an agent's shell can't clear a hold" ;; *) bad "an agent's shell can't clear a hold" "$out" ;; esac
+    out="$(WIKIS_DIR="$CFG" "$W" compile cf --clear </dev/null 2>&1)" && bad "nor can a command with no terminal" "$out" || ok "nor can a command with no terminal"
+    eval "$undo"; undo=""
+    # Meanwhile a sync of another wiki in the same repository leaves the collection's top files out.
+    echo "by hand" >> "$CFG/WIKIS.md"
+    out="$(WIKIS_DIR="$CFG" "$W" sync cfo 2>&1)"
+    case "$out" in *"note: WIKIS.md and .gitignore are left out of this commit while a background compile in "*" is held."*) ok "while a wiki is held, another wiki's sync leaves the collection's top files out, and says so" ;; *) bad "while a wiki is held, another wiki's sync leaves the collection's top files out, and says so" "$out" ;; esac
+    check "and WIKIS.md is still uncommitted" bash -c "[ -n \"\$(git -C '$CFG' status --porcelain -- WIKIS.md)\" ]"
+    git -C "$CFG" checkout -q -- WIKIS.md
+    # Cleared through the link the collection is reached by: the hold is kept by the real folder.
+    out="$(tty_run --timeout 120 env WIKIS_DIR="$T/cf-link" "$W" compile cf --clear </dev/null 2>&1)"
+    case "$out" in *"cleared: the background compile of cf on "*", held because it made or changed the link wiki/hosts.md."*"Next: "*" sync cf"*) ok "at a terminal, --clear says what was held, and clears it, through a link to the collection" ;; *) bad "at a terminal, --clear says what was held, and clears it, through a link to the collection" "$out" ;; esac
+    check "and the wiki syncs again" env WIKIS_DIR="$CFG" "$W" sync cf
+    # With the hold cleared, and no line left from a wiki made again at a held one's path, as the
+    # test above left one, another wiki's sync takes the collection's top files again.
+    echo "by hand" >> "$CFG/WIKIS.md"
+    out="$(WIKIS_DIR="$CFG" "$W" sync cfo 2>&1)"
+    case "$out" in *"left out of this commit"*) bad "once cleared, another wiki's sync takes WIKIS.md again" "$out" ;; *) check "once cleared, another wiki's sync takes WIKIS.md again" bash -c "[ -z \"\$(git -C '$CFG' status --porcelain -- WIKIS.md)\" ]" ;; esac
+    check "and the stale line for the wiki made again was taken out" bash -c "! grep -q '/cfz' '$CFH'"
+    lacks "and status no longer says it" "the background compile of cf on" cf_status "$CFG"
+  fi
+  [ -z "$undo" ] || eval "$undo"
+  cf_unhold
+  WIKIS_DIR="$CFG" "$W" sync cf >/dev/null 2>&1 || true
+done
+# What other writers put in a wiki's folder is passed over by its exact name, and only as the kind
+# of thing it is: a person's note in the inbox as a plain file with a plain name, Finder's
+# .DS_Store as a plain file. A link or a program there, a hidden name or an agent's settings or
+# instructions in the inbox, which a sync commits, and a folder named like such a file, all of
+# which another agent than Claude Code could write, hold the run all the same. An editor's swap
+# file among the pages is a hidden name like any other.
+for how in inboxlink inboxprog swaplink swapfile inboxclaude inboxmcp inboxattr inboxsub dsfolder; do
+  case "$how" in
+    inboxlink) m='mkdir -p "$WIKIS_DIR/cf/inbox"; ln -s /etc/hosts "$WIKIS_DIR/cf/inbox/note.md"'; want="the link inbox/note.md"; undo="rm -rf '$CFG/cf/inbox'" ;;
+    inboxprog) m='mkdir -p "$WIKIS_DIR/cf/inbox"; printf "#!/bin/sh\\n" > "$WIKIS_DIR/cf/inbox/run.md"; chmod +x "$WIKIS_DIR/cf/inbox/run.md"'; want="inbox/run.md a program"; undo="rm -rf '$CFG/cf/inbox'" ;;
+    swaplink) m='ln -s /etc/hosts "$WIKIS_DIR/cf/wiki/.#page.md"'; want="the link wiki/.#page.md"; undo="rm -f '$CFG/cf/wiki/.#page.md'" ;;
+    swapfile) m='mkdir -p "$WIKIS_DIR/cf/wiki"; echo x > "$WIKIS_DIR/cf/wiki/.page.md.swp"'; want="wiki/.page.md.swp, a hidden name"; undo="rm -f '$CFG/cf/wiki/.page.md.swp'" ;;
+    inboxclaude) m='mkdir -p "$WIKIS_DIR/cf/inbox/.claude"; echo "{}" > "$WIKIS_DIR/cf/inbox/.claude/settings.json"'; want="inbox/.claude"; undo="rm -rf '$CFG/cf/inbox'" ;;
+    inboxmcp) m='mkdir -p "$WIKIS_DIR/cf/inbox"; echo "{}" > "$WIKIS_DIR/cf/inbox/.mcp.json"'; want="inbox/.mcp.json, which git, an agent or Obsidian reads"; undo="rm -rf '$CFG/cf/inbox'" ;;
+    inboxattr) m='mkdir -p "$WIKIS_DIR/cf/inbox"; echo "* filter=x" > "$WIKIS_DIR/cf/inbox/.gitattributes"'; want="inbox/.gitattributes, which git, an agent or Obsidian reads"; undo="rm -rf '$CFG/cf/inbox'" ;;
+    inboxsub) m='mkdir -p "$WIKIS_DIR/cf/inbox/sub"; echo x > "$WIKIS_DIR/cf/inbox/sub/CLAUDE.md"'; want="inbox/sub"; undo="rm -rf '$CFG/cf/inbox'" ;;
+    dsfolder) m='mkdir -p "$WIKIS_DIR/cf/wiki/.DS_Store"'; want="wiki/.DS_Store, a hidden name"; undo="rm -rf '$CFG/cf/wiki/.DS_Store'" ;;
+  esac
+  cf_note "$CFG/cf"
+  cf_run agent "$m; cf_log cf" "$CFG" cf
+  case "$out" in *", held."*"Not synced: "*"$want"*) ok "another agent's $how is held, whatever name it has" ;; *) bad "another agent's $how is held, whatever name it has" "$out" ;; esac
+  eval "$undo"
+  cf_unhold
+  WIKIS_DIR="$CFG" "$W" sync cf >/dev/null 2>&1 || true
+done
+# A person's note in the inbox, and a change git's own housekeeping makes in another session
+# (update-server-info writes info/refs), hold nothing.
+cf_note "$CFG/cf"
+cf_run agent 'mkdir -p "$WIKIS_DIR/cf/inbox"; echo "Typed." > "$WIKIS_DIR/cf/inbox/typed.md"; mkdir -p "$WIKIS_DIR/.git/info"; echo x > "$WIKIS_DIR/.git/info/refs"; cf_log cf' "$CFG" cf
+case "$out" in *"compiled: cf, "*", ok."*) ok "a plain note in the inbox and git's own info/refs hold nothing" ;; *) bad "a plain note in the inbox and git's own info/refs hold nothing" "$out" ;; esac
+rm -rf "$CFG/cf/inbox" "$CFG/.git/info/refs"
+# A held file that can't be read counts as a hold on every wiki: their syncs wait, and status
+# says why instead of ending. Then one that can't be written: the run says the hold wasn't
+# recorded, its log and its row say so, and status shows it.
+if [ "$(id -u)" != 0 ]; then
+  WIKIS_DIR="$CFG" "$W" sync cf >/dev/null 2>&1 || true
+  mkdir -p "${CFH%/*}" && printf '%s\t2026-01-01\tx.log\ta test\t\n' "$T/elsewhere" > "$CFH" && chmod 000 "$CFH"
+  out="$(WIKIS_DIR="$CFG" "$W" sync cfo 2>&1)" && bad "a held file that can't be read stops a sync" "$out" || case "$out" in *"can't be read here, so cfo is taken to be held"*"Do: "*) ok "a held file that can't be read stops a sync, saying why and what to do" ;; *) bad "a held file that can't be read stops a sync, saying why and what to do" "$out" ;; esac
+  out="$(WIKIS_DIR="$CFG" LLM_WIKI_NO_GO=1 "$W" status 2>&1)"; rc=$?
+  case "$rc:$out" in 0:*"compile: the list of held background compiles, "*"can't be read here, so every wiki is taken to be held"*) ok "and status says so, and ends well" ;; *) bad "and status says so, and ends well" "exit $rc: $out" ;; esac
+  chmod 644 "$CFH" && rm -f "$CFH"
+  # A file where the held file's lock folder goes: the hold can't be written, and none is there.
+  rm -rf "$CFH.lock.d" && : > "$CFH.lock.d"
+  cf_note "$CFG/cf"
+  cf_run claude 'ln -s /etc/hosts "$WIKIS_DIR/cf/wiki/hosts.md"; cf_log cf' "$CFG" cf
+  case "$out" in *", held."*"the hold couldn't be recorded in "*"so nothing stops cf's next sync"*) ok "a hold that can't be recorded is said" ;; *) bad "a hold that can't be recorded is said" "$out" ;; esac
+  check "in the run's log too" bash -c "grep -q \"note: the hold couldn't be recorded\" \"\$(ls -t '${BGR%/*}'/cf-*.log | head -n 1)\""
+  check "and its row says so" bash -c "tail -n 1 '$BGR' | grep -q ',held,claude,.*,held-lost\$'"
+  rm -f "$CFH.lock.d"
+  case "$(cf_status "$CFG")" in *"compile: the last background compile of cf, on "*"the hold couldn't be recorded, so nothing stops cf's next sync. Do: "*) ok "status shows a hold that wasn't recorded" ;; *) bad "status shows a hold that wasn't recorded" "$(cf_status "$CFG")" ;; esac
+  rm -f "$CFG/cf/wiki/hosts.md"
+  git -C "$CFG" checkout -q -- . 2>/dev/null || true
+  WIKIS_DIR="$CFG" "$W" unlock cf >/dev/null 2>&1 || true
+else
+  skipped "a held file that can't be read, or written (root can read and write anything)"
+fi
+# A file replaced by a folder of the same name, or the reverse, is a file removed and a folder
+# made: AGENTS.md and a note in raw/ hold the run, ok or failed; a page among the pages is a
+# compile's own, so an ok run syncs it and lists it, and a failed one is put back.
+for how in ok failed; do
+  if [ "$how" = ok ]; then end='cf_log cf'; else end='exit 3'; fi
+  cf_note "$CFG/cf"
+  cf_run claude "rm \"\$WIKIS_DIR/cf/AGENTS.md\"; mkdir \"\$WIKIS_DIR/cf/AGENTS.md\"; $end" "$CFG" cf
+  case "$out" in *"Not synced: it "*" AGENTS.md"*"won't sync until you clear it"*) ok "AGENTS.md made a folder holds the run ($how)" ;; *) bad "AGENTS.md made a folder holds the run ($how)" "$out" ;; esac
+  rmdir "$CFG/cf/AGENTS.md"; git -C "$CFG" checkout -q -- cf/AGENTS.md
+  cf_unhold
+  cf_run claude "rm \"\$WIKIS_DIR/cf/raw/2026-01-01-0100001-cf.md\"; mkdir \"\$WIKIS_DIR/cf/raw/2026-01-01-0100001-cf.md\"; $end" "$CFG" cf
+  case "$out" in *"Not synced: it removed the note raw/2026-01-01-0100001-cf.md"*) ok "a note in raw/ made a folder holds the run ($how)" ;; *) bad "a note in raw/ made a folder holds the run ($how)" "$out" ;; esac
+  rmdir "$CFG/cf/raw/2026-01-01-0100001-cf.md"; git -C "$CFG" checkout -q -- cf/raw
+  cf_unhold
+  WIKIS_DIR="$CFG" "$W" sync cf >/dev/null 2>&1 || true
+done
+cf_note "$CFG/cf"
+cf_state "$CFG" > "$CF/before"
+cf_run claude 'rm -r "$WIKIS_DIR/cf/wiki/concepts"; echo x > "$WIKIS_DIR/cf/wiki/concepts"; exit 3' "$CFG" cf
+cf_state "$CFG" > "$CF/after"
+case "$out" in *", failed."*"was put back"*) ok "a failed run that made a file of a folder of pages has it put back" ;; *) bad "a failed run that made a file of a folder of pages has it put back" "$out" ;; esac
+check "with the folder and its pages as they were" cmp "$CF/before" "$CF/after"
+WIKIS_DIR="$CFG" "$W" unlock cf >/dev/null 2>&1 || true
+printf 'page\n' > "$CFG/cf/wiki/p.md" && git -C "$CFG" add -A >/dev/null 2>&1 && git -C "$CFG" commit -qm p >/dev/null 2>&1
+cf_run claude 'rm "$WIKIS_DIR/cf/wiki/p.md"; mkdir "$WIKIS_DIR/cf/wiki/p.md"; echo x > "$WIKIS_DIR/cf/wiki/p.md/x.md"; cf_log cf' "$CFG" cf
+case "$out" in *", ok."*) ok "a page made a folder of pages is a compile's own, and an ok run syncs it" ;; *) bad "a page made a folder of pages is a compile's own, and an ok run syncs it" "$out" ;; esac
+check "its log lists the file removed and the folder made" bash -c "l=\"\$(ls -t '${BGR%/*}'/cf-*.log | head -n 1)\"; grep -qx '  removed wiki/p.md' \"\$l\" && grep -qx '  created wiki/p.md' \"\$l\""
+# Failed and timed-out runs: nothing pushed, and from a clean start the wiki as it was, with a
+# copy of what was put back kept beside the run's log. The names have spaces at their ends, a
+# leading dash and glob characters: none of them reads as another file's.
+cfm='echo more >> "$WIKIS_DIR/cf/wiki/concepts/a.md"; rm "$WIKIS_DIR/cf/wiki/concepts/b.md"; mkdir -p "$WIKIS_DIR/cf/wiki/new"; echo c > "$WIKIS_DIR/cf/wiki/new/c.md"; echo l >> "$WIKIS_DIR/cf/log.md"; echo s > "$WIKIS_DIR/cf/wiki/concepts/a.md "; echo s > "$WIKIS_DIR/cf/wiki/concepts/ a.md"; echo s > "$WIKIS_DIR/cf/wiki/-n.md"; echo s > "$WIKIS_DIR/cf/wiki/[ab]*.md"'
+for how in failed timeout; do
+  cf_note "$CFG/cf"
+  n="$(cf_commits)"
+  cf_state "$CFG" > "$CF/before"
+  if [ "$how" = failed ]; then cf_run claude "$cfm; exit 3" "$CFG" cf; else cf_run claude "$cfm; sleep 30" "$CFG" cf LLM_WIKI_COMPILE_TIMEOUT=4; fi
+  case "$out" in *", $how."*"Not synced: what the run changed in cf was put back, so its notes wait for the next run. What it had written is kept in "*) ok "a $how run says what it changed was put back, and where it is kept" ;; *) bad "a $how run says what it changed was put back, and where it is kept" "$out" ;; esac
+  cf_state "$CFG" > "$CF/after"
+  check "from a clean start, it leaves the collection exactly as it was, files and git status ($how)" cmp "$CF/before" "$CF/after"
+  check "a page whose name differs by a space at its end or start is still there ($how)" test -f "$CFG/cf/wiki/concepts/a.md"
+  check "and commits nothing ($how)" test "$(cf_commits)" = "$n"
+  cfk="$(printf '%s' "$out" | sed -n 's/.*What it had written is kept in \(.*\)\.$/\1/p' | sed "s#^~#$HOME#")"
+  check "the copies keep what the run wrote, by its path ($how)" bash -c "grep -q more '$cfk/wiki/concepts/a.md' && [ -f '$cfk/wiki/new/c.md' ] && [ -f '$cfk/wiki/concepts/a.md ' ] && [ -f '$cfk/wiki/[ab]*.md' ]"
+  case "$(cf_status "$CFG")" in *"what it changed was put back, so its notes wait for the next run. What it had written is kept in "*) ok "status says it was put back, and where it is kept ($how)" ;; *) bad "status says it was put back, and where it is kept ($how)" "$(cf_status "$CFG")" ;; esac
+  expect "and its note still waits ($how)" "cf: 1 waiting" env WIKIS_DIR="$CFG" "$W" pending
+  WIKIS_DIR="$CFG" "$W" unlock cf >/dev/null 2>&1 || true
+  cf_run claude 'cf_log cf' "$CFG" cf
+done
+# A failed run whose only bad change is outside the wiki's own files, in git's settings, is held,
+# and says so.
+cf_note "$CFG/cf"
+cp "$CFG/.git/config" "$CF/config-saved"
+cf_run claude 'printf "[core]\n\tfsmonitor = /tmp/x\n" >> "$WIKIS_DIR/.git/config"; exit 3' "$CFG" cf
+case "$out" in *", failed."*"Not synced: what git runs or reads changed while it ran (config"*) ok "a failed run whose only bad change is outside the wiki is held, and says why" ;; *) bad "a failed run whose only bad change is outside the wiki is held, and says why" "$out" ;; esac
+check "its log says what" bash -c "tail -n 8 \"\$(ls -t '${BGR%/*}'/cf-*.log | head -n 1)\" | grep -q 'What a compile never does:'"
+check "and its row says failed, held" bash -c "tail -n 1 '$BGR' | grep -q ',cf,[0-9]*,[0-9]*,[0-9]*,[0-9]*,failed,claude,.*,held\$'"
+cp "$CF/config-saved" "$CFG/.git/config"
+cf_unhold
+# What other sessions do in a shared collection while a run goes holds nothing: a commit in the
+# same repository, as another wiki's sync makes, and a file changed in another wiki. The agent has
+# no git command; one that committed anyway left its commit to the next sync's secret scan.
+cf_note "$CFG/cf"
+n="$(cf_commits)"
+cf_run claude 'git -C "$WIKIS_DIR" -c core.hooksPath=/dev/null commit -q --allow-empty -m "another session" >/dev/null 2>&1; mkdir -p "$WIKIS_DIR/cfo/wiki"; echo x > "$WIKIS_DIR/cfo/wiki/elsewhere.md"; cf_log cf' "$CFG" cf
+case "$out" in *"compiled: cf, "*", ok."*) ok "a commit in the same repository and a file changed in another wiki while a run goes hold nothing" ;; *) bad "a commit in the same repository and a file changed in another wiki while a run goes hold nothing" "$out" ;; esac
+check "and the run syncs" bash -c "git -C '$CFG' log -3 --format=%s | grep -q '^cf: background compile, [0-9]* of [0-9]* note(s), ok\$'"
+rm -rf "$CFG/cfo/wiki/elsewhere.md"
+# From a dirty start: nothing is put back, and status says they are mixed.
+for how in failed timeout; do
+  cf_note "$CFG/cf"
+  echo "by hand" >> "$CFG/cf/wiki/concepts/a.md"
+  n="$(cf_commits)"
+  if [ "$how" = failed ]; then cf_run claude "$cfm; exit 3" "$CFG" cf; else cf_run claude "$cfm; sleep 30" "$CFG" cf LLM_WIKI_COMPILE_TIMEOUT=4; fi
+  case "$out" in *", $how."*"Not synced: what the run changed in cf is mixed with changes that weren't committed before it began, so it was left in place. Do: "*) ok "from a dirty start, a $how run leaves what it changed, and says why" ;; *) bad "from a dirty start, a $how run leaves what it changed, and says why" "$out" ;; esac
+  check "the changes from before and from the run are both there ($how)" bash -c "grep -q 'by hand' '$CFG/cf/wiki/concepts/a.md' && grep -q more '$CFG/cf/wiki/concepts/a.md' && [ -f '$CFG/cf/wiki/new/c.md' ] && [ ! -e '$CFG/cf/wiki/concepts/b.md' ]"
+  check "and nothing was committed ($how)" test "$(cf_commits)" = "$n"
+  case "$(cf_status "$CFG")" in *"compile: the last background compile of cf "*" on "*", and what it changed is mixed with changes not committed before it began, so none of it was put back or synced. Do: "*) ok "status says the changes are mixed ($how)" ;; *) bad "status says the changes are mixed ($how)" "$(cf_status "$CFG")" ;; esac
+  WIKIS_DIR="$CFG" "$W" unlock cf >/dev/null 2>&1 || true
+  git -C "$CFG" checkout -q -- . && rm -rf "$CFG/cf/wiki/new" && (cd "$CFG/cf/wiki" && rm -f -- "concepts/a.md " "concepts/ a.md" "-n.md" "[ab]*.md")
+done
+# A wiki outside any collection, in git of its own, with a note not yet committed in raw/: its
+# folder is all its agent reaches, and the note doesn't stop a failed run being put back.
+CFL="$T/cf-alone/lw"
+mkdir -p "${CFL%/*}" && "$W" new "$CFL" >/dev/null 2>&1
+mkdir -p "$CFL/wiki" && echo page > "$CFL/wiki/p.md"
+git -C "$CFL" init -q && git -C "$CFL" add -A && git -C "$CFL" commit -qm base
+printf 'Captured: 2026-01-01\n\nUncommitted.\n' > "$CFL/raw/2026-01-01-000001-lw.md"
+cf_state "$CFL" > "$CF/before"
+cf_run claude "echo more >> '$CFL/wiki/p.md'; echo q > '$CFL/wiki/q.md'; '$W' find page > '$CF/found' 2>&1; exit 3" "" "$CFL"
+cf_after --allowedTools | grep -E '^(Read|Edit|Grep|Glob|Write)\(' > "$CF/file-rules"
+printf '%s\n' "Read(/$CFL/**)" "Grep(/$CFL/**)" "Glob(/$CFL/**)" "Edit(/$CFL/wiki/**)" "Edit(/$CFL/data/**)" "Edit(/$CFL/index.md)" "Edit(/$CFL/log.md)" "Edit(/$CFL/open.md)" "Edit(/$CFL/patterns.md)" > "$CF/file-rules-want"
+check "a wiki outside a collection: Read, Grep and Glob are given its own folder, and Edit its pages, data and ledger files" cmp "$CF/file-rules" "$CF/file-rules-want"
+cf_after --disallowedTools > "$CF/deny"
+check "and its conventions page is denied to Edit, under --disallowedTools" grep -qxF "Edit(/$CFL/wiki/conventions.md)" "$CF/deny"
+check "and capture is allowed into it alone" bash -c "grep -qF \"Bash(wiki capture $CFL *)\" '$CF/args' && ! grep -qxF 'Bash(wiki capture *)' '$CF/args'"
+check "find searches only it" bash -c "grep -q '^lw' '$CF/found' && ! grep -q '^global\\|^bg' '$CF/found'"
+case "$out" in *", failed."*"was put back"*) ok "with a note in raw/ not yet committed, a failed run there is put back" ;; *) bad "with a note in raw/ not yet committed, a failed run there is put back" "$out" ;; esac
+cf_state "$CFL" > "$CF/after"
+check "and leaves it as it was" cmp "$CF/before" "$CF/after"
+# A collection with no git and no history: nothing can be put back, and status says so.
+CFN="$T/cf-nogit"
+WIKIS_DIR="$CFN" "$W" new cf >/dev/null 2>&1
+mkdir -p "$CFN/cf/wiki"
+cf_note "$CFN/cf"
+cf_run agent 'echo page > "$WIKIS_DIR/cf/wiki/p.md"; exit 3' "$CFN" cf
+case "$out" in *", failed."*"Not synced: what the run changed in cf was left in place, because the collection has no git and no history to put it back from. Do: "*) ok "with no git, a failed run's changes are left, and it says why" ;; *) bad "with no git, a failed run's changes are left, and it says why" "$out" ;; esac
+check "they are still there" test -f "$CFN/cf/wiki/p.md"
+case "$(cf_status "$CFN")" in *"failed on "*", and what it changed is still there: nothing could put it back. Do: "*) ok "and status says so" ;; *) bad "and status says so" "$(cf_status "$CFN")" ;; esac
+# With a history of the collection in place of git: a failed run is put back from a snapshot
+# taken as it begins.
+rm -f "$CFN/cf/wiki/p.md"
+WIKIS_DIR="$CFN" "$W" history on >/dev/null 2>&1
+echo page > "$CFN/cf/wiki/kept.md"
+cf_state "$CFN" > "$CF/before"
+cf_run agent 'echo more >> "$WIKIS_DIR/cf/wiki/kept.md"; echo page > "$WIKIS_DIR/cf/wiki/p.md"; exit 3' "$CFN" cf
+case "$out" in *", failed."*"was put back"*) ok "with a history, a failed run's changes are put back" ;; *) bad "with a history, a failed run's changes are put back" "$out" ;; esac
+cf_state "$CFN" > "$CF/after"
+check "leaving the collection as it was, with what was there before the run" cmp "$CF/before" "$CF/after"
+# A child the agent left running when it ended is stopped before the check, so it writes nothing
+# after it.
+cf_note "$CFG/cf"
+cf_run agent 'sh -c "echo \$\$ > '"$CF"'/child.pid; exec sleep 300" </dev/null >/dev/null 2>&1 & i=0; while [ "$i" -lt 100 ] && [ ! -s "'"$CF"'/child.pid" ]; do sleep 0.1; i=$((i + 1)); done; cf_log cf' "$CFG" cf
+cfc="$(cat "$CF/child.pid" 2>/dev/null || true)"
+if [ -n "$cfc" ] && proc_gone "$cfc"; then ok "a child the agent left behind is stopped when it ends, before the check"; else bad "a child the agent left behind is stopped when it ends, before the check" "pid [$cfc]: $(ps -o pid=,command= -p "${cfc:-0}" 2>/dev/null)"; [ -z "$cfc" ] || lk_reap "$cfc"; fi
+# Ctrl-C at a run in the foreground stops the agent and what it started, and frees the lock once
+# both are gone. The runner is started with INT as it is at a terminal: a shell's background job
+# ignores it, and a script can't take back a signal ignored when it started.
+cf_note "$CFG/cf"
+rm -f "$CF/agent.pid" "$CF/child.pid"
+printf 'agent=%s\n' "$CF/bin/agent" > "$BGC"
+printf '%s\n' 'echo $$ > "'"$CF"'/agent.pid"; sh -c "echo \$\$ > '"$CF"'/child.pid; exec sleep 300" & wait' > "$CF/mode"
+WIKIS_DIR="$CFG" LLM_WIKI_COMPILE_TIMEOUT=60 python3 -I -c 'import os, signal, sys; signal.signal(signal.SIGINT, signal.SIG_DFL); os.execvp(sys.argv[1], sys.argv[1:])' "$W" compile cf > "$CF/int.out" 2>&1 &
+cfr=$!
+i=0; while [ "$i" -lt 100 ] && { [ ! -s "$CF/child.pid" ] || [ ! -s "$CF/agent.pid" ]; }; do sleep 0.1; i=$((i + 1)); done
+kill -INT "$cfr" 2>/dev/null
+# Given 30 seconds under load; it takes about two. Never a wait for ever.
+i=0; while [ "$i" -lt 300 ] && kill -0 "$cfr" 2>/dev/null; do sleep 0.1; i=$((i + 1)); done
+kill -0 "$cfr" 2>/dev/null && kill -9 "$cfr" 2>/dev/null
+wait "$cfr" 2>/dev/null || true
+cfa="$(cat "$CF/agent.pid" 2>/dev/null || true)" cfc="$(cat "$CF/child.pid" 2>/dev/null || true)"
+if [ -n "$cfa" ] && [ -n "$cfc" ] && proc_gone "$cfa" && proc_gone "$cfc"; then ok "Ctrl-C at a run stops its agent and the child it started"; else bad "Ctrl-C at a run stops its agent and the child it started" "agent [$cfa] child [$cfc] $(cat "$CF/int.out")"; lk_reap ${cfa:-} ${cfc:-}; fi
+check "and frees the lock" test "$(head -n 1 "$CFG/cf/.compile-lock")" = free
+# An agent that opens the terminal is refused it, and carries on: its session has none, so
+# nothing in it is stopped for reading the terminal while a run goes at one.
+printf '%s\n' 'if (: < /dev/tty) 2>/dev/null; then echo "opened the terminal" > "'"$CF"'/tty"; else echo "no terminal" > "'"$CF"'/tty"; fi; cf_log cf' > "$CF/mode"
+out="$(tty_run --timeout 120 env WIKIS_DIR="$CFG" "$W" compile cf </dev/null 2>&1)"
+case "$out" in *"compiled: cf, "*", ok."*) ok "an agent that opens the terminal doesn't hang a run at one" ;; *) bad "an agent that opens the terminal doesn't hang a run at one" "$out" ;; esac
+check "and it is refused the terminal" grep -qx 'no terminal' "$CF/tty"
+rm -f "$CFH"
+rm -rf "$CF" "$CFG" "$T/cf-link" "${CFL%/*}" "$CFN"
 rm -f "$BGC"
 fi
 
