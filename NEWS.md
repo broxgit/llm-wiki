@@ -11,6 +11,13 @@ Format: one `## YYYY-MM-DD: title` section per entry, newest first. The date is 
 - A watched GitHub repository that can't be reached no longer stops the tick: it is skipped and the others are still checked.
 - `wiki jenkins unwatch` takes a job's address as `watch` does, and naming a Jenkins folder instead of a job now says so.
 
+## 2026-12-02: Log, lint, feedback and the tour are stricter about what they take
+
+- `wiki log` refuses a note or page that isn't there, logs nothing, and says which waiting notes to name.
+- `wiki lint` no longer calls links inside backticks or code blocks broken, and now sees citations of wikis with capital letters.
+- Feedback drafts also scrub names in any letter case, your own git servers and your Jira, Confluence or Jenkins site.
+- The tour now lives in `~/.cache/llm-wiki/tour`, private to you. One left in your temp folder is no longer used.
+
 ## 2026-12-02: A wiki named inbox keeps its files
 
 - A wiki that is itself named `inbox` is no longer treated as the collection's inbox, so its pages and handbook stay where they are.
