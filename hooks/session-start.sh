@@ -31,6 +31,10 @@ unset hook_n hook_k hook_v
 # are, and a person who set these in a terminal still has them there. The same three are
 # dropped at the top of wiki.sh for the other agents' hooks: change them together.
 unset LLM_WIKI_GO LLM_WIKI_EXTENSIONS_DIR LLM_WIKI_HELPER_DIR
+# With no HOME, as when a hook runner clears the environment, there is no collection to find
+# and no state folder to write: the session starts with no wiki, and the hook exits 0. Under
+# set -u, the first $HOME stopped it with an error instead.
+[ -n "${HOME:-}" ] || exit 0
 
 ROOT="${CLAUDE_PLUGIN_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 WIKI_SH="$ROOT/wiki.sh"
@@ -71,6 +75,20 @@ input="$input$line"
 case "$input" in *'"source":"compact"'* | *'"source": "compact"'*) compacted=1 ;; *) compacted=0 ;; esac
 # A session that was compacted or resumed has had its first reply already.
 case "$input" in *'"source":"compact"'* | *'"source": "compact"'* | *'"source":"resume"'* | *'"source": "resume"'*) again=1 ;; *) again=0 ;; esac
+# What a session was handed is forgotten after a compaction or a /clear, when it no longer
+# remembers it, and at no other time: the reminders it was given, and the pages and notes a
+# message's search handed over with the last message searched for, so a page asked about again
+# comes back. Here, before anything can end the hook. This hook also runs when a session is
+# resumed, and in some apps more often than that, and a reminder that came back each time
+# stopped the same call over and over.
+sid="$(printf '%s' "$input" | LC_ALL=C sed -n 's/.*"session_id" *: *"\([A-Za-z0-9_-]*\)".*/\1/p' | head -n 1)"
+if [ -n "$sid" ]; then
+  case "$input" in
+    *'"source":"compact"'* | *'"source": "compact"'* | *'"source":"clear"'* | *'"source": "clear"'*)
+      hook_state="${XDG_STATE_HOME:-$HOME/.local/state}/llm-wiki"
+      rm -f "$hook_state/reminders/$sid.seen" "$hook_state/recall/$sid.seen" "$hook_state/recall/$sid.last" 2>/dev/null ;;
+  esac
+fi
 
 # emit <text>: hand text to Claude Code as additional context, JSON-escaped without jq.
 # The text is made valid UTF-8 first, where iconv is there: a byte that isn't is dropped,
@@ -121,7 +139,7 @@ KEY=""
 case "$ROOT" in
   "$HOME"/.claude/plugins/cache/*/*/*)
     plugin_dir="${ROOT%/*}"
-    KEY="${plugin_dir##*/}@$(basename "${plugin_dir%/*}")"
+    KEY="${plugin_dir##*/}@$(basename -- "${plugin_dir%/*}")"
     ;;
 esac
 # sh_quote <text>: the text as one word for sh, in single quotes, exact for any text. Each value
@@ -159,8 +177,15 @@ fi
 LLM_WIKI_CMD=wiki LLM_WIKI_SHIM=$q_cmd exec "\$target" "\$@"
 EOF
 )"
-  if [ "$(cat "$CMD" 2>/dev/null)" != "$shim" ]; then
-    mkdir -p "${CMD%/*}" && printf '%s\n' "$shim" > "$CMD" && chmod +x "$CMD" || CMD=""
+  if [ -d "$CMD" ]; then
+    CMD=""
+  elif [ "$(cat "$CMD" 2>/dev/null)" != "$shim" ]; then
+    # Written beside it and moved into place, so a session starting meanwhile never runs half
+    # a script, and a link in its place is replaced, not written through.
+    mkdir -p "${CMD%/*}" && printf '%s\n' "$shim" > "$CMD.new.$$" && chmod +x "$CMD.new.$$" && mv -f -- "$CMD.new.$$" "$CMD" || {
+      rm -f -- "$CMD.new.$$" 2>/dev/null
+      CMD=""
+    }
   fi
 fi
 # How the user runs it in a terminal: `wiki` once it's on their PATH, the full path until then.
@@ -220,10 +245,14 @@ fi
 # Not in a repository: some people start a session in a folder for a ticket, which holds
 # clones of the repositories it touches. wiki.sh says which wikis those are, and what to
 # tell the agent, so a session never falls back to the shared wiki without saying why.
+# The other wikis the clones have, one a line: their reminders and waiting notes are the
+# session's too.
+others=""
 if [ -z "$repo" ]; then
   placed="$(LLM_WIKI_CMD=wiki.sh "$WIKI_SH" __place "$DIR" 2>"$E")" || noted __place $?
   p="$(printf '%s\n' "$placed" | LC_ALL=C sed -n 1p)"
   note="$(printf '%s\n' "$placed" | LC_ALL=C sed -n 2p)"
+  others="$(printf '%s\n' "$placed" | LC_ALL=C sed -n '3,$p')"
   # A pattern of theirs says this folder has no wiki: say so, and nothing else.
   if [ "$p" = "-" ]; then
     emit "# llm-wiki
@@ -246,34 +275,46 @@ if [ -z "$wiki" ]; then
   fi
 fi
 hook_is_wiki "$wiki" || exit 0
+# The session's wikis, as the arguments from here on: its own first, then the others.
+set -- "$wiki"
+while IFS= read -r o; do
+  [ -n "$o" ] && [ "$o" != "$wiki" ] && hook_is_wiki "$o" && set -- "$@" "$o"
+done <<EOF
+$others
+EOF
 
 # Reminders: the lines under "## Reminders" in the wikis' conventions pages, which
 # pre-tool-use.sh hands to the session at the tool call each applies to. They're
-# written per session, here, because this hook already knows the session's wiki.
-# Which ones were shown is forgotten after a compaction or a /clear, when the session
-# no longer remembers them, and at no other time: this hook also runs when a session
-# is resumed, and in some apps more often than that, and a reminder that came back
-# each time stopped the same call over and over.
-sid="$(printf '%s' "$input" | LC_ALL=C sed -n 's/.*"session_id" *: *"\([A-Za-z0-9_-]*\)".*/\1/p' | head -n 1)"
+# written per session, here, because this hook already knows the session's wikis. Which
+# ones were shown is forgotten above, after a compaction or a /clear.
 if [ -n "$sid" ]; then
   rdir="${XDG_STATE_HOME:-$HOME/.local/state}/llm-wiki/reminders"
-  rows="$("$WIKI_SH" __reminders "$wiki" 2>"$E")" || noted __reminders $?
+  rows="$("$WIKI_SH" __reminders "$@" 2>"$E")" || noted __reminders $?
   if [ -n "$rows" ]; then
     mkdir -p "$rdir" 2>/dev/null && printf '%s\n' "$rows" > "$rdir/$sid.tsv" 2>/dev/null
   else
     rm -f "$rdir/$sid.tsv" 2>/dev/null
   fi
-  case "$input" in
-    *'"source":"compact"'* | *'"source": "compact"'* | *'"source":"clear"'* | *'"source": "clear"'*) rm -f "$rdir/$sid.seen" 2>/dev/null ;;
-  esac
   # Sessions end without telling anyone, so old files are swept here.
   find "$rdir" -type f -mtime +7 -exec rm -f {} + 2>/dev/null
 fi
 
 # What needs doing at session start, so the agent doesn't have to look.
-# wiki.sh decides what counts as compiled, so the two never disagree.
-waiting="$("$WIKI_SH" pending "$wiki" 2>"$E")" || noted pending $?
-waiting="$(printf '%s\n' "$waiting" | LC_ALL=C grep -c '^raw/' || true)"
+# wiki.sh decides what counts as compiled, so the two never disagree. One wiki is asked by
+# name; several are counted in one call, which lists every wiki of the collection that waits.
+if [ $# -eq 1 ]; then
+  waiting="$("$WIKI_SH" pending "$wiki" 2>"$E")" || noted pending $?
+  waiting="$(printf '%s\n' "$waiting" | LC_ALL=C grep -c '^raw/' || true)"
+  counts="$waiting"
+else
+  all="$("$WIKI_SH" pending 2>"$E")" || noted pending $?
+  counts=""
+  for w in "$@"; do
+    # The name through the environment: awk -v would read a backslash in it as an escape.
+    c="$(printf '%s\n' "$all" | hook_wiki="${w##*/}" LC_ALL=C awk 'BEGIN { n = ENVIRON["hook_wiki"] } index($0, n ": ") == 1 { s = substr($0, length(n) + 3); if (s ~ /^[0-9]+ waiting$/) { sub(/ .*/, "", s); print s; exit } }')"
+    counts="$counts${counts:+ }${c:-0}"
+  done
+fi
 # Read in the shell, by byte, as wiki.sh's handbook_version reads it: sed stops at a byte
 # that is no character in a UTF-8 locale.
 version_of() {
@@ -410,14 +451,51 @@ if [ "$compacted" = 1 ]; then
 
 This session was just compacted. Before you answer anything, even the user's message, capture whatever in the summary the wiki doesn't hold yet, as the handbook's Capture section says. It can't wait for a stopping point: the summary is all that's left."
 fi
-# With background compile on, a headless run takes them, and this session leaves them.
-if [ "$waiting" -gt 0 ] && "$WIKI_SH" compile --auto "$wiki" >/dev/null 2>&1; then
+# With background compile on, a headless run takes them, and this session leaves them. With
+# several wikis, each one's are said with its name. The hook has ten seconds, and each ask is a
+# run of wiki.sh: once one is refused, as every one is when background compile is off, the rest
+# aren't asked, and at most three runs are started. The rest are said to be waiting.
+bg=0 bgn="" left=0 leftn="" asks=3
+for w in "$@"; do
+  c="${counts%% *}"
+  counts="${counts#"$c"}"; counts="${counts# }"
+  case "$c" in '' | *[!0-9]*) continue ;; esac
+  [ "$c" -gt 0 ] || continue
+  if [ "$asks" -gt 0 ] && "$WIKI_SH" compile --auto "$w" >/dev/null 2>&1; then
+    asks=$((asks - 1))
+    bg=$((bg + c)); bgn="$bgn${bgn:+, }${w##*/} $c"
+  else
+    asks=0
+    left=$((left + c)); leftn="$leftn${leftn:+, }${w##*/} $c"
+  fi
+done
+[ $# -gt 1 ] || bgn="" leftn=""
+if [ "$bg" -gt 0 ]; then
   ctx="$ctx
 
-$waiting note(s) in raw/ are being compiled in the background now, by a run that holds the compile lock. Don't compile them. Carry on with the user's request."
-elif [ "$waiting" -gt 0 ]; then
+$bg note(s) in raw/${bgn:+ ($bgn)} are being compiled in the background now, by a run that holds the compile lock. Don't compile them. Carry on with the user's request."
+fi
+if [ "$left" -gt 0 ]; then
   ctx="$ctx
 
-$waiting note(s) in raw/ are waiting to be compiled. The user's request comes first: answer it, then compile them at the first pause, as one batch if there are five or more. See the handbook's session start and rules/compile.md."
+$left note(s) in raw/${leftn:+ ($leftn)} are waiting to be compiled. The user's request comes first: answer it, then compile them at the first pause, as one batch if there are five or more. See the handbook's session start and rules/compile.md."
+fi
+# Extensions that work by themselves get their tick, as wiki start gives them, once their
+# interval has passed. Started apart, with nothing to read from it, so the hook neither waits
+# for it nor holds the session's start: wiki.sh decides what is due and runs it in the
+# background. Only when an extension could be on: its folder holds one, or some are turned on.
+# And only from the usual folders: a project's settings can set XDG_DATA_HOME and
+# XDG_CONFIG_HOME for this hook, and with them which programs run. Someone who moved those
+# folders gets the tick from wiki start and the schedule, which run as they do.
+ext_some=""
+case "${XDG_DATA_HOME:-$HOME/.local/share}:${XDG_CONFIG_HOME:-$HOME/.config}" in
+  "$HOME/.local/share:$HOME/.config" | "$HOME/.local/share/:$HOME/.config" | "$HOME/.local/share:$HOME/.config/" | "$HOME/.local/share/:$HOME/.config/")
+    [ ! -s "$HOME/.config/llm-wiki/extensions-on" ] || ext_some=1
+    for f in "$HOME/.local/share/llm-wiki/extensions"/wiki-*; do
+      if [ -e "$f" ]; then ext_some=1; break; fi
+    done ;;
+esac
+if [ -n "$ext_some" ]; then
+  ( nohup "$WIKI_SH" extensions tick --due </dev/null >/dev/null 2>&1 & ) 2>/dev/null
 fi
 emit "$ctx"
