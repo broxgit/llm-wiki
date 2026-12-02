@@ -11,8 +11,8 @@ on:
   pull_request:
   workflow_dispatch:
 
-# Every job reads the repository and nothing more. Only release, which publishes the
-# helper, writes, and it runs none of the pull request's code.
+# Every job reads the repository and nothing more, but changes, which reads checks too.
+# Only release, which publishes the helper, writes, and it runs none of the pull request's code.
 permissions:
   contents: read
 
@@ -21,8 +21,14 @@ jobs:
   # the README and the guides in docs/, doesn't: scripts/ci-changes.sh has the list, and
   # tests/smoke.sh checks nothing reads what is on it. When it can't tell what changed, the
   # suite runs.
+  # A pull request's commit that only merges main into the branch, where git's one conflict
+  # was NEWS.md, doesn't need it either, once the branch's commit before it passed:
+  # scripts/ci-news-merge.sh has the rule. It reads that commit's checks, hence checks: read.
   changes:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      checks: read
     outputs:
       suite: ${{ steps.what.outputs.suite }}
     steps:
@@ -34,6 +40,9 @@ jobs:
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
           HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          EVENT: ${{ github.event_name }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           suite=true
           # --no-renames: a file moved into a folder the suite is skipped for is listed under
@@ -42,6 +51,10 @@ jobs:
           if [ -n "$BASE" ] && [ "$(git merge-base --all "$BASE" "$HEAD" 2>/dev/null | wc -l | tr -d ' ')" = 1 ] \
             && files="$(git diff --name-only --no-renames "$BASE...$HEAD" 2>/dev/null)"; then
             suite="$(printf '%s\n' "$files" | scripts/ci-changes.sh)"
+          fi
+          # Only when the suite would run: it says false or true, and true whenever it can't tell.
+          if [ "$suite" = true ] && [ "$(scripts/ci-news-merge.sh "$EVENT" "$BASE" "$HEAD")" = false ]; then
+            suite=false
           fi
           echo "suite=$suite" | tee -a "$GITHUB_OUTPUT"
 
@@ -53,11 +66,15 @@ jobs:
         # Without its data-flow analysis: with it, shellcheck took about 14 GB of memory on
         # tests/smoke.sh, and the runner was shut down part way (2026-11-19). The checks that
         # analysis adds are few, and the file passes with them when run where there is room.
-        run: shellcheck --extended-analysis=false -S warning wiki.sh ui.sh tests/ui-lint.sh scripts/gallery.sh hooks/session-start.sh hooks/pre-tool-use.sh hooks/user-prompt.sh hooks/hook-note.sh hooks/agy-hook.sh hooks/pre-commit scripts/migrate-to-plugin.sh scripts/helper.sh scripts/handbook-hashes.sh scripts/ci-changes.sh scripts/demos/build.sh scripts/demos/fixtures.sh scripts/demos/record.sh tests/smoke.sh tests/smoke-parts.sh tests/budget.sh tests/docs-drift.sh
+        run: shellcheck --extended-analysis=false -S warning wiki.sh ui.sh tests/ui-lint.sh scripts/gallery.sh hooks/session-start.sh hooks/pre-tool-use.sh hooks/user-prompt.sh hooks/hook-note.sh hooks/agy-hook.sh hooks/pre-commit scripts/migrate-to-plugin.sh scripts/helper.sh scripts/handbook-hashes.sh scripts/ci-changes.sh scripts/ci-news-merge.sh scripts/demos/build.sh scripts/demos/fixtures.sh scripts/demos/record.sh tests/smoke.sh tests/smoke-parts.sh tests/budget.sh tests/docs-drift.sh
       # Here, not in the suite, so a change to the guides alone, which skips the suite, is
       # still checked: every slash command and command named, every link and heading found.
       - name: The docs keep up with the code
         run: tests/docs-drift.sh
+      # Here too, not only in the suite, so a commit that skips the suite because it only
+      # merges main, where the one conflict was NEWS.md, still has its NEWS.md checked.
+      - name: NEWS.md's entries are as the suite wants them
+        run: LLM_WIKI_NO_GO=1 tests/smoke.sh --section News
       - name: The smoke matrix runs every part of the suite
         run: test "$(tests/smoke.sh --list | cut -f 1 | sort -un | paste -sd ' ' -)" = "1 2 3 4"
       - uses: actions/setup-node@v4
