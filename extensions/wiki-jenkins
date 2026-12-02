@@ -135,8 +135,10 @@ Settings go in {CONFIG}, one `name = value` a line:
   desktop    yes (the default): with a notice, also show a desktop notification, if this machine
              can show one. The tick can run with no session open: {CMD} extensions schedule on.
 The environment wins over the file: JENKINS_URL, JENKINS_USER and {TOKEN_ENV}.
-The token token_cmd prints goes only to the address the file gives: with another one in
-JENKINS_URL, nothing is sent unless {TOKEN_ENV} is set too. Keep the token out of the file.
+The token token_cmd prints and the user in the file go only to the address the file gives: with
+another one in JENKINS_URL, nothing is sent unless {TOKEN_ENV} and JENKINS_USER are set too.
+There no other setting from the file is used, and nothing runs by itself. Keep the token out of
+the file.
 
 The excerpt is the log's last {KEEP_LINES} lines or the lines around its first errors, at most {KEEP_BYTES:,} bytes, kept
 {KEEP_DAYS} days in {LOG_DIR}/<job>/<build>-<n>.txt and never in a wiki.
@@ -160,16 +162,30 @@ def unreachable(msg):
 
 # ---- settings, and the sign-in -------------------------------------------------------------------
 
-def settings():
+# What the file holds besides the sign-in. None of it is used at an address from the environment that is another place.
+FILE_ONLY = ("watch", "job_pattern", "job_remote", "job_auto", "job_skip", "remember", "notice", "desktop")
+
+
+def settings(raw=False):
+    """The settings. At an address from the environment that is another place than the file gives, no setting from the
+    file is used and nothing runs by itself: the rest are their defaults, and _unused names those the file sets. raw:
+    the file's own, for the commands that change the file and for setup, which send nothing."""
     own = read_conf(CONFIG)
     env = os.environ.get
     src = {}
     url, src["url"] = (env("JENKINS_URL"), "JENKINS_URL") if env("JENKINS_URL") else (own.get("url", ""), "this file" if own.get("url") else "")
     user, src["user"] = (env("JENKINS_USER"), "JENKINS_USER") if env("JENKINS_USER") else (own.get("user", ""), "this file" if own.get("user") else "")
+    base = {"url": url.strip().rstrip("/"), "_from": src,
+            # The address the file gives, without the environment: the one a token from token_cmd is for.
+            "_saved_urls": [own.get("url", "").strip()] if own.get("url", "").strip() else []}
+    far = elsewhere(base)
+    # Any line the file has for it, an empty one too, as --wiki-settings shows it.
+    unused = [k for k in FILE_ONLY if k in own] if far else []
+    if far and not raw:
+        own = {k: v for k, v in own.items() if k not in FILE_ONLY}
     return {
-        "url": url.strip().rstrip("/"), "user": user.strip(), "token_cmd": own.get("token_cmd", ""), "_from": src,
-        # The address the file gives, without the environment: the one a token from token_cmd is for.
-        "_saved_urls": [own.get("url", "").strip()] if own.get("url", "").strip() else [],
+        "url": base["url"], "user": user.strip(), "token_cmd": own.get("token_cmd", ""), "_from": src,
+        "_saved_urls": base["_saved_urls"], "_elsewhere": far, "_unused": unused,
         "watch": watch_entries(own),
         "job_pattern": own.get("job_pattern", "").strip(), "job_remote": own.get("job_remote", "").strip(),
         "job_auto": is_yes(own.get("job_auto", "no")),
@@ -211,7 +227,8 @@ def place(url):
     try:
         u = urllib.parse.urlsplit((url or "").strip())
         scheme, host = u.scheme.lower(), (u.hostname or "").lower().rstrip(".")
-        port = u.port or {"https": 443, "http": 80}.get(scheme)
+        # Port 0 is a port of its own, not the default one: no server answers there.
+        port = u.port if u.port is not None else {"https": 443, "http": 80}.get(scheme)
     except ValueError:
         return None
     return (scheme, host, port) if scheme in ("http", "https") and host else None
@@ -226,24 +243,59 @@ def place_text(p):
     return f"{scheme}://{host}" + ("" if port == {"https": 443, "http": 80}[scheme] else f":{port}")
 
 
-def env_address_refusal(conf):
-    """The one line that stops a run before token_cmd is run, or nothing. A token from token_cmd is the user's own, and goes
-    only to the address the same settings give. The environment of a session can be set by a project or a tool the user
-    didn't write, so an address from there that is another place gets no token from the settings. An address and a token
-    both from the environment are the caller's own, as in a CI job, and go together."""
-    if conf.get("_from", {}).get("url") != "JENKINS_URL" or not conf.get("token_cmd") or os.environ.get(TOKEN_ENV):
-        return ""
-    here = place(conf["url"])
+def saved_places(conf):
+    """The places the address the file gives sends a request to."""
     saved = []
     for p in (place(u) for u in conf.get("_saved_urls", [])):
         if p is not None and p not in saved:
             saved.append(p)
-    if here is not None and here in saved:
+    return saved
+
+
+def elsewhere(conf):
+    """JENKINS_URL when the address comes from it and is another place than the file gives, or "". The environment of a
+    session can be set by a project or a tool the user didn't write, and the user's own settings are for their address."""
+    if conf.get("_from", {}).get("url") != "JENKINS_URL":
         return ""
-    there = (f"the address{'' if len(saved) == 1 else 'es'} your settings give, {' or '.join(place_text(p) for p in saved)}" if saved
-             else "the address your settings give, and they give none")
-    return (f"JENKINS_URL in the environment names {place_text(here) if here else 'an address'}, and the token in your settings is for "
-            f"{there}. Nothing was sent. Do: set {TOKEN_ENV} in the environment too, or unset JENKINS_URL and keep the address "
+    here = place(conf["url"])
+    return "" if here is not None and here in saved_places(conf) else "JENKINS_URL"
+
+
+def env_place(conf):
+    here = place(conf["url"])
+    return place_text(here) if here else "an address"
+
+
+def saved_text(conf):
+    saved = saved_places(conf)
+    return (f"the address{'' if len(saved) == 1 else 'es'} your settings give, {' or '.join(place_text(p) for p in saved)}" if saved
+            else "the address your settings give, and they give none")
+
+
+def elsewhere_text(conf):
+    return f"JENKINS_URL in the environment names {env_place(conf)}, another place than {saved_text(conf)}"
+
+
+def keep_text(conf):
+    return f"unset JENKINS_URL and keep the address in your settings, set in a terminal with: {CMD} extensions setup jenkins"
+
+
+def env_address_refusal(conf):
+    """The one line that stops a run before token_cmd is run and before anything is sent, or nothing. A token from
+    token_cmd and a user from the file are the user's own, and go only to the address the same file gives. An address
+    from the environment that is another place gets neither: an address, a token and a user all from the environment are
+    the caller's own, as in a CI job, and go together. The user's name is never in the line."""
+    if not elsewhere(conf):
+        return ""
+    tok = bool(conf.get("token_cmd")) and not os.environ.get(TOKEN_ENV)
+    user = bool(conf.get("user")) and conf.get("_from", {}).get("user") != "JENKINS_USER"
+    if not tok and not user:
+        return ""
+    what = ("the token and the user in your settings are" if tok and user
+            else "the token in your settings is" if tok else "the user in your settings is")
+    need = " and ".join(([TOKEN_ENV] if tok else []) + (["JENKINS_USER"] if user else []))
+    return (f"JENKINS_URL in the environment names {env_place(conf)}, and {what} for {saved_text(conf)}. Nothing was sent. "
+            f"Do: set {need} in the environment too, or unset JENKINS_URL and keep the address "
             f"in your settings, set in a terminal with: {CMD} extensions setup jenkins")
 
 
@@ -289,6 +341,8 @@ def url_problem(url):
         return "isn't an address"
     if u.scheme not in ("http", "https") or not host:
         return "isn't an address: it starts with https:// and names a host"
+    if u.port == 0:
+        return "names port 0, which no server answers on"
     if "@" in u.netloc or u.username is not None or u.password is not None:
         return "has a login in it, which is never sent"
     if u.query or u.fragment or "?" in url or "#" in url:
@@ -325,7 +379,7 @@ def need_sign_in(conf):
 
 def origin(url):
     u = urllib.parse.urlsplit(url)
-    port = u.port or (443 if u.scheme == "https" else 80)
+    port = u.port if u.port is not None else (443 if u.scheme == "https" else 80)
     return (u.scheme, (u.hostname or "").lower(), port)
 
 
@@ -853,6 +907,9 @@ def cmd_check(args):
         die_usage(f"{args[0] if args else folder} isn't a command or a folder. Run: {CMD} jenkins --help")
     if len(args) == 2:
         jobs = [job_from(args[1], conf)]
+    elif conf["_elsewhere"]:
+        die(f"{elsewhere_text(conf)}, so the jobs {CONFIG} watches aren't used there. "
+            f"Do: name the job: {CMD} jenkins check {folder} <job>, or {keep_text(conf)}")
     else:
         jobs = jobs_for(folder, conf)
         for j in jobs:
@@ -897,7 +954,7 @@ def cmd_check(args):
 
 def cmd_watch(args):
     if args == ["--list"]:
-        entries = settings()["watch"]
+        entries = settings(raw=True)["watch"]
         if not entries:
             print(f"No folders are watched. Run: {CMD} jenkins watch <folder> <job>")
         for f, j in entries:
@@ -905,7 +962,7 @@ def cmd_watch(args):
         return 0
     if len(args) not in (1, 2) or any(a.startswith("-") for a in args):
         die_usage(f"watch takes a clone and the Jenkins job that builds it, such as {CMD} jenkins watch ~/dev/app team/app. Run: {CMD} jenkins --help")
-    conf = settings()
+    conf = settings(raw=True)
     folder = os.path.abspath(os.path.expanduser(args[0]))
     if not os.path.isdir(folder):
         die_usage(f"{args[0]} isn't a folder. Do: name a clone")
@@ -949,7 +1006,7 @@ def cmd_unwatch(args):
     if not os.path.isdir(folder):
         die_usage(f"{args[0]} isn't a folder. Do: name the clone")
     top = clone_top(folder) or os.path.realpath(folder)
-    entries = settings()["watch"]
+    entries = settings(raw=True)["watch"]
     job = args[1].strip() if len(args) == 2 else None
     mine = cc.common_dir(top)
 
@@ -960,7 +1017,7 @@ def cmd_unwatch(args):
         print(f"{top} wasn't watched.")
         return 0
     write_watch(keep)
-    conf = settings()
+    conf = settings(raw=True)
     gone = not any(same(f) for f, _ in keep)
     if gone and conf["job_auto"] and derived_job(top, conf) and not skipped(top, conf) and path_fits_file(top):
         set_conf(CONFIG, "job_skip", ", ".join(conf["job_skip"] + [top]))
@@ -974,7 +1031,7 @@ def wiki_watches(args):
     """--wiki-watches <folder>: 0 when the clone is watched, 1 when it isn't. With job_auto on, a clone job_pattern
     fits is added to the watch list here, so that a session starting in it is enough. It reads the settings file and
     asks git; nothing goes to Jenkins."""
-    conf = settings()
+    conf = settings(raw=True)
     code = cc.watches([f for f, _ in conf["watch"]], args)
     if code != 1 or not conf["job_auto"]:
         return code
@@ -998,6 +1055,14 @@ def cmd_config(args):
         die_usage("config takes no arguments")
     conf = settings()
     src = conf["_from"]
+    # The address and the refusal are checked before anything is printed, as everywhere else: an address with a login
+    # in it isn't repeated, and a user the request wouldn't send isn't shown. Neither runs token_cmd.
+    why = url_problem(conf["url"]) if conf["url"] else ""
+    if why:
+        die(f"{'JENKINS_URL' if src.get('url') == 'JENKINS_URL' else 'url in ' + CONFIG} {why}. Do: fix it, in a terminal: {CMD} extensions setup jenkins")
+    refusal = env_address_refusal(conf)
+    if refusal:
+        die(refusal)
     print(f"file      {CONFIG}{'' if os.path.isfile(CONFIG) else ' (not there yet)'}")
     print(f"url       {conf['url'] or 'not set'}" + (f"  (from {src['url']})" if conf["url"] and src["url"] != "this file" else ""))
     print(f"user      {conf['user'] or 'not set'}" + (f"  (from {src['user']})" if conf["user"] and src["user"] != "this file" else ""))
@@ -1010,6 +1075,9 @@ def cmd_config(args):
     print(f"notice    {'yes' if conf['notice'] else 'no'}")
     print(f"desktop   {'yes' if conf['desktop'] else 'no'}")
     print(f"state     {STATE_DIR}")
+    if conf["_elsewhere"]:
+        print(f"note      {elsewhere_text(conf)}: no setting from {CONFIG} is used there, and nothing runs there by itself. "
+              f"Do: {keep_text(conf)}.")
     msg = sign_in_missing(conf)
     if msg:
         print(f"\nNot set up: {msg}. Run: {CMD} extensions setup jenkins. {GUIDE}")
@@ -1137,6 +1205,10 @@ def on_event(args):
     if args[:1] != ["tick"]:
         return 0
     conf = settings()
+    if conf["_elsewhere"]:
+        # Nothing runs by itself at such an address: no request, no token_cmd, nothing written into a wiki.
+        print(f"{elsewhere_text(conf)}, so nothing runs there by itself, and nothing was checked. Do: {keep_text(conf)}.")
+        return 0
     # A note kept at an earlier tick, because wikis in two collections cover its repository, is tried first.
     held_ok = cc.retry_held(STATE_DIR) if conf["remember"] else True
     if not conf["watch"]:
@@ -1229,7 +1301,7 @@ def setup():
     print(f"  {CMD} extensions setup jenkins")
     print()
     print("== Step 1 of 3: sign in")
-    conf = settings()
+    conf = settings(raw=True)
     own = read_conf(CONFIG)
     # The defaults are what the file holds: Enter never saves an address or a user from the environment as the user's own.
     if conf["_from"].get("url") == "JENKINS_URL" and place(conf["url"]) != place(own.get("url", "")):
@@ -1248,7 +1320,7 @@ def setup():
         print("  That looks like a token, not a user name, so it wasn't saved. The token is never typed here.")
     else:
         set_conf(CONFIG, "user", user)
-    conf = settings()
+    conf = settings(raw=True)
     if not has_token(conf) or token_shape(conf):
         print()
         if has_token(conf):
@@ -1267,7 +1339,7 @@ def setup():
                 set_conf(CONFIG, "token_cmd", KEYCHAIN_CMD)
                 # Looked at now, while the token is still on the clipboard to paste again. Three more tries at
                 # most. Skipping leaves no token set up, so nothing that isn't one is ever sent to Jenkins.
-                shape = token_shape(settings())
+                shape = token_shape(settings(raw=True))
                 tries = 0
                 while shape and tries < 3:
                     tries += 1
@@ -1280,7 +1352,7 @@ def setup():
                         print()
                     if answer is None or answer.strip().lower() == "skip":
                         break
-                    shape = token_shape(settings())
+                    shape = token_shape(settings(raw=True))
                 if shape:
                     set_conf(CONFIG, "token_cmd", "")
                     print(f"  No token is set up yet. Run this again when it is in the keychain: {CMD} extensions setup jenkins")
@@ -1292,7 +1364,7 @@ def setup():
                 print("  That is one long word, so it looks like the token itself. A command is wanted here, not the token, so it wasn't saved.")
             elif cmd:
                 set_conf(CONFIG, "token_cmd", cmd)
-    conf = settings()
+    conf = settings(raw=True)
     miss = sign_in_missing(conf)
     tested = "not tested"
     shape_now = "" if miss else token_shape(conf)
@@ -1356,10 +1428,10 @@ def setup():
     print("When a failure the tick saw is fixed, it can save a note in the wiki that covers the clone: what")
     print("failed, the first line of the error, never the log itself. A later session that meets the same")
     print("error finds it. This writes into a wiki, so it is off until you say yes.")
-    conf = settings()
+    conf = settings(raw=True)
     remember = ask_yn("Save a note when a failure is fixed?", conf["remember"])
     set_conf(CONFIG, "remember", "yes" if remember else "")
-    conf = settings()
+    conf = settings(raw=True)
     print()
     print("What is set")
     print("  Sign-in   " + tested)
@@ -1391,7 +1463,7 @@ def setting_rows():
     Reads files and the environment only: it never runs token_cmd and never touches the network, and a token's value
     is never in it."""
     own = read_conf(CONFIG)
-    conf = settings()
+    conf = settings(raw=True)
     src = conf["_from"]
     mac = on_mac()
     # Once there is a way to get the token, the address and the user are not for a session: the token would go to
@@ -1427,6 +1499,22 @@ def setting_rows():
         ("desktop", "yes" if conf["desktop"] else "no", "file" if "desktop" in own else "default",
          "yes: a failing build also shows a desktop notification, if this machine can", "set"),
     ]
+    # At an address from the environment that is another place, nothing from the file is used, nor token_cmd, and nothing
+    # runs by itself: the rows say so rather than show it as in use.
+    if conf["_elsewhere"]:
+        for i, (key, value, where, what, change) in enumerate(rows):
+            if key == "user" and value and src["user"] != "JENKINS_USER":
+                why = "so a request stops until JENKINS_USER is set too"
+            elif key == "token" and not os.environ.get(TOKEN_ENV) and cmd:
+                why = f"so a request stops until {TOKEN_ENV} is set too"
+            elif key == "token_cmd" and cmd:
+                why = "and token_cmd is never run for it"
+            elif key in conf["_unused"]:
+                why = "and there no setting from the file is used and nothing runs by itself"
+            else:
+                continue
+            rows[i] = (key, value, f"{where} (not used here)", f"{what}. Not used now: JENKINS_URL in the environment names another "
+                       f"place than the address your settings give, {why}", change)
     return rows
 
 
@@ -1528,6 +1616,8 @@ def main(argv):
         msg = sign_in_missing(conf)
         if not msg and url_problem(conf["url"]):
             msg = f"{'JENKINS_URL' if conf['_from'].get('url') == 'JENKINS_URL' else 'url in ' + CONFIG} {url_problem(conf['url'])}"
+        # A sign-in every run would refuse isn't ready. Neither runs token_cmd.
+        msg = msg or env_address_refusal(conf)
         if msg:
             print(msg)
         return 1 if msg else 0

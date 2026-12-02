@@ -107,8 +107,10 @@ Jira's own settings go in {CONFIG}:
 The environment wins over the files: JIRA_URL, JIRA_EMAIL, JIRA_API_TOKEN, JIRA_PROJECTS,
 JIRA_AUTO_CLOSE, JIRA_DONE_STATUSES, and for every Atlassian extension ATLASSIAN_SITE,
 ATLASSIAN_EMAIL and ATLASSIAN_API_TOKEN, which Jira's own names win over. The token
-token_cmd prints goes only to the address the files give: with another one in JIRA_URL
-or ATLASSIAN_SITE, nothing is sent unless the token is in the environment too.
+token_cmd prints and the email in the files go only to the address the files give: with
+another one in JIRA_URL or ATLASSIAN_SITE, nothing is sent unless the token, and the
+email where one is set, are in the environment too. There no other setting from the files
+is used, and nothing runs by itself, whatever JIRA_AUTO_CLOSE says.
 Keep the token out of the file. With an email the sign-in is Jira Cloud's (email and
 API token); without one the token is sent as a Data Center personal access token.
 The sign-in (site, email, token_cmd) is the user's: a session never sets it, because the token
@@ -182,7 +184,8 @@ def came_from(conf, key):
 def settings():
     """This extension's settings. The sign-in comes, for each value, from the first of:
     Jira's environment, Atlassian's, Jira's file, the file every Atlassian extension shares."""
-    conf = read_conf(CONFIG)
+    # A key that starts with _ is never a setting: those names are this extension's own, below.
+    conf = {k: v for k, v in read_conf(CONFIG).items() if not k.startswith("_")}
     shared = read_conf(SHARED)
     env = os.environ.get
     src = {}
@@ -196,9 +199,16 @@ def settings():
     conf["_from"] = src
     # Every address the files give, without the environment: the places a token from token_cmd is for.
     conf["_saved_urls"] = [u for u in (own_url, shared.get("site")) if u]
+    # At an address from the environment that is another place, no setting from the files is used: only the
+    # environment's count there, and nothing runs there by itself. See elsewhere().
+    conf["_elsewhere"] = elsewhere(conf)
+    conf["_unused"] = []
     for k, name in (("projects", "JIRA_PROJECTS"), ("auto_close", "JIRA_AUTO_CLOSE"), ("done_statuses", "JIRA_DONE_STATUSES")):
         if env(name):
             conf[k] = env(name)
+        elif conf["_elsewhere"] and conf.get(k):
+            conf["_unused"].append(k)
+            del conf[k]
     conf["url"] = conf["url"].rstrip("/")
     conf["projects"] = [p.strip().upper() for p in conf.get("projects", "").split(",") if p.strip()]
     conf["done_statuses"] = [p.strip().lower() for p in conf.get("done_statuses", "").split(",") if p.strip()]
@@ -226,6 +236,7 @@ def token(conf):
 
 TOKEN_ENV = ("JIRA_API_TOKEN", "ATLASSIAN_API_TOKEN")
 URL_ENV = ("JIRA_URL", "ATLASSIAN_SITE")
+EMAIL_ENV = ("JIRA_EMAIL", "ATLASSIAN_EMAIL")
 
 
 def place(url):
@@ -234,7 +245,8 @@ def place(url):
     try:
         u = urllib.parse.urlsplit((url or "").strip())
         scheme, host = u.scheme.lower(), (u.hostname or "").lower().rstrip(".")
-        port = u.port or {"https": 443, "http": 80}.get(scheme)
+        # Port 0 is a port of its own, not the default one: no server answers there.
+        port = u.port if u.port is not None else {"https": 443, "http": 80}.get(scheme)
     except ValueError:
         return None
     return (scheme, host, port) if scheme in ("http", "https") and host else None
@@ -249,26 +261,66 @@ def place_text(p):
     return f"{scheme}://{host}" + ("" if port == {"https": 443, "http": 80}[scheme] else f":{port}")
 
 
-def env_address_refusal(conf):
-    """The one line that stops a run before token_cmd is run, or nothing. A token from token_cmd is the user's own, and goes
-    only to the address the same settings give. The environment of a session can be set by a project or a tool the user
-    didn't write, so an address from there that is another place gets no token from the settings. An address and a token
-    both from the environment are the caller's own, as in a CI job, and go together."""
-    var = conf.get("_from", {}).get("url", "")
-    if var not in URL_ENV or not conf.get("token_cmd") or any(os.environ.get(n) for n in TOKEN_ENV):
-        return ""
-    here = place(conf["url"])
+def saved_places(conf):
+    """The places the addresses the files give send a request to, each once."""
     saved = []
     for p in (place(u) for u in conf.get("_saved_urls", [])):
         if p is not None and p not in saved:
             saved.append(p)
-    if here is not None and here in saved:
+    return saved
+
+
+def elsewhere(conf):
+    """The variable an address comes from when it is the environment's and another place than every address the files
+    give, or "". The environment of a session can be set by a project or a tool the user didn't write, and the user's own
+    settings are for the places their files give."""
+    var = conf.get("_from", {}).get("url", "")
+    if var not in URL_ENV:
         return ""
-    there = (f"the address{'' if len(saved) == 1 else 'es'} your settings give, {' or '.join(place_text(p) for p in saved)}" if saved
-             else "the address your settings give, and they give none")
-    return (f"{var} in the environment names {place_text(here) if here else 'an address'}, and the token in your settings is for "
-            f"{there}. Nothing was sent. Do: set {TOKEN_ENV[0]} in the environment too, or unset {var} and keep the address "
+    here = place(conf["url"])
+    return "" if here is not None and here in saved_places(conf) else var
+
+
+def env_place(conf):
+    """The address from the environment, as a place to show."""
+    here = place(conf["url"])
+    return place_text(here) if here else "an address"
+
+
+def saved_text(conf):
+    saved = saved_places(conf)
+    return (f"the address{'' if len(saved) == 1 else 'es'} your settings give, {' or '.join(place_text(p) for p in saved)}" if saved
+            else "the address your settings give, and they give none")
+
+
+def env_address_refusal(conf):
+    """The one line that stops a run before token_cmd is run and before anything is sent, or nothing. A token from token_cmd
+    and an email from the files are the user's own, and go only to the address the same settings give. An address from the
+    environment that is another place gets neither: an address, a token and an email all from the environment are the
+    caller's own, as in a CI job, and go together. The email's value is never in the line."""
+    var = elsewhere(conf)
+    if not var:
+        return ""
+    tok = bool(conf.get("token_cmd")) and not any(os.environ.get(n) for n in TOKEN_ENV)
+    mail = bool(conf.get("email")) and conf.get("_from", {}).get("email") not in EMAIL_ENV
+    if not tok and not mail:
+        return ""
+    what = ("the token and the email in your settings are" if tok and mail
+            else "the token in your settings is" if tok else "the email in your settings is")
+    need = " and ".join(([TOKEN_ENV[0]] if tok else []) + ([EMAIL_ENV[0]] if mail else []))
+    return (f"{var} in the environment names {env_place(conf)}, and {what} for {saved_text(conf)}. Nothing was sent. "
+            f"Do: set {need} in the environment too, or unset {var} and keep the address "
             f"in your settings, set in a terminal with: {CMD} extensions setup jira")
+
+
+def keep_text(conf):
+    """The way out that keeps the user's own settings: the address back in the settings, and not in the environment."""
+    return f"unset {conf['_elsewhere']} and keep the address in your settings, set in a terminal with: {CMD} extensions setup jira"
+
+
+def elsewhere_text(conf):
+    """Says that the address is the environment's, and another place than the settings give."""
+    return f"{conf['_elsewhere']} in the environment names {env_place(conf)}, another place than {saved_text(conf)}"
 
 
 # ---- talking to a person: docs/conventions.md ---------------------------------------
@@ -473,7 +525,7 @@ def atlassian_setup():
 
 def origin(url):
     u = urllib.parse.urlsplit(url)
-    port = u.port or (443 if u.scheme == "https" else 80)
+    port = u.port if u.port is not None else (443 if u.scheme == "https" else 80)
     return (u.scheme, (u.hostname or "").lower(), port)
 
 
@@ -1101,8 +1153,11 @@ def cmd_config(args):
     print(f"email     {conf.get('email') or 'not set, so the token is sent as a Data Center personal access token'}{came_from(conf, 'email')}")
     print(f"token     {'from ' + where if where else 'not set'}")
     print(f"projects  {', '.join(conf['projects']) or 'any'}")
-    print(f"auto      {'check --close runs by itself once a day' if auto_on(conf) else 'off'}")
+    print(f"auto      {'check --close runs by itself once a day' if auto_on(conf) and not conf['_elsewhere'] else 'off'}")
     print(f"done      {', '.join(conf['done_statuses']) or 'what Jira counts as done'}")
+    if conf["_elsewhere"]:
+        print(f"note      {elsewhere_text(conf)}: no setting from {CONFIG} is used there, and nothing runs there by itself. "
+              f"Do: {keep_text(conf)}.")
     if not conf["url"] or not where:
         print(f"\nNot set up: {sign_in_missing(conf)}. Run: {CMD} extensions setup jira. {GUIDE}")
         return 1
@@ -1130,7 +1185,13 @@ def on_event(args):
     EVENT = True
     if args[:1] != ["tick"]:
         return 0
-    if not auto_on(settings()):
+    conf = settings()
+    if conf["_elsewhere"]:
+        # The environment is what a project or a tool the user didn't write can set, JIRA_AUTO_CLOSE with the rest: nothing
+        # runs by itself at such an address. Before token_cmd, and before anything is sent.
+        print(f"{elsewhere_text(conf)}, so nothing runs there by itself, and nothing was checked. Do: {keep_text(conf)}.")
+        return 0
+    if not auto_on(conf):
         print("auto_close is off, so nothing was checked.")
         return 0
     return cmd_check(["--close"])
@@ -1204,6 +1265,25 @@ def setting_rows():
              + while_on, "terminal" if guarded else "set")):
         value, where = own_value(own, env_name, key)
         rows.append((key, value, where, what, change))
+    # At an address from the environment that is another place, nothing from the files is used, nor token_cmd, and
+    # nothing runs by itself: the rows say so rather than show it as in use.
+    if conf["_elsewhere"]:
+        var = conf["_elsewhere"]
+        for i, (key, value, where, what, change) in enumerate(rows):
+            if key == "email" and value and src["email"] not in EMAIL_ENV:
+                why = f"so a request stops until {EMAIL_ENV[0]} is set too"
+            elif key == "token" and not tok_env and cmd:
+                why = f"so a request stops until {TOKEN_ENV[0]} is set too"
+            elif key == "token_cmd" and cmd:
+                why = "and token_cmd is never run for it"
+            elif key == "auto_close" and value:
+                why = "and nothing runs there by itself"
+            elif key in conf["_unused"]:
+                why = f"and there only {WIN_ENV[key]} counts"
+            else:
+                continue
+            rows[i] = (key, value, f"{where} (not used here)", f"{what}. Not used now: {var} in the environment names another "
+                       f"place than the address your settings give, {why}", change)
     return rows
 
 
@@ -1224,6 +1304,8 @@ def address_problem(url):
         return "isn't an address"
     if u.scheme not in ("http", "https") or not host:
         return "isn't an address: it starts with https:// and names a host"
+    if u.port == 0:
+        return "names port 0, which no server answers on"
     if "@" in u.netloc or u.username is not None or u.password is not None:
         return "has a login in it, which is never sent"
     if u.query or u.fragment or "?" in url or "#" in url:
@@ -1328,7 +1410,9 @@ def main(argv):
     if argv and argv[0] == "--wiki-event":
         return on_event(argv[1:])
     if argv and argv[0] == "--wiki-ready":
-        msg = sign_in_missing(settings())
+        # A sign-in every run would refuse isn't ready. Neither runs token_cmd.
+        conf = settings()
+        msg = sign_in_missing(conf) or env_address_refusal(conf)
         if msg:
             print(msg)
         return 1 if msg else 0
