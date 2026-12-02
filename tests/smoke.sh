@@ -16343,9 +16343,11 @@ real() { python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$1";
 # copy of wiki.sh with no temp folder of the system's, run with no TMPDIR or one the test names,
 # shows what is taken from a folder that isn't one. Nothing else in it differs.
 notemp() { sed 's|^SCHED_TEMPS=.*|SCHED_TEMPS=""|' "$W" > "$1/wiki.sh" && chmod +x "$1/wiki.sh" && cp "$REPO/ui.sh" "$1/"; }
-# A place no test writes to and that is in no temp folder, for a collection the job is given:
-# nothing has to be there.
-SXSYS=/usr/share/llm-wiki-nonesuch
+# A place for a collection the job is given that is in no temp folder and that nothing writes to:
+# a name that isn't there, in this checkout, which the job's command is in, so it passes the same
+# check wherever the suite runs. A system folder's permissions differ from one machine to the next:
+# GitHub's runner leaves /usr/share open to more than root. Nothing has to be there, nor is made.
+SXSYS="$REPO/llm-wiki-nonesuch-$$"
 
 # Nothing is installed, and with no extension that works by itself there is nothing to install.
 expect "schedule status says it is off, with the fix" "Run: " sx extensions schedule
@@ -16391,7 +16393,9 @@ p = plistlib.load(open(sys.argv[1], "rb"))["EnvironmentVariables"]["PATH"].split
 fixed = sys.argv[2].split()
 assert p and p != os.environ["PATH"].split(":"), p
 assert all(e in fixed and os.path.isdir(e) and not e.startswith(sys.argv[3]) for e in p), p
-assert "/usr/bin" in p or not os.path.isdir("/usr/bin"), p' "$PLIST" "$SXPATH" "$T"
+# /usr/bin is there whenever it and the folders above it are root'"'"'s alone, as they are on a stock system.
+if all(os.path.isdir(x) and os.stat(x).st_mode & 0o022 == 0 for x in ("/", "/usr", "/usr/bin")):
+    assert "/usr/bin" in p, p' "$PLIST" "$SXPATH" "$T"
 check "and the plist says which version wrote it" grep -qF '<!-- llm-wiki tick, schedule 2 -->' "$PLIST"
 check "and not WIKIS_DIR nor XDG_STATE_HOME, since this sandbox's are in a temp folder" plist_has 'e = d["EnvironmentVariables"]; assert "WIKIS_DIR" not in e and "XDG_STATE_HOME" not in e, e'
 check "so the log for both outputs is in the usual state folder" plist_has 'assert d["StandardOutPath"] == d["StandardErrorPath"] == sys.argv[3] + "/.local/state/llm-wiki/schedule.log"' "$HOME"
@@ -16574,6 +16578,7 @@ check "and has the PATH" grep -q '^Environment="PATH=' "$UNITS/llm-wiki-tick.ser
 env LLM_WIKI_TEST_OS=linux WIKIS_DIR="$SXSYS/w\$1%x" "$TTYRUN" "$W" extensions schedule on </dev/null >/dev/null 2>&1
 # systemd expands % in Environment= but not $, so a $ is written as it is, and a % doubled.
 check "a collection with a \$ and a % is given as it is: the % doubled for systemd, the \$ not" grep -qxF "Environment=\"WIKIS_DIR=$SXSYS/w\$1%%x\"" "$UNITS/llm-wiki-tick.service"
+check "and nothing was made for these collections in the checkout" test ! -e "$SXSYS"
 check "and says which version wrote it, on its first line" test "$(head -n 1 "$UNITS/llm-wiki-tick.service")" = '# llm-wiki tick, schedule 2'
 cp "$UNITS/llm-wiki-tick.service" "$SX/service.was"
 { echo '# an older one'; sed '1d' "$SX/service.was"; echo 'Environment="NO_PROXY=llm-wiki tick, schedule 2"'; } > "$UNITS/llm-wiki-tick.service"
@@ -16690,7 +16695,7 @@ env -u TMPDIR LLM_WIKI_TEST_OS=linux "$SX/odd dir%/wiki.sh" extensions schedule 
 chmod o+w "$SX/odd dir%"
 out="$(env -u TMPDIR LLM_WIKI_TEST_OS=linux "$TTYRUN" "$SX/odd dir%/wiki.sh" extensions schedule on </dev/null 2>&1)"; code=$?
 chmod o-w "$SX/odd dir%"
-[ "$code" = 1 ] && case "$out" in *"or a folder it is in can be changed by other users, and a job would run whatever they put there. So nothing was changed. Do: "*) true ;; *) false ;; esac && ok "a wiki.sh in a folder others can write to is refused, with what to do" || bad "a wiki.sh in a folder others can write to is refused, with what to do" "exit $code: $out"
+[ "$code" = 1 ] && case "$out" in *"or a folder it is in can be changed by other users: $RODD can be written by anyone, not only by its owner. A job would run whatever they put there. So nothing was changed. Do: "*) true ;; *) false ;; esac && ok "a wiki.sh in a folder others can write to is refused, naming the folder and who can write to it, with what to do" || bad "a wiki.sh in a folder others can write to is refused, naming the folder and who can write to it, with what to do" "exit $code: $out"
 check "and no line was written" bash -c "! grep -q 'llm-wiki tick' '$SXB/crontab.txt'"
 mkdir -p "$SX/ww/inner"
 chmod 0777 "$SX/ww"
@@ -16716,13 +16721,36 @@ for v in "SSL_CERT_FILE=$SX/lnk.pem" "XDG_DATA_HOME=$SX/lnkdir/sub" "SSL_CERT_FI
   out="$(sxplace "$v")"
   case "$out" in *"Not given to the job"*"${v%%=*}."*) ok "not given to the job, and named: $v" ;; *) bad "not given to the job, and named: $v" "$out" ;; esac
   check "and not in the plist: $v" plist_has 'assert sys.argv[3] not in d["EnvironmentVariables"], d["EnvironmentVariables"]' "${v%%=*}"
+  case "$v" in
+    *"/ww/"*) why="$(real "$SX/ww") can be written by anyone, not only by its owner" ;;
+    *"/../"* | "SSL_CERT_FILE=//"*) why="it has an empty, . or .. part, or links that go round" ;;
+    *) why="it is in a temp folder" ;;
+  esac
+  case "$out" in *"${v%%=*}: $why"*) ok "and why, naming the folder that failed and who can write to it: $v" ;; *) bad "and why, naming the folder that failed and who can write to it: $v" "$out" ;; esac
 done
+# A folder its group can write to, when that group is neither root's nor the user's own (nor, on a
+# Mac, the administrators'): named, with the group. Only where the user's group isn't their own.
+mkdir -p "$SX/grp"
+chmod 0775 "$SX/grp"
+if [ "$(id -un)" != "$(id -gn)" ] && [ "$(id -g)" != 0 ] && [ "$(id -g)" != 80 ]; then
+  reset_calls
+  out="$(sxplace XDG_DATA_HOME="$SX/grp/sub")"
+  case "$out" in *"XDG_DATA_HOME: $(real "$SX/grp") can be written by the group $(id -gn), not only by its owner"*) ok "a folder another group can write to is named, with the group" ;; *) bad "a folder another group can write to is named, with the group" "$out" ;; esac
+else
+  skipped "a folder another group can write to is named, with the group (this user's group is their own, or root's or the administrators')"
+fi
+rm -rf "$SX/grp"
 # TMPDIR naming /, a folder holding the home folder, or one holding a folder of the job's PATH is
 # no temp folder of its own: it doesn't put those out of the job.
+# Compared with the job's PATH when there is no TMPDIR, so the test holds whatever this machine's
+# system folders allow.
+reset_calls
+env -u TMPDIR LLM_WIKI_TEST_OS=darwin "$TTYRUN" "$SX/odd dir%/wiki.sh" extensions schedule on </dev/null >/dev/null 2>&1
+SXBASE="$(python3 -c 'import plistlib, sys; print(plistlib.load(open(sys.argv[1], "rb"))["EnvironmentVariables"]["PATH"])' "$PLIST")"
 for v in / /usr "$SX"; do
   reset_calls
   env TMPDIR="$v" LLM_WIKI_TEST_OS=darwin SSL_CERT_FILE="$SX/good/ca.pem" "$TTYRUN" "$SX/odd dir%/wiki.sh" extensions schedule on </dev/null >/dev/null 2>&1
-  check "with TMPDIR=$v, the job still has /usr/bin and the user's certificate file" plist_has 'e = d["EnvironmentVariables"]; assert "/usr/bin" in e["PATH"].split(":") and e.get("SSL_CERT_FILE") == sys.argv[3], e' "$SX/good/ca.pem"
+  check "with TMPDIR=$v, the job's PATH is the one it has with no TMPDIR, and it has the user's certificate file" plist_has 'e = d["EnvironmentVariables"]; b = sys.argv[3].split("|"); assert e["PATH"] == b[0] and e.get("SSL_CERT_FILE") == b[1], (e, b)' "$SXBASE|$SX/good/ca.pem"
 done
 # With TMPDIR empty, the system's own temp folders still count: a Mac's per-user one among them.
 reset_calls

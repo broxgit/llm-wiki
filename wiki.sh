@@ -15438,7 +15438,7 @@ sched_cmd() {
     return 1
   fi
   if sched_others_write "$SCHED_CMD"; then
-    SCHED_ERR="$(tilde "$SCHED_CMD") or a folder it is in can be changed by other users, and a job would run whatever they put there. So nothing was changed. Do: install llm-wiki in a folder only you can write to, then run this again"
+    SCHED_ERR="$(tilde "$SCHED_CMD") or a folder it is in can be changed by other users: $(sched_others_why "$SCHED_CMD"). A job would run whatever they put there. So nothing was changed. Do: install llm-wiki in a folder only you can write to, then run this again"
     return 1
   fi
   return 0
@@ -15557,21 +15557,54 @@ sched_writable() {
   [ "$sticky" != sticky ] || set -- "$@" ! -perm -1000
   find "$@" -print 2>/dev/null || true
 }
-# sched_others_real <path on disk>: users other than its owner can change it, or what it leads to:
-# the path itself, or for one that isn't there yet the nearest folder that is, in which it can be
-# made; or a folder above, which lets them swap what is in it, unless it is sticky as /tmp is.
-sched_others_real() {
-  local d="$1"
+# sched_others_which <path on disk>: prints the folder, or file, that lets users other than its
+# owner change it, or what it leads to, and succeeds; fails when there is none. That is the path
+# itself, or for one that isn't there yet the nearest folder that is, in which it can be made; or a
+# folder above, which lets them swap what is in it, unless it is sticky as /tmp is.
+sched_others_which() {
+  local d="$1" w
   while [ ! -e "$d" ]; do d="${d%/*}"; [ -n "$d" ] || d=/; done
-  [ -z "$(sched_writable any "$d")" ] || return 0
+  if [ -n "$(sched_writable any "$d")" ]; then printf '%s' "$d"; return 0; fi
   set --
   while [ "$d" != / ]; do
     d="${d%/*}"
     [ -n "$d" ] || d=/
     set -- "$@" "$d"
   done
-  [ $# -eq 0 ] || [ -z "$(sched_writable sticky "$@")" ] || return 0
-  return 1
+  [ $# -gt 0 ] || return 1
+  w="$(sched_writable sticky "$@" | head -n 1)"
+  [ -n "$w" ] || return 1
+  printf '%s' "$w"
+}
+# sched_others_real <path on disk>: users other than its owner can change it (sched_others_which).
+sched_others_real() { sched_others_which "$1" >/dev/null; }
+# sched_who <path>: who besides its owner can write to it: anyone, or the group named.
+sched_who() {
+  local LC_ALL=C g
+  export LC_ALL
+  if [ -n "$(find "$1" -prune -perm -0002 -print 2>/dev/null)" ]; then printf anyone; return 0; fi
+  read -r _ _ _ g _ <<EOF || true
+$(ls -ld -- "$1" 2>/dev/null)
+EOF
+  printf 'the group %s' "${g:-that owns it}"
+}
+# sched_place_why <value>: why sched_place_ok doesn't take it, naming the folder that fails and who
+# can write to it, for a person to see.
+sched_place_why() {
+  local r f
+  case "$1" in /*) ;; *) printf "it isn't a full path"; return 0 ;; esac
+  case "$1" in *:*) printf 'it has a colon in it'; return 0 ;; esac
+  if ! sched_plain "$1"; then printf 'it has a control character in it'; return 0; fi
+  if ! r="$(sched_real "$1")"; then printf 'it has an empty, . or .. part, or links that go round'; return 0; fi
+  if sched_temp_real "$r"; then
+    if [ "$r" = "$1" ]; then printf 'it is in a temp folder'; else printf 'it is in a temp folder, at %s on disk' "$(tilde "$r")"; fi
+    return 0
+  fi
+  if f="$(sched_others_which "$r")"; then
+    printf '%s can be written by %s, not only by its owner' "$(tilde "$f")" "$(sched_who "$f")"
+    return 0
+  fi
+  printf 'it is taken'
 }
 # sched_others_write <path>: sched_others_real, for the path as it is on disk, every link
 # followed. One that can't be followed counts as theirs.
@@ -15579,6 +15612,14 @@ sched_others_write() {
   local r
   r="$(sched_real "$1")" || return 0
   sched_others_real "$r"
+}
+# sched_others_why <path>: for a path sched_others_write fails, the folder that lets other users
+# change it and who they are, or that it can't be followed.
+sched_others_why() {
+  local r f
+  r="$(sched_real "$1")" || { printf "its path can't be followed"; return 0; }
+  f="$(sched_others_which "$r")" || { printf 'it is taken'; return 0; }
+  printf '%s can be written by %s, not only by its owner' "$(tilde "$f")" "$(sched_who "$f")"
 }
 # sched_place_ok <path>: a place a job may take programs, settings, certificates or its collection
 # from: a full path, one line, with no colon and no . or .. in it, in no temp folder, and not one
@@ -16002,7 +16043,7 @@ sched_hints() {
 }
 
 cmd_schedule() {
-  local what="${1:-status}" n
+  local what="${1:-status}" n p
   [ $# -le 1 ] || die_usage "usage: $WIKI_CMD extensions schedule [on|off|status]"
   case "$what" in
     status)
@@ -16048,7 +16089,13 @@ cmd_schedule() {
       n="$(sched_left_out)"
       [ -z "$n" ] || ui_item warn "Not given to the job, since a job's file is no place for a secret: $n. An extension that signs in with one won't be signed in there. Do: sign in a way that lasts, such as gh auth login or a keychain."
       n="$(sched_left_places)"
-      [ -z "$n" ] || ui_item warn "Not given to the job, since each is in a temp folder, can be changed by other users, or isn't a full path: $n. The job looks in the usual place instead. Do: point it at a folder of your own, then run this again."
+      if [ -n "$n" ]; then
+        ui_item warn "Not given to the job, since each is in a temp folder, can be changed by other users, or isn't a full path: $n. The job looks in the usual place instead. Do: point it at a folder of your own, then run this again."
+        # Each with the folder that failed the check, and why, so a person sees which to fix.
+        for p in $n; do
+          ui_detail "$p: $(sched_place_why "$(sched_place_value "$p")")"
+        done
+      fi
       sched_hints
       ;;
     off)
