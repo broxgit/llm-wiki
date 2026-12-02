@@ -10538,7 +10538,7 @@ printf 'space = MTWO\nauto = default/global\n' > "$M21C"
 mkdir "$XSC/sync-global.running"
 m21page "$MK" "Work's plans, while default's run goes on."
 m21 --collection work sync global -m "while" >/dev/null 2>&1
-check "a sync of work's global while default's is running leaves nothing for default's run" test ! -e "$XSC/sync-global.next"
+check "a sync of work's global while default's is running leaves nothing for default's run" test -z "$(find "$XSC" -name 'sync-global.next*' 2>/dev/null)"
 expect "and has a run of its own" "work/global isn't in auto, so it wasn't published." cat "$XSC/sync-global@work.log"
 rmdir "$XSC/sync-global.running"
 # Which collection a run is in comes from WIKIS_DIR and the collections file, never from its environment.
@@ -15224,6 +15224,129 @@ check "a wiki's name with a space reaches the event as one argument" test "$(cat
 sync
 pay draft"
 rm -f "$XD/wiki-args"
+# Each sync's paths are a file of their own, written whole and then renamed into the queue: two
+# syncs, or a sync and a run taking the queue, once lost paths in the one file they shared (W1-5-F2).
+rm -f "$XD/wiki-rec"
+cat > "$XD/wiki-q" <<EXT
+#!/bin/sh
+# wiki-extension: Records the paths each sync run is given, for the smoke test.
+# wiki-events: sync
+{ cat "\$LLM_WIKI_CHANGED"; echo "--- run"; } >> "$REC/q"
+# A sync of its own, made while it runs, as another session's would be.
+[ ! -f "$REC/q-sync" ] || { rm "$REC/q-sync"; echo mid >> "$EW/edemo/wiki/mid.md"; env -u LLM_WIKI_IN_EVENT "\$LLM_WIKI" sync edemo -m mid >/dev/null 2>&1; }
+exit 0
+EXT
+chmod +x "$XD/wiki-q"
+XQ="$XS/q"
+mkdir -p "$EW/edemo/wiki" "$XQ"
+qfiles() { find "$XQ" -type f -name "$1*" ! -name '*.log' ! -name '*.status' ! -name '*.laters' ! -name '*.changed' 2>/dev/null | grep -c . || true; }
+# Two syncs while a run is going each leave a batch, and the next run takes both.
+mkdir "$XQ/$EK.running"
+echo one > "$EW/edemo/wiki/q1.md"; echo both > "$EW/edemo/wiki/both.md"
+ew sync edemo -m q1 >/dev/null 2>&1
+echo two > "$EW/edemo/wiki/q2.md"; echo again >> "$EW/edemo/wiki/both.md"
+ew sync edemo -m q2 >/dev/null 2>&1
+check "two syncs while a run is going leave two batches" test "$(qfiles "$EK.next~")" = 2
+rmdir "$XQ/$EK.running"
+: > "$REC/q"
+WIKIS_DIR="$EW" "$W" __ext-run q sync edemo >/dev/null 2>&1
+check "the next run is given both, each path once" test "$(cat "$REC/q")" = "wiki/both.md
+wiki/q1.md
+wiki/q2.md
+--- run"
+check "and leaves nothing queued" test "$(qfiles "$EK.")" = 0
+# What an older version left: its one .next, and a .taken from a run that died before it sorted.
+printf 'old-next.md\n' > "$XQ/$EK.next"
+printf 'old-taken.md\n' > "$XQ/$EK.taken"
+printf 'dead-run.md\n' > "$XQ/$EK.taken~1-2-3"
+: > "$REC/q"
+WIKIS_DIR="$EW" "$W" __ext-run q sync edemo >/dev/null 2>&1
+check "a run takes an older version's .next, and a .taken a run left" test "$(cat "$REC/q")" = "dead-run.md
+old-next.md
+old-taken.md
+--- run"
+check "and leaves none of them" test "$(qfiles "$EK.")" = 0
+# A key that begins with another's text keeps its own batches, whatever a folder's name holds.
+printf 'not-mine.md\n' > "$XQ/$EK.next~1.next~4-5-6"
+printf 'not-mine.md\n' > "$XQ/$EK.b.next~7-8-9"
+printf 'mine.md\n' > "$XQ/$EK.next~10-11-12"
+: > "$REC/q"
+WIKIS_DIR="$EW" "$W" __ext-run q sync edemo >/dev/null 2>&1
+check "a run takes only its own key's batches" test "$(cat "$REC/q")" = "mine.md
+--- run"
+check "and leaves another key's" test -e "$XQ/$EK.next~1.next~4-5-6" -a -e "$XQ/$EK.b.next~7-8-9"
+rm -f "$XQ/$EK.next~1.next~4-5-6" "$XQ/$EK.b.next~7-8-9"
+# A batch still being written when a run takes the queue isn't taken half done, and comes next.
+printf 'half.md\n' > "$XQ/$EK.part~13-14-15"
+: > "$REC/q"
+WIKIS_DIR="$EW" "$W" __ext-run q sync edemo >/dev/null 2>&1
+check "a batch still being written isn't taken" test ! -s "$REC/q" -a -e "$XQ/$EK.part~13-14-15"
+printf 'whole.md\n' >> "$XQ/$EK.part~13-14-15"
+mv "$XQ/$EK.part~13-14-15" "$XQ/$EK.next~13-14-15"
+WIKIS_DIR="$EW" "$W" __ext-run q sync edemo >/dev/null 2>&1
+check "and once it is in place, the next run is given all of it" test "$(cat "$REC/q")" = "half.md
+whole.md
+--- run"
+# A sync made while the run goes on, after it took its batch, is given to the same run's next round.
+: > "$REC/q"; : > "$REC/q-sync"
+echo three > "$EW/edemo/wiki/q3.md"
+ew sync edemo -m q3 >/dev/null 2>&1
+check "a sync made while a run goes on reaches it, in its next round" test "$(cat "$REC/q")" = "wiki/q3.md
+--- run
+wiki/mid.md
+--- run"
+check "and nothing is left queued" test "$(qfiles "$EK.")" = 0
+# A batch whose id a run that died already took under: both are given, neither written over.
+printf 'died.md\n' > "$XQ/$EK.taken~5-5-5"
+printf 'new.md\n' > "$XQ/$EK.next~5-5-5"
+: > "$REC/q"
+WIKIS_DIR="$EW" "$W" __ext-run q sync edemo >/dev/null 2>&1
+check "a batch with the id of one a dead run took doesn't write over it" test "$(cat "$REC/q")" = "died.md
+new.md
+--- run"
+# A folder under a batch's name is nobody's batch: the run ends, and doesn't go round on it.
+mkdir "$XQ/$EK.next~6-6-6"
+: > "$REC/q"
+WIKIS_DIR="$EW" "$W" __ext-run q sync edemo >/dev/null 2>&1
+check "a folder named like a batch is left, and starts no run" test ! -s "$REC/q" -a -d "$XQ/$EK.next~6-6-6"
+rmdir "$XQ/$EK.next~6-6-6"
+# When the list can't be written, the batch stays taken and the extension isn't run on a short one.
+mkdir "$XQ/$EK.part.changed"
+printf 'kept.md\n' > "$XQ/$EK.next~7-7-7"
+: > "$REC/q"
+WIKIS_DIR="$EW" "$W" __ext-run q sync edemo >/dev/null 2>&1
+check "a batch that couldn't be listed stays taken, and starts no run" test ! -s "$REC/q" -a -f "$XQ/$EK.taken~7-7-7"
+rmdir "$XQ/$EK.part.changed"
+WIKIS_DIR="$EW" "$W" __ext-run q sync edemo >/dev/null 2>&1
+check "and the next run is given it" test "$(cat "$REC/q")" = "kept.md
+--- run"
+rm -f "$XD/wiki-q"
+# An extension that isn't set up keeps nothing queued: every sync queued its paths, and they piled up.
+cat > "$XD/wiki-unset" <<'EXT'
+#!/bin/sh
+# wiki-extension: Never set up, for the smoke test.
+# wiki-events: sync
+# wiki-setup: yes
+case "$1" in --wiki-ready) echo "it has no address"; exit 1 ;; esac
+exit 0
+EXT
+chmod +x "$XD/wiki-unset"
+echo four > "$EW/edemo/wiki/q4.md"
+ew sync edemo -m q4 >/dev/null 2>&1
+check "after a sync, an extension that isn't set up has nothing queued" test "$(XQ="$XS/unset" qfiles "$EK.")" = 0
+printf 'left.md\n' > "$XS/unset/$EK.next"
+echo five > "$EW/edemo/wiki/q5.md"
+ew sync edemo -m q5 >/dev/null 2>&1
+check "and what an older version queued for it goes too" test "$(XQ="$XS/unset" qfiles "$EK.")" = 0
+# Nothing is dropped under a run that is going: it may be sorting those batches.
+printf 'mid-run.md\n' > "$XS/unset/$EK.taken~8-8-8"
+mkdir "$XS/unset/$EK.running"
+WIKIS_DIR="$EW" "$W" __ext-run unset sync edemo >/dev/null 2>&1
+check "while a run holds the key, nothing queued for it is dropped" test -f "$XS/unset/$EK.taken~8-8-8"
+rmdir "$XS/unset/$EK.running"
+WIKIS_DIR="$EW" "$W" __ext-run unset sync edemo >/dev/null 2>&1
+check "and once it is free, it is" test ! -e "$XS/unset/$EK.taken~8-8-8"
+rm -f "$XD/wiki-unset"
 expect "completion offers log and tick" "tick" "$W" __complete 2 extensions ""
 check "the docs give the contract's second version" grep -q 'wiki-event' "$REPO/docs/extensions.md"
 rm -rf "$XD" "$XS"
