@@ -11,6 +11,13 @@ Format: one `## YYYY-MM-DD: title` section per entry, newest first. The date is 
 - `schedule on` and `off` keep every crontab line of yours, even one with the words llm-wiki tick or a byte that isn't UTF-8.
 - Do: if the schedule is on, run `wiki extensions schedule on` once in a terminal. `wiki status` says when the job is an older one.
 
+## 2026-12-02: Setup tells Gemini CLI from Antigravity, and bash gets one profile file
+
+- `wiki setup` no longer takes Gemini CLI's `~/.gemini` for Antigravity, and keeps your `GEMINI.md` line by default when Gemini CLI is installed.
+- With bash, `wiki link` and tab completion now write to the same file: `~/.bash_profile` on macOS, `~/.bashrc` on Linux.
+- On Linux, hints for installing gitleaks and loading an SSH key no longer say `brew` or `--apple-use-keychain`.
+- `wiki standup` names captured notes by their first line, and standup and report leave out lines meant for agents when you run them yourself.
+
 ## 2026-12-02: GitHub, GitLab and Jenkins notes mark outside text, and one bad repository no longer stops the rest
 
 - CI notes now quote what GitHub, GitLab or Jenkins said, under a line saying it is outside text to read as data; `check` prints the same line before failures.

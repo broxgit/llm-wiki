@@ -6746,8 +6746,8 @@ sync_scan_gate() {
     [ -n "$(git -C "$repo" rev-list --max-count=1 --branches --not --remotes=origin 2>/dev/null || true)" ] || return 0
   fi
   if ! command -v gitleaks >/dev/null 2>&1; then
-    [ "$marked" = 0 ] || die "not pushed: a commit here wasn't scanned for secrets, because gitleaks wasn't found. It is kept on this machine. Do: install gitleaks (brew install gitleaks), then run $WIKI_CMD sync again"
-    die "not pushed: nothing scans commits for secrets in $(tilde "$repo"), and gitleaks wasn't found to do it now. What you committed is kept on this machine. Do: install gitleaks (brew install gitleaks), then run $WIKI_CMD sync again"
+    [ "$marked" = 0 ] || die "not pushed: a commit here wasn't scanned for secrets, because gitleaks wasn't found. It is kept on this machine. $(gitleaks_fix), then run $WIKI_CMD sync again"
+    die "not pushed: nothing scans commits for secrets in $(tilde "$repo"), and gitleaks wasn't found to do it now. What you committed is kept on this machine. $(gitleaks_fix), then run $WIKI_CMD sync again"
   fi
   fail="not pushed: a commit that wasn't scanned holds what looks like a secret (above). Ask the user: the secret has to come out of that commit before anything is pushed. Never push it by hand"
   # Every commit that origin doesn't have yet, on any branch: the mark is the repository's,
@@ -7059,7 +7059,7 @@ sync_do() {
     # It is also written down, so no later sync pushes the commit before it has been scanned.
     case "$err" in
       *"this commit wasn't scanned for secrets"*)
-        echo "note: this commit wasn't scanned for secrets, because gitleaks wasn't found. Install it: brew install gitleaks"
+        echo "note: this commit wasn't scanned for secrets, because gitleaks wasn't found. $(gitleaks_fix)"
         : > "$(sync_unscanned "$repo")" 2>/dev/null || true
         ;;
     esac
@@ -8410,6 +8410,14 @@ hook_state() {
   fi
 }
 
+# gitleaks_fix: how to install gitleaks here, as the fix that ends a message. Homebrew's
+# command on macOS; elsewhere its releases page, which has a build for each system.
+# hooks/pre-commit says the same in its own words.
+gitleaks_fix() {
+  if [ "$(uname -s 2>/dev/null)" = Darwin ]; then printf 'Run: brew install gitleaks'
+  else printf 'Do: install gitleaks from https://github.com/gitleaks/gitleaks/releases'; fi
+}
+
 # install_hook <repo dir>: put the hook in place, or bring ours up to date. Leaves other hooks alone.
 install_hook() {
   local dir="$1" f
@@ -8438,7 +8446,7 @@ install_hook() {
   cp "$HOOK_SRC" "$f"
   chmod +x "$f"
   echo "hook:    secret scan on commits in $(tilde "$dir")"
-  command -v gitleaks >/dev/null 2>&1 || echo "note:    gitleaks isn't installed, so commits aren't scanned yet. Install it: brew install gitleaks"
+  command -v gitleaks >/dev/null 2>&1 || echo "note:    gitleaks isn't installed, so commits aren't scanned yet. $(gitleaks_fix)"
 }
 
 # wiki_repo <wiki root>: the repo a wiki's hook belongs in, if any: the wiki's own
@@ -8816,7 +8824,7 @@ EOF2
   done
   if collection_repo && [ -f "$WIKIS_DIR/WIKIS.md" ]; then
     case "$(hook_state "$WIKIS_DIR")" in
-      ours) command -v gitleaks >/dev/null 2>&1 || todo_add "secrets: commits aren't scanned, gitleaks isn't installed. Run: brew install gitleaks" ;;
+      ours) command -v gitleaks >/dev/null 2>&1 || todo_add "secrets: commits aren't scanned, gitleaks isn't installed. $(gitleaks_fix)" ;;
       none) todo_add "secrets: commits aren't scanned. Run: $WIKI_CMD upgrade --all" ;;
       *) todo_add "secrets: another pre-commit hook is in place, so commits aren't scanned. Do: $(hook_advice)" ;;
     esac
@@ -9989,11 +9997,23 @@ agy_manifest() {
 EOF2
 }
 
+# agy_installed: Antigravity is on this machine, not only Google's Gemini CLI, which keeps its
+# settings and its GEMINI.md in the same ~/.gemini. Antigravity's own: its folder there
+# (antigravity/, where its conversations are), its config/ (plugins and grants), or its agy
+# command on the PATH.
+agy_installed() {
+  [ -d "$AGY_HOME" ] || return 1
+  [ -d "$AGY_HOME/antigravity" ] || [ -d "$AGY_HOME/config" ] || command -v agy >/dev/null 2>&1
+}
+
+# gemini_cli_installed: Gemini CLI is on this machine too. It reads ~/.gemini/GEMINI.md as well.
+gemini_cli_installed() { command -v gemini >/dev/null 2>&1; }
+
 # agy_state: none (no Antigravity here), missing, old, or current. Without python3, hooks.json
 # isn't compared: agy_hooks can't make the text to compare it with.
 agy_unreadable() { first_unreadable "$AGY_DIR/plugin.json" "$AGY_DIR/rules/AGENTS.md" "$AGY_DIR/hooks.json" "$AGY_DIR/hooks/agy-hook.sh" "$AGY_DIR/hooks/reminders.py"; }
 agy_state() {
-  [ -d "$AGY_HOME" ] || { echo none; return 0; }
+  agy_installed || { echo none; return 0; }
   [ -z "$(agy_unreadable)" ] || { echo unreadable; return 0; }
   [ -f "$AGY_DIR/plugin.json" ] || { echo missing; return 0; }
   if [ "$(cat "$AGY_DIR/rules/AGENTS.md" 2>/dev/null)" = "$(agy_rule)" ] \
@@ -13199,7 +13219,12 @@ cmd_standup() {
   else
     standup_activity
   fi
-  cat "$out"
+  # The line for an agent isn't shown to a person at a terminal. A saved copy keeps it.
+  if for_a_person; then
+    sed 's/^\(Report format: [a-z]*\.\) Agents: write it up as rules\/journal\.md says\.$/\1/' "$out"
+  else
+    cat "$out"
+  fi
   if [ "$save" = yes ] || [ "$(journal_get save)" = yes ]; then
     mkdir -p "$JOURNAL_DIR"
     f="$JOURNAL_DIR/$today-activity.md"
@@ -13208,6 +13233,29 @@ cmd_standup() {
     echo "saved: $(tilde "$f")"
   fi
   rm -f "$out"
+}
+
+# standup_note_title <raw note>: what standup lists a note by. Its first `# ` heading with words
+# in it; a captured note often has none, so then its first line with a letter or a digit, as
+# session start shows a note: not the Captured: line capture adds, nor frontmatter. A long
+# line is cut at a space before 120 bytes. Nothing when there is neither. The compiled
+# helper's noteTitle does the same.
+standup_note_title() {
+  awk '
+    NR == 1 && $0 == "---" { fm = 1; next }
+    fm { if ($0 == "---") fm = 0; next }
+    h == "" && /^# / && length($0) > 2 { h = substr($0, 3) }
+    t == "" && /[A-Za-z0-9]/ && !/^Captured:/ { t = $0 }
+    END {
+      if (h != "") { print h; exit }
+      sub(/^[ \t]+/, "", t); sub(/[ \t\r]+$/, "", t)
+      if (length(t) > 120) {
+        c = substr(t, 1, 120)
+        for (i = 120; i > 1; i--) if (substr(c, i, 1) == " ") break
+        if (i > 1) t = substr(c, 1, i - 1) "..."
+      }
+      print t
+    }' "$1" 2>/dev/null || true
 }
 
 # standup_activity: the report's body, from cmd_standup's locals, written to $out. The
@@ -13317,7 +13365,7 @@ EOF2
       stamp="$(printf '%s' "$b" | sed -n 's/^\([0-9]\{4\}\)-\([0-9]\{2\}\)-\([0-9]\{2\}\)-\([0-9]\{6\}\).*/\1\2\3\4/p')"
       [ -n "$stamp" ] || stamp="$(printf '%s' "${b:0:10}" | tr -d '-')000000"
       if [[ ! "$stamp" < "$s_utc" ]] && [[ "$stamp" < "$e_utc" ]]; then
-        title="$(grep -m 1 '^# ' "$f" 2>/dev/null | sed 's/^# //' || true)"
+        title="$(standup_note_title "$f")"
         lines="$lines- ${b%.*}: ${title:-(no title)}"$'\n'
       fi
     done
@@ -16572,7 +16620,27 @@ completion_replaced() {
     }' "$1"
 }
 
-completion_profile() { case "$1" in zsh) printf '%s' "$HOME/.zshrc" ;; bash) printf '%s' "$HOME/.bashrc" ;; esac; }
+completion_profile() { case "$1" in zsh) printf '%s' "$HOME/.zshrc" ;; bash) bash_profile ;; esac; }
+
+# bash_profile: the one startup file bash gets llm-wiki's lines in, the PATH line `wiki link`
+# adds and the tab completion line, so both are read or neither. It is the file a new terminal's
+# bash reads: ~/.bash_profile on macOS, whose Terminal starts a login shell, and ~/.bashrc
+# elsewhere. A file that already holds one of the two lines is kept, so the other joins it.
+bash_profile() {
+  local f mine first second
+  if [ "$(uname -s 2>/dev/null)" = Darwin ]; then first="$HOME/.bash_profile"; second="$HOME/.bashrc"
+  else first="$HOME/.bashrc"; second="$HOME/.bash_profile"; fi
+  # shellcheck disable=SC2016
+  mine='export PATH="$HOME/.local/bin:$PATH"'
+  for f in "$first" "$second"; do
+    [ -f "$f" ] || continue
+    if grep -qxF -- "$mine" "$f" 2>/dev/null || grep -qF -- "$(completion_file bash)" "$f" 2>/dev/null; then
+      printf '%s' "$f"
+      return 0
+    fi
+  done
+  printf '%s' "$first"
+}
 
 # completion_line <shell>: the line the profile gets. The shell runs it, so the file's path is one
 # word for sh: in double quotes, as always, unless it holds a character they don't keep.
@@ -17153,8 +17221,11 @@ cmd_report() {
     || die_usage "--since takes lastworkday, yesterday, today, week, lastweek, a number of days like 7d, or a date that is in the calendar"
   echo "# Wiki report: $start to $today"
   echo
-  echo "Agents: write this up in the user's usual reply style, outcomes first, leading with Needs you if it has anything, each item with its fix. Don't paste the tables. If they prefer short replies, give Needs you and a line of totals, and offer the rest."
-  echo
+  # The line for an agent isn't shown to a person at a terminal.
+  if ! for_a_person; then
+    echo "Agents: write this up in the user's usual reply style, outcomes first, leading with Needs you if it has anything, each item with its fix. Don't paste the tables. If they prefer short replies, give Needs you and a line of totals, and offer the rest."
+    echo
+  fi
   echo "## Tokens (Claude Code)"
   echo
   REPORT_USAGE_FILE="$(mktemp)"; export REPORT_USAGE_FILE
@@ -17534,7 +17605,7 @@ link_offpath() {
 link_profile() {
   case "${SHELL##*/}" in
     zsh) printf '%s' "$HOME/.zshrc" ;;
-    bash) printf '%s' "$HOME/.bash_profile" ;;
+    bash) bash_profile ;;
   esac
 }
 
@@ -18365,7 +18436,9 @@ push_advice() {
       ;;
     *"Permission denied (publickey)"*)
       echo "$host didn't accept the key. It may not be added to your account there, or it has a passphrase"
-      echo "that isn't loaded. Load it once with: ssh-add --apple-use-keychain <key>"
+      # Only macOS's ssh-add keeps the passphrase in a keychain.
+      if [ "$(uname -s 2>/dev/null)" = Darwin ]; then echo "that isn't loaded. Load it once with: ssh-add --apple-use-keychain <key>"
+      else echo "that isn't loaded. Load it with: ssh-add <key>"; fi
       echo "If your normal SSH works for $host (ssh -T git@$host), answer - at the key question instead."
       ;;
     *"Host key verification failed"*)
@@ -19083,7 +19156,7 @@ EOF2
 # Antigravity: offer the llm-wiki plugin when Antigravity is installed, keep it
 # current, and retire the session line pasted into ~/.gemini/GEMINI.md before it.
 setup_antigravity() {
-  local state gm="$AGY_HOME/GEMINI.md" line out
+  local state gm="$AGY_HOME/GEMINI.md" line out def
   state="$(agy_state)"
   [ "$state" != none ] || return 0
   if [ "$state" = unreadable ]; then setup_unreadable "Antigravity" "$(agy_unreadable)"; return 0; fi
@@ -19120,7 +19193,13 @@ setup_antigravity() {
   line="$(grep -m 1 -F "knowledge wikis live in" "$gm" 2>/dev/null || true)"
   if [ -n "$line" ] && [ "$(agy_state)" = current ]; then
     ui_detail "$(tilde "$gm") still has the wiki line from before the plugin, so conversations would get it twice."
-    if ask_yn "Remove that line? The rest of the file stays." y; then
+    # Gemini CLI reads that file too, and has no plugin of llm-wiki's: the line may be all it has.
+    def=y
+    if gemini_cli_installed; then
+      def=n
+      ui_detail "Gemini CLI is on this machine too, and reads that file. Without the line, its sessions don't know about the wikis."
+    fi
+    if ask_yn "Remove that line? The rest of the file stays." "$def"; then
       # The backup is made beside the file written, and only when it is written.
       if out="$(remove_line "$gm" "$line" ".bak-$(date +%Y%m%d-%H%M%S)")"; then
         ui_item ok "removed (backup beside it)."
@@ -19530,6 +19609,10 @@ un_agent_shell() {
   return 1
 }
 
+# for_a_person: standard output is a person's terminal: a terminal, and not an agent's shell,
+# which can be a pseudo-terminal. A line written only for an agent is left out there.
+for_a_person() { [ -t 1 ] && ! un_agent_shell; }
+
 # un_collections: every collection's folder, one a line, each once. Never a failure: a list
 # that can't be read gives what is known, and un_collections_known says so.
 un_collections() {
@@ -19635,10 +19718,15 @@ un_links() {
 # un_profile_lines: "<file><TAB><line>" for each line setup added to a shell's startup file
 # to turn tab completion on: the whole line, as setup wrote it. That is completion_line's, or,
 # for a path that needs single quotes, the line in double quotes that setup wrote before.
+# Both of bash's files are looked in: versions before put the line in ~/.bashrc on macOS too.
 un_profile_lines() {
   local sh prof l old
-  for sh in zsh bash; do
-    prof="$(completion_profile "$sh")"
+  for sh in zsh bash bash_profile; do
+    case "$sh" in
+      bash) prof="$HOME/.bashrc" ;;
+      bash_profile) sh=bash; prof="$HOME/.bash_profile" ;;
+      *) prof="$(completion_profile "$sh")" ;;
+    esac
     [ -f "$prof" ] || continue
     l="$(completion_line "$sh")"
     old="$(completion_old_line "$sh")"
@@ -19791,7 +19879,7 @@ UNEOF
   if [ -f "$HOME/.claude/settings.json" ] && grep -qF -- "extraKnownMarketplaces" "$HOME/.claude/settings.json" 2>/dev/null && grep -qF -- "llm-wiki" "$HOME/.claude/settings.json" 2>/dev/null; then
     printf 'The auto-update setting for the llm-wiki marketplace, in ~/.claude/settings.json. Removing the plugin'"'"'s marketplace takes it away.\n'
   fi
-  for f in "$HOME/.zshrc" "$HOME/.bash_profile"; do
+  for f in "$HOME/.zshrc" "$HOME/.bash_profile" "$HOME/.bashrc"; do
     # shellcheck disable=SC2016
     if [ -f "$f" ] && grep -qxF -- 'export PATH="$HOME/.local/bin:$PATH"' "$f" 2>/dev/null; then
       printf 'The line that puts ~/.local/bin on your PATH, in %s. Other commands may need it.\n' "$(tilde "$f")"
@@ -20424,6 +20512,9 @@ EOF
       setup_welcome
       setup_plugin
       setup_collection
+      # Obsidian before git: the history question fits the answer. Wikis that are a vault an app
+      # such as Obsidian Sync carries need no git, and setup_git offers a history without it.
+      setup_obsidian
       setup_git
       setup_workflows
       setup_claude
@@ -20441,7 +20532,6 @@ EOF
       setup_completion
       setup_journal
       setup_helper
-      setup_obsidian
       setup_extensions
       ;;
   esac

@@ -4,8 +4,8 @@
 # file: run `scripts/helper.sh lock` after changing anything under cmd/ or internal/,
 # or scripts/helper.sh itself.
 toolchain go1.26.3
-source 5610c80c429b
-darwin-arm64 db15b15e165bae4b14cedaba90c6ecda870dc4296c391673a335e32a0780ef55
-darwin-amd64 ab6e1ee4b6f2caec03edaec7a06258da94bbcd0954b91e3ae427e79b1048c9f7
-linux-amd64 a2d3fa99fa996898ae6d38952c72847891de33dc08ba4fe02933f54f9abb7dd9
-linux-arm64 5cd38a4068479f1c49ec48089f70df078efc38e4c2ea2d91824628dc8f3187f6
+source 5f44a5bace1f
+darwin-arm64 719fb30400b9103602a8dccba8299217feaecfebd264bfcb0c285dc756977ff4
+darwin-amd64 3ee7dc8442618177067e53c6e14600ef4c9a6d06a7bd4be55633ad3e4a719545
+linux-amd64 1e6309ae42152ffc39c22753f885f4a06193d0c00479948c5d0a2101ef325fe5
+linux-arm64 02f04dd7670b93ea365d26be51ff346425640b9a3f0a33c7b8e5880e6aa721c5
