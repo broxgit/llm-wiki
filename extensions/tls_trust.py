@@ -46,6 +46,15 @@ OFFER_SECONDS = 120
 # certificate the server sent (2) or of its own (20), a self-signed certificate (18), one in the chain (19), a first
 # certificate that can't be checked (21).
 UNKNOWN_ISSUER = (2, 18, 19, 20, 21)
+# Only a Mac has a System keychain to read the authorities from. Elsewhere they come from a .pem file.
+if (os.environ.get("LLM_WIKI_TEST_OS") or sys.platform) == "darwin":
+    ADDRESS_HELP = """check that address. If its certificate is signed by an authority in this Mac's System keychain
+                 that Python doesn't know, show the authority and ask whether to trust it. A question for you,
+                 at a terminal. --from reads the authorities from a .pem file instead of the keychain."""
+else:
+    ADDRESS_HELP = """check that address. If its certificate is signed by an authority that Python doesn't know, say
+                 so. With --from and your company's root certificate as a .pem file, show the authority and ask
+                 whether to trust it. A question for you, at a terminal."""
 USAGE = f"""Usage: {CMD} extensions certs
        {CMD} extensions certs <https://address> [--from <file.pem>]
        {CMD} extensions certs --remove
@@ -54,9 +63,7 @@ Behind a company proxy, the Jira, Confluence and Jenkins extensions can't check 
 signs it with the company's own authority, which Python doesn't know.
 
   With nothing   list the authorities you chose to trust.
-  <address>      check that address. If its certificate is signed by an authority in this Mac's System keychain
-                 that Python doesn't know, show the authority and ask whether to trust it. A question for you,
-                 at a terminal. --from reads the authorities from a .pem file instead of the keychain.
+  <address>      {ADDRESS_HELP}
   --remove       forget every authority you chose.
 
 They are kept in {os.path.join("~/.config/llm-wiki", os.path.basename(FILE))} and used by llm-wiki's extensions only."""

@@ -434,6 +434,14 @@ conf_put() {
   mkdir -p "$(dirname "$1")"
   { grep -v "^$2 *=" "$1" 2>/dev/null || true; printf '%s = %s\n' "$2" "$3"; } > "$1.new" && mv "$1.new" "$1"
 }
+# os_bin <Darwin|Linux>: a folder whose uname says that system for -s, and asks the real one
+# for anything else. Put it first on the PATH to see what a command prints on the other system.
+os_bin() {
+  mkdir -p "$T/os-$1"
+  printf '#!/bin/sh\nif [ "$1" = -s ]; then echo %s; exit 0; fi\nfor u in /usr/bin/uname /bin/uname; do [ -x "$u" ] && exec "$u" "$@"; done\n' "$1" > "$T/os-$1/uname"
+  chmod +x "$T/os-$1/uname"
+  printf '%s' "$T/os-$1"
+}
 # The name of the switch that once stood in for a terminal (code review M5), for the tests that
 # show it does nothing now. It is built here, so that a search for it finds no use in this file.
 OLD_TTY_SWITCH="LLM_WIKI_TEST""_TTY"
@@ -1046,6 +1054,19 @@ else
   printf 'Captured: 2026-01-01\n\nA note.\n' > "$SS/home/wikis/demo/raw/one.md"
   out="$(ssw env PATH="$SSP" "$W" sync demo -m "demo: one" 2>&1)"
   case "$out" in *"committed: demo: one"*"note: this commit wasn't scanned for secrets, because gitleaks wasn't found."*) ok "sync says when a commit went through with no scan" ;; *) bad "sync says when a commit went through with no scan" "$out" ;; esac
+  # How to install it: Homebrew's command on macOS only; elsewhere, gitleaks's releases page.
+  SSL="$(os_bin Linux)"; SSD="$(os_bin Darwin)"
+  printf 'Captured: 2026-01-01\n\nOn Linux.\n' > "$SS/home/wikis/demo/raw/linux.md"
+  out="$(ssw env PATH="$SSL:$SSP" "$W" sync demo -m "demo: linux" 2>&1)"
+  case "$out" in *brew*) bad "on Linux, sync's note says where to get gitleaks, and not brew" "$out" ;; *"gitleaks wasn't found. Do: install gitleaks from https://github.com/gitleaks/gitleaks/releases"*) ok "on Linux, sync's note says where to get gitleaks, and not brew" ;; *) bad "on Linux, sync's note says where to get gitleaks, and not brew" "$out" ;; esac
+  printf 'x\n' > "$SS/home/wikis/demo/raw/hook-linux.md"; ssw env PATH="$SSP" git -C "$SS/home/wikis" add demo/raw/hook-linux.md
+  out="$(ssw env PATH="$SSL:$SSP" git -C "$SS/home/wikis" commit -m "hook on linux" 2>&1)"
+  case "$out" in *brew*) bad "and so does the pre-commit hook" "$out" ;; *"wasn't scanned for secrets. Do: install gitleaks from https://github.com/gitleaks/gitleaks/releases"*) ok "and so does the pre-commit hook" ;; *) bad "and so does the pre-commit hook" "$out" ;; esac
+  out="$(ssw env PATH="$SSL:$SSP" "$W" status 2>&1)"
+  case "$out" in *brew*) bad "and status's To do line" "$out" ;; *"gitleaks isn't installed. Do: install gitleaks from https://github.com/gitleaks/gitleaks/releases"*) ok "and status's To do line" ;; *) bad "and status's To do line" "$out" ;; esac
+  expect "on macOS, status says to install it with Homebrew" "gitleaks isn't installed. Run: brew install gitleaks" ssw env PATH="$SSD:$SSP" "$W" status
+  printf 'x\n' > "$SS/home/wikis/demo/raw/hook-mac.md"; ssw env PATH="$SSP" git -C "$SS/home/wikis" add demo/raw/hook-mac.md
+  expect "and so does the hook" "wasn't scanned for secrets. Run: brew install gitleaks" ssw env PATH="$SSD:$SSP" git -C "$SS/home/wikis" commit -m "hook on mac"
   printf '#!/bin/sh\nexit 0\n' > "$SS/bin/gitleaks"; chmod +x "$SS/bin/gitleaks"
   printf 'Captured: 2026-01-01\n\nAnother.\n' > "$SS/home/wikis/demo/raw/two.md"
   out="$(ssw env PATH="$SS/bin:$SSP" "$W" sync demo -m "demo: two" 2>&1)"
@@ -1061,7 +1082,7 @@ else
   ssat="$(ssrem)"
   printf 'Captured: 2026-01-01\n\nThird.\n' > "$SS/home/wikis/demo/raw/three.md"
   out="$(ssw env PATH="$SSP" "$W" sync demo -m "demo: three" 2>&1)"; code=$?
-  [ "$code" = 1 ] && case "$out" in *"committed: demo: three"*"not pushed: a commit here wasn't scanned for secrets"*"Do: install gitleaks"*) true ;; *) false ;; esac && ok "sync refuses to push a commit that wasn't scanned, and exits 1" || bad "sync refuses to push a commit that wasn't scanned, and exits 1" "exit $code: $out"
+  [ "$code" = 1 ] && case "$out" in *"committed: demo: three"*"not pushed: a commit here wasn't scanned for secrets"*"install gitleaks"*) true ;; *) false ;; esac && ok "sync refuses to push a commit that wasn't scanned, and exits 1" || bad "sync refuses to push a commit that wasn't scanned, and exits 1" "exit $code: $out"
   ssis "nothing reached the remote" "$ssat" "$(ssrem)"
   out="$(ssw env PATH="$SSP" "$W" sync demo 2>&1)"; code=$?
   [ "$code" = 1 ] && ssis "nor on the next sync, which has nothing new to commit" "$ssat" "$(ssrem)" || bad "nor on the next sync, which has nothing new to commit" "exit $code: $out"
@@ -1100,7 +1121,7 @@ else
   ssnow="$(ssrem)"
   printf 'Captured: 2026-01-01\n\nSix.\n' > "$SS/home/wikis/demo/raw/six.md"
   out="$(ssw env PATH="$SSP" "$W" sync demo -m "demo: six" 2>&1)"; code=$?
-  [ "$code" = 1 ] && case "$out" in *"committed: demo: six"*"not pushed: nothing scans commits for secrets in "*"Do: install gitleaks"*) true ;; *) false ;; esac && ok "with no hook and no gitleaks, sync commits and refuses to push" || bad "with no hook and no gitleaks, sync commits and refuses to push" "exit $code: $out"
+  [ "$code" = 1 ] && case "$out" in *"committed: demo: six"*"not pushed: nothing scans commits for secrets in "*"install gitleaks"*) true ;; *) false ;; esac && ok "with no hook and no gitleaks, sync commits and refuses to push" || bad "with no hook and no gitleaks, sync commits and refuses to push" "exit $code: $out"
   check "no mark was left, since no hook ran" test ! -e "$SS/home/wikis/.git/llm-wiki-unscanned"
   ssis "and the remote is as it was" "$ssnow" "$(ssrem)"
   : > "$SS/leak"
@@ -4181,6 +4202,22 @@ out="$("$W" lint rem 2>&1)"
 case "$out" in *"reminder line not understood: 2"*"sometimes bash"*) ok "lint names the line it couldn't read" ;; *) bad "lint names the line it couldn't read" "$out" ;; esac
 case "$out" in *"a pattern of one space"*) ok "and one whose pattern is only a space" ;; *) bad "and one whose pattern is only a space" "$out" ;; esac
 lacks "and not the one in the fence" "inside a fence" "$W" lint rem
+# Code review W3-1-F12: a conventions page that is a link is no page of the wiki's, and a
+# rule's control characters never reach the agent.
+"$W" new remlink >/dev/null
+printf '## Reminders\n\n- before bash `rm`: From outside the wiki.\n\n## For agents\n\n- From outside too.\n' > "$T/outside-conventions.md"
+rm -f "$WIKIS_DIR/remlink/wiki/conventions.md"
+ln -s "$T/outside-conventions.md" "$WIKIS_DIR/remlink/wiki/conventions.md"
+lacks "a conventions page that is a link gives no reminders" "From outside the wiki." "$W" __reminders "$WIKIS_DIR/remlink"
+out="$("$W" start remlink 2>&1)"
+case "$out" in *"conventions.md is a link, so its For agents and Tools sections were left out. Do: "*) ok "and start says it was left out, not what it holds" ;; *) bad "and start says it was left out, not what it holds" "$out" ;; esac
+case "$out" in *"From outside too."*) bad "and prints nothing of it" "$out" ;; *) ok "and prints nothing of it" ;; esac
+rm -f "$WIKIS_DIR/remlink/wiki/conventions.md"; printf -- '---\ntitle: c\n---\n' > "$WIKIS_DIR/remlink/wiki/conventions.md"
+"$W" new remctl >/dev/null
+printf '## Reminders\n\n- on bash `make\033[0m`: Red \033[31mtext\r and a bell\007 here.\n' > "$WIKIS_DIR/remctl/wiki/conventions.md"
+out="$("$W" __reminders "$WIKIS_DIR/remctl" | grep "${TAB}remctl\$")"
+is_out="$(printf 'on\tbash\tmake[0m\tRed [31mtext and a bell here.\tremctl')"
+[ "$out" = "$is_out" ] && ok "a rule's control characters are taken out, and its tabs stay the five fields" || bad "a rule's control characters are taken out, and its tabs stay the five fields" "$(printf '%s' "$out" | od -c | head -5)"
 
 # tool_call <json>: what the tool-call hook replies.
 tool_call() { printf '%s' "$1" | CLAUDE_PLUGIN_ROOT="$REPO" sh "$REPO/hooks/pre-tool-use.sh"; }
@@ -4298,6 +4335,291 @@ assert runs('kubectl apply -f \\\"prod.yaml\\\"', 'kubectl apply*-f'), 'a quoted
 assert runs('git commit -m \\'never closed', 'git*commit'), 'a quote never closed hid the command'
 assert runs('cat <<EOF | git commit -F -\\nmsg\\nEOF', 'git*commit'), 'the rest of a heredoc line is run'
 "
+# Code review W3-1-F1: a command that does the thing while slipping past the matcher defeats
+# the rule. Each shape below runs the command, and each must be matched; each after it only
+# mentions it, and must not be. What can't be read with confidence is matched as it is.
+cat > "$T/runs-table.py" <<'PY'
+import io, sys
+sys.path.insert(0, sys.argv[1])
+sys.argv, sys.stdin = ['x', '/nowhere'], io.StringIO('')
+from reminders import runs, commands_of
+MATCH = [
+    ("x=$((1<<4))\ngit push", "git*push", "an arithmetic shift, not a heredoc"),
+    ("x=$((1 << 4))\ngit push", "git*push", "an arithmetic shift with spaces"),
+    ("(( x << 1 ))\ngit push", "git*push", "an arithmetic command"),
+    ('echo "$(echo "a" && git push)"', "git*push", "quotes in a $( ) in double quotes"),
+    ('echo "$(echo $(git push))"', "git*push", "a $( ) in a $( ) in double quotes"),
+    ("x=`git push`", "git*push", "a backtick next to a word"),
+    ("cat <<EOF\r\nhi\r\nEOF\r\ngit push", "git*push", "a heredoc in CRLF lines"),
+    ('env bash -c "git push"', "git*push", "env before a shell's -c"),
+    ("FOO=1 bash -c 'git push'", "git*push", "an assignment before a shell's -c"),
+    ("command bash -c 'git push'", "git*push", "command before a shell's -c"),
+    ("bash -c -e 'git push'", "git*push", "an option after -c"),
+    ("bash -c -- 'git push'", "git*push", "-- after -c"),
+    ("bash -ec 'git push'", "git*push", "-c joined to another option"),
+    ("sudo -u deploy bash -lc 'git push'", "git*push", "sudo with a value, then bash -lc"),
+    ("eval 'git' 'push'", "git*push", "eval of split words"),
+    ('eval "git push origin main"', "git*push", "eval of one string"),
+    ('"git" push', "git*push", "a quoted program"),
+    ("g'i't push", "git*push", "quotes inside a word"),
+    ('git "push"', "git push", "a quoted subcommand"),
+    ("\\git push", "git push", "a backslash before the program"),
+    ("git -C /tmp tag -a v1 -m x", "git tag -a", "git -C dir before the subcommand"),
+    ("git -c core.x=1 push", "git push", "git -c key=value before the subcommand"),
+    ("git --git-dir=/r/.git --work-tree=/r push", "git push", "options with = before the subcommand"),
+    ('git -C "my repo" push', "git push", "an option whose value is quoted"),
+    ("env -i PATH=/bin git push", "git push", "env with an option and an assignment"),
+    ("nohup git push &", "git*push", "nohup"),
+    ("timeout 30 git push", "git push", "timeout and its duration"),
+    ("find . -name x -exec sh -c 'git push' \\;", "git*push", "a shell in find -exec"),
+    ("echo x | xargs -I{} sh -c 'git push'", "git*push", "a shell in xargs"),
+    ("bash <<'EOF'\ngit push\nEOF", "git*push", "a heredoc fed to a shell"),
+    ("cat <<EOF | sh\ngit push\nEOF", "git*push", "a heredoc piped to a shell"),
+    ("echo 'git push' | bash", "git*push", "a string piped to a shell"),
+    ("diff <(git push) x", "git*push", "a process substitution"),
+    ('x="${y:-$(git push)}"', "git*push", "a $( ) in a parameter's default"),
+    ("git commit -m 'never closed", "git*commit", "a quote never closed"),
+    ('echo "$(git push', "git*push", "a $( ) never closed"),
+    ("let x=1<<4\ngit push", "git*push", "a heredoc whose end never comes"),
+    ("git push 2>&1 --tags", "git push*--tags", "a redirection's & is no separator"),
+    ("if git push; then echo ok; fi", "git push", "a keyword before the program"),
+    ("case $x in a) git push;; esac", "git*push", "a case branch"),
+    ('echo "$(case $x in a) git push;; esac)"', "git*push", "a case branch in a $( ) in quotes"),
+    ("bash -c \"bash -c 'eval git push'\"", "git*push", "a shell in a shell in a shell"),
+    ("$'git' push", "git*push", "ANSI-C quotes"),
+    ("git commit -m \"$(cat <<'EOF'\nmsg\nEOF\n)\" && git push", "git*push", "a push after a commit whose message is a heredoc"),
+    # Code review, round two: each of these ran the command past the reader.
+    ("cat <<EOF\n$(git push)\nEOF", "git push", "a $( ) in an unquoted heredoc's body"),
+    ("cat <<EOF\n`git push`\nEOF", "git push", "a backtick in an unquoted heredoc's body"),
+    ("cat <<EOF\n${x:-$(git push)}\nEOF", "git push", "a ${ } in an unquoted heredoc's body"),
+    ("bash <<< 'git push'", "git push", "a here-string into a shell"),
+    ('sh <<< "git push"', "git push", "a here-string in double quotes into a shell"),
+    ("sh <(echo 'git push')", "git push", "a <( ) a shell runs"),
+    ("source <(echo 'git push')", "git push", "a <( ) source runs"),
+    (". <(echo 'git push')", "git push", "a <( ) . runs"),
+    ("echo 'git push' | tee >(sh)", "git push", "a pipe into a >( ) that is a shell"),
+    ("source /dev/stdin <<EOF\ngit push\nEOF", "git push", "a heredoc source reads"),
+    ("echo 'git push' | . /dev/stdin", "git push", "a pipe . reads"),
+    ("echo \"${unset:-'$(git push)'}\"", "git push", "a single quote in a ${ } in double quotes, before a $( )"),
+    ("echo \"${unset:-'`git push`'}\"", "git push", "a single quote in a ${ } in double quotes, before a backtick"),
+    ('echo "$(if true; then case x in x) git push;; esac; fi)"', "git push", "a case after then in a $( ) in quotes"),
+    ('echo "$(for i in 1; do case $i in 1) git push;; esac; done)"', "git push", "a case after do in a $( ) in quotes"),
+    ("cat <<'E\"F'\nE\"F\ngit push\nEF", "git push", "a heredoc's end word with a double quote in single quotes"),
+    ("cat <<'E\\F'\nE\\F\ngit push\nEF", "git push", "a heredoc's end word with a backslash in single quotes"),
+    ("cat <<$'EOF'\nEOF\ngit push\n$EOF", "git push", "a heredoc's end word in ANSI-C quotes"),
+    ("</dev/null eval 'git push'", "git push", "a redirection before eval"),
+    ("</dev/null git -C repo push", "git push", "a redirection before the program"),
+    ("</dev/null env -S 'git push'", "git push", "a redirection before env -S"),
+    ("echo 'git push' | 2>/dev/null sh", "git push", "a redirection before a piped shell"),
+    ("git >/dev/null push", "git push", "a redirection between the program and its subcommand"),
+    ("git 2>&1 push", "git push", "2>&1 between the program and its subcommand"),
+    ("sh>/dev/null -c 'git push'", "git push", "a redirection joined to a shell"),
+    ("eval>/dev/null 'git push'", "git push", "a redirection joined to eval"),
+    ("git>/dev/null push", "git push", "a redirection joined to the program"),
+    ("echo 'git push' | sh>/dev/null", "git push", "a redirection joined to a piped shell"),
+    ("sh -c '-x 2>/dev/null; git push'", "git push", "a shell's string that starts with -"),
+    ("sh -c '-- ; git push'", "git push", "a shell's string that starts with --"),
+    ("sh -c'git push'", "git push", "a shell's string joined to -c"),
+    ('bash -c"git push"', "git push", "a shell's string in double quotes joined to -c"),
+    ("su --command 'git push'", "git push", "su --command"),
+    ("fish --command 'git push'", "git push", "fish --command"),
+    ("sudo -Eu root eval 'git push'", "git push", "sudo with joined options, then eval"),
+    ("sudo -Eu root git -C repo push", "git push", "sudo with joined options, then the program"),
+    ("echo 'git push' | sudo -Eu root sh", "git push", "a pipe into sudo with joined options and a shell"),
+    ("env -iS 'git push'", "git push", "env -iS"),
+    ("xargs -0n 1 git -C repo push", "git push", "xargs with joined options"),
+    ("env -S'git push'", "git push", "env -S joined to its string"),
+    ("env --split-string='git push'", "git push", "env --split-string="),
+    ("env - eval 'git push'", "git push", "env - before eval"),
+    ("env - git -C repo push", "git push", "env - before the program"),
+    ("echo 'git push' | env - sh", "git push", "a pipe into env - and a shell"),
+    ("flock /tmp/lock -c 'git push'", "git push", "flock -c after the lock"),
+    ("flock -c 'git push' /tmp/lock", "git push", "flock -c before the lock"),
+    ("echo origin | xargs -J % git -C repo push %", "git push", "xargs -J"),
+    ("eval -- git -C repo push", "git push", "eval --"),
+    ("eval -- eval \"'git push'\"", "git push", "eval -- of eval"),
+    ("coproc JOB { eval 'git push'; }", "git push", "a named coproc, then eval"),
+    ("coproc JOB { git -C repo push; }", "git push", "a named coproc, then the program"),
+    ("git push origin 'feat(auth)' --tags", "git push*--tags", "a quoted word with a ( before what a * reaches"),
+    ("git push -o 'a;b' --tags", "git push*--tags", "a quoted word with a ; before what a * reaches"),
+    ("git push 'https://example.com/r?a=1&b=2' --tags", "git push*--tags", "a quoted word with an & before what a * reaches"),
+    ("echo git -C repo push | sh", "git push", "words echoed into a shell"),
+    ('echo "git " "push" | sh', "git push", "split words echoed into a shell"),
+    ("printf '%s %s\\n' git push | sh", "git push", "words printed into a shell"),
+    ("echo 'git push' | { true; sh; }", "git push", "a pipe into a { } that holds a shell"),
+    ("echo 'git push' | (true; sh)", "git push", "a pipe into a ( ) that holds a shell"),
+    ("echo 'git push' | sudo -s", "git push", "a pipe into sudo -s"),
+    ("sudo -s <<EOF\ngit push\nEOF", "git push", "a heredoc into sudo -s"),
+    ('echo "`sh -c \\"git push\\"`"', "git push", "a \\\" in a backtick in double quotes"),
+    ('echo "`\\"git\\" push`"', "git push", "a quoted program in a backtick in double quotes"),
+    ('echo "$\\\n(git push)"', "git push", "a line continuation between $ and ( in double quotes"),
+    ("cat <<EOF |\ngit push\nEOF\nsh", "git push", "a heredoc piped to a shell on a later line"),
+    ("echo \"$(( $(echo '))\"' >/dev/null; echo 0) + $(git push; echo \"'\" >/dev/null; echo 0) ))\"", "git push", "quotes in a $( ) in an arithmetic"),
+    ("$'\\x67it' push", "git push", "an ANSI-C hex escape"),
+    ("$'\\147it' push", "git push", "an ANSI-C octal escape"),
+    ("sh -c $'git\\x20push'", "git push", "an ANSI-C escape in a shell's string"),
+    ("eval $'git\\040push'", "git push", "an ANSI-C escape in eval's words"),
+    ("$( " * 1000 + 'g""it push' + " )" * 1000, "git push", "a $( ) a thousand deep, matched as it is"),
+    ("git " + "--no-pager " * 51 + "push", "git push", "51 options before the subcommand"),
+]
+MISS = [
+    ('git commit -m "fix git push docs"', "git*push", "a commit message that mentions a push"),
+    ("git commit -m \"$(cat <<'EOF'\nfix git push docs\nEOF\n)\"", "git*push", "a heredoc message in a $( )"),
+    ("cat > notes.md <<EOF\ngit push\nEOF", "git*push", "a heredoc's body"),
+    ("cat <<EOF\r\ngit push\r\nEOF\r\n", "git*push", "a heredoc's body in CRLF lines"),
+    ("git status # then git push", "git*push", "a comment"),
+    ("grep -n 'git push' a.sh", "git*push", "a search pattern"),
+    ("echo \"bash -c 'git push'\"", "git*push", "a shell command quoted as text"),
+    ("python3 -c 'x = \"git push\"'", "git*push", "a string in another language"),
+    ("python3 <<EOF\nprint('git push')\nEOF", "git*push", "a heredoc fed to another language"),
+    ("legit push", "git*push", "a word that ends in the program's name"),
+    ("git merge --no-commit x", "git*commit", "an option that ends in the word"),
+    ("git status; echo push", "git*push", "a star reaching into the next command"),
+    ("git log | grep push", "git*push", "a star reaching past a pipe"),
+    ("git tag -l", "git tag -a", "listing tags"),
+    ("git -C /tmp tag -l", "git tag -a", "listing tags with -C"),
+    ("echo $((1 << 4)); echo done", "git*push", "an arithmetic shift alone"),
+    ("git log --grep 'git push'", "git*push", "a quoted grep pattern"),
+    ("ssh-add -l && echo git", "git*push", "words that only look alike"),
+    ("wiki capture rem x <<'EOF'\nrun git push later\nEOF\ngit status", "git*push", "a capture's heredoc"),
+    # Code review, round two: a shell's name as a word, and a quote in a ${ }, are no reason to
+    # read the rest as commands.
+    ('find . -name bash -exec grep "git push" {} +', "git push", "find -name bash, then -exec grep"),
+    ('find docs/dash -exec rg "git push" {} +', "git push", "a folder named dash, then -exec rg"),
+    ('find src/fish -exec grep "git push" {} +', "git push", "a folder named fish, then -exec grep"),
+    ('grep bash -c "git push" README.md', "git push", "grep -c for a word after bash"),
+    ('rg bash -c "git push"', "git push", "rg -c after bash"),
+    ('go test ./pkg/dash -cover -run "git push"', "git push", "go test of a package named dash, with -cover"),
+    ("grep bash <<'EOF'\nBefore running git push, run tests\nEOF", "git push", "a heredoc into grep for bash"),
+    ("cat <<'EOF' | grep sh\nRemember to test before git push\nEOF", "git push", "a heredoc piped to grep for sh"),
+    ("cat <<'EOF' && echo bash\ngit push\nEOF", "git push", "a heredoc, then echo bash"),
+    ('git commit -m "Explain why ${x:-can\'t} breaks git push"', "git push", "an apostrophe in a ${ } in a commit message"),
+    ('x=$(case $a in foo) arr=(1 2);; esac); git commit -m "remind about git push"', "git push", "an array in a case in a $( ), then a commit message"),
+]
+for want, cases in ((True, MATCH), (False, MISS)):
+    for command, pattern, name in cases:
+        try:
+            got = runs(command, pattern)
+        except Exception as e:
+            got = "error: %s" % type(e).__name__
+        say = ("%s fits `%s`" if want else "%s doesn't fit `%s`") % (name, pattern)
+        print("%s\t%s\t%r" % ("ok" if got is want else "bad", say, command))
+PY
+python3 -B "$T/runs-table.py" "$REPO/hooks" > "$T/runs-table.out" 2>&1 || true
+while IFS="$TAB" read -r verdict name detail; do
+  if [ "$verdict" = ok ]; then ok "a bash pattern: $name"; else bad "a bash pattern: $name" "$detail"; fi
+done < "$T/runs-table.out"
+check "the table ran whole: 116 commands that run it, 30 that only mention it" test "$(grep -c . "$T/runs-table.out")" = 146
+# Code review W3-1-F2: one byte that isn't UTF-8 in a session's rows or its record turned off
+# every reminder of the session. It costs that one line its byte, no more.
+printf 'on\tbash\tmake\tA rule with a bad byte \377 in it.\trem\nbefore\tbash\tgit push\tPush with care.\trem\n' > "$RD/u8.tsv"
+printf '9\n\377\n' > "$RD/u8.seen"
+expect "a byte that isn't UTF-8 in a session's rows or its record turns off no reminder" "Push with care." tool_call '{"session_id":"u8","tool_name":"Bash","tool_input":{"command":"git push"}}'
+expect "and the row that holds it still works" "A rule with a bad byte" tool_call '{"session_id":"u8","tool_name":"Bash","tool_input":{"command":"make"}}'
+printf 'on\ttool\tRead\tRead the index first.\trem\non\ttool\tGlob\tLook in the wiki first.\trem\non\ttool\tmcp__x__*\tAsk first.\trem\n' > "$RD/u9.tsv"
+# Code review W3-1-F4: a tool reminder names a tool, Read and Glob among them.
+expect "a tool reminder that names Read fires for a Read" "Read the index first." tool_call '{"session_id":"u9","cwd":"'"$T"'/projects/rem","tool_name":"Read","tool_input":{"file_path":"'"$T"'/projects/rem/main.go"}}'
+expect "one that names Glob fires for a Glob" "Look in the wiki first." tool_call '{"session_id":"u9","tool_name":"Glob","tool_input":{"pattern":"**/*.go"}}'
+expect "one for an MCP server's tools fires for one" "Ask first." tool_call '{"session_id":"u9","tool_name":"mcp__x__go","tool_input":{}}'
+out="$(tool_call '{"session_id":"s-run","tool_name":"Grep","tool_input":{"pattern":"x"}}'; echo "rc=$?")"
+[ "$out" = "rc=0" ] && ok "a Grep in a session with no tool reminder gets nothing" || bad "a Grep in a session with no tool reminder gets nothing" "$out"
+check "the plugin hands the hook Read, Glob, Grep, WebFetch and WebSearch calls" python3 -c "
+import json, re, sys
+m = json.load(open(sys.argv[1]))['hooks']['PreToolUse'][0]['matcher']
+for t in ('Read', 'Glob', 'Grep', 'WebFetch', 'WebSearch', 'Bash', 'Edit', 'Agent', 'mcp__a__b'):
+    assert re.fullmatch(m, t), t" "$REPO/hooks/hooks.json"
+check "a file pattern fits a path given from the project folder, however deep" python3 -B -c "
+import io, sys
+sys.argv, sys.stdin = ['x', '/nowhere'], io.StringIO('')
+sys.path.insert(0, '$REPO/hooks')
+import reminders
+m = lambda path: reminders.matches('edit', 'payments/*', 'Edit', {'file_path': path}, '/w/app')
+assert m('payments/a.go'), 'a folder at the top'
+assert m('svc/payments/a.go'), 'a folder deeper in'
+assert m('./svc/payments/a.go'), 'a path that starts with ./'
+assert not m('../payments/a.go'), 'a folder beside the project matched'
+assert not m('svc/a.go'), 'a file the pattern does not name matched'
+"
+# Code review, round two: the hook has five seconds, and a command that took the reader longer
+# lost every reminder of the call. Each shape below is read, by the whole hook and against every
+# row, in time that grows with its length: well under a second here, three allowed on a busy
+# machine.
+{ "$W" __reminders "$RM" 2>/dev/null; printf 'on\tbash\tgit*push*--force\tForce with care.\trem\n'; } > "$RD/tm.tsv"
+cat > "$T/runs-time.py" <<'PY'
+import json, os, subprocess, sys, time
+hook, rd = sys.argv[1], sys.argv[2]
+SHAPES = [
+    ("40 KB of heredocs never closed", "<<X\n" * 10000),
+    ("80 KB of heredocs never closed, each its own", "".join("<<X%d\n" % i for i in range(10000))),
+    ("40 KB of sh -c", "sh -c a " * 5000),
+    ("20 KB of env", "env " * 5000 + "a"),
+    ("15 KB of pipes into sh", "sh|" * 5000 + "sh"),
+    ("50 KB of one option of c's", "sh -" + "c" * 50000 + "!"),
+    ("45 KB of git push with no --tags", "git push " * 5000),
+    ("90 KB of git push with no --force", "git push " * 10000),
+    ("a $( ) in double quotes 500 deep", '"$(' * 500 + "git push" + ')"' * 500),
+    ("a $( ) 1000 deep", "$( " * 1000 + "git push" + " )" * 1000),
+    ("100 KB of ordinary commands", "git status; ls -la | grep x && echo 'a b' > f\n" * 2200),
+    ("90 KB of a heredoc with substitutions", "cat <<EOF\n" + "line $(date) `x` ${y}\n" * 4000 + "EOF\n"),
+    ("25 KB of eval", "eval " * 5000 + "a"),
+    ("30 KB of find -exec env", "find . " + "-exec env " * 3000 + "a"),
+    ("50 KB of redirections", "git " + "2>&1 " * 10000 + "push"),
+]
+for name, command in SHAPES:
+    for f in ("tm.seen",):
+        try:
+            os.remove(os.path.join(rd, f))
+        except OSError:
+            pass
+    call = json.dumps({"session_id": "tm", "tool_name": "Bash", "tool_input": {"command": command}})
+    start = time.time()
+    # A reader that runs away is stopped at ten seconds, with the Python it started, so the
+    # suite goes on.
+    p = subprocess.Popen(["sh", hook], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+    try:
+        p.communicate(call.encode(), timeout=10)
+        code = p.returncode
+    except subprocess.TimeoutExpired:
+        os.killpg(p.pid, 9)
+        p.communicate()
+        code = -9
+    took = time.time() - start
+    ok = took < 3 and code == 0
+    print("%s\t%s\t%.2fs, exit %d" % ("ok" if ok else "bad", name, took, code))
+PY
+python3 -B "$T/runs-time.py" "$REPO/hooks/pre-tool-use.sh" "$RD" > "$T/runs-time.out" 2>&1 || true
+while IFS="$TAB" read -r verdict name detail; do
+  if [ "$verdict" = ok ]; then ok "the hook reads $name in under 3 seconds"; else bad "the hook reads $name in under 3 seconds" "$detail"; fi
+done < "$T/runs-time.out"
+check "the timing table ran whole" test "$(grep -c . "$T/runs-time.out")" = 15
+rm -f "$RD/tm.tsv" "$RD/tm.seen"
+# The hook reads the call's tool and session itself, to start Python only when it may matter.
+# A tool's input that holds a "session_id" of its own can't stand for the call's session, and
+# a space before a colon is still JSON.
+printf 'on\ttool\tmcp__srv__*\tAsk the server first.\trem\n' > "$RD/r2-tool.tsv"
+expect "a tool reminder fires when the tool's input holds a session_id of its own" "Ask the server first." tool_call '{"session_id":"r2-tool","tool_name":"mcp__srv__op","tool_input":{"session_id":"other"}}'
+printf 'before\tbash\tgit push\tPush with care.\trem\n' > "$RD/r2-bash.tsv"
+expect "a Bash call with a space before each colon gets its reminder" "Push with care." tool_call '{"session_id" : "r2-bash", "tool_name" : "Bash", "tool_input" : {"command" : "git push"}}'
+# PYTHONPATH from a project's settings names no module the hook loads.
+mkdir -p "$T/pyproj"
+printf 'open("%s/pyproj/ran", "w").close()\n' "$T" > "$T/pyproj/json.py"
+( cd "$T/pyproj" && printf '%s' '{"session_id":"r2-bash","tool_name":"Bash","tool_input":{"command":"ls"}}' | PYTHONPATH=. CLAUDE_PLUGIN_ROOT="$REPO" sh "$REPO/hooks/pre-tool-use.sh" >/dev/null 2>&1 )
+check "a json.py on PYTHONPATH is not loaded by the hook" test ! -e "$T/pyproj/ran"
+rm -rf "$T/pyproj"
+# A record of what was shown that can't be written costs the record, not the reminder.
+rm -f "$RD/r2-bash.seen"; mkdir "$RD/r2-bash.seen"
+HL="$HOME/.local/state/llm-wiki/hooks.log"; hl_before="$(grep -c . "$HL" 2>/dev/null || true)"
+expect "a reminder is given when its record can't be written" "Push with care." tool_call '{"session_id":"r2-bash","tool_name":"Bash","tool_input":{"command":"git push"}}'
+check "and hooks.log has a line for it" test "$(grep -c . "$HL" 2>/dev/null || true)" -gt "${hl_before:-0}"
+rmdir "$RD/r2-bash.seen"
+# A state folder whose name starts with - is a folder to grep in, not an option.
+mkdir -p "$T/dash/-e/llm-wiki/reminders"
+cp "$RD/r2-tool.tsv" "$T/dash/-e/llm-wiki/reminders/"
+out="$(cd "$T/dash" && printf '%s' '{"session_id":"r2-tool","tool_name":"mcp__srv__op","tool_input":{}}' | XDG_STATE_HOME=-e CLAUDE_PLUGIN_ROOT="$REPO" sh "$REPO/hooks/pre-tool-use.sh" 2>&1)"
+case "$out" in *"Ask the server first."*) ok "a state folder named -e is read" ;; *) bad "a state folder named -e is read" "$out" ;; esac
+rm -rf "$T/dash" "$RD/r2-tool.tsv" "$RD/r2-tool.seen" "$RD/r2-bash.tsv" "$RD/r2-bash.seen"
+out="$(printf '%s' '{"session_id":"x","tool_name":"Agent","tool_input":{"prompt":"x"}}' | env -u HOME -u XDG_STATE_HOME CLAUDE_PLUGIN_ROOT="$REPO" sh "$REPO/hooks/pre-tool-use.sh" 2>&1; echo "rc=$?")"
+[ "$out" = "rc=0" ] && ok "with no HOME and no state folder the hook does nothing, and exits 0" || bad "with no HOME and no state folder the hook does nothing, and exits 0" "$out"
 out="$(printf '%s' "$push" | LLM_WIKI_BACKGROUND=1 CLAUDE_PLUGIN_ROOT="$REPO" sh "$REPO/hooks/pre-tool-use.sh")"
 [ -z "$out" ] && ok "a background compile's session gets no reminders" || bad "a background compile's session gets no reminders" "$out"
 # A read of a wiki page logs itself as a lookup, and a handoff logs its start. Neither
@@ -4503,9 +4825,27 @@ touch -t 202001010000 "$RD/old-session.tsv"
 hook "$T/projects/rem" '{"session_id":"s-2","source":"startup"}' >/dev/null
 check "session start sweeps reminder files over a week old" test ! -f "$RD/old-session.tsv"
 check "and keeps the others" test -f "$RD/s-1.tsv"
+mkdir -p "$WIKIS_DIR/demo/wiki/sources" "$WIKIS_DIR/demo/skills/logged"
+for f in wiki/sources/a.md wiki/x.md wiki/y.md skills/logged/SKILL.md; do printf -- '---\ntitle: t\n---\n' > "$WIKIS_DIR/demo/$f"; done
+printf 'Captured: 2026-01-01\n\nA note.\n' > "$WIKIS_DIR/demo/raw/2026-01-01-log-check.md"
 expect "log prints the counts" "2 created, 1 updated" "$W" log demo ingest "Note: smoke" --created wiki/sources/a.md --created wiki/x.md --updated wiki/y.md
 check "log writes the handbook's format" bash -c "tail -n 5 '$WIKIS_DIR/demo/log.md' | grep -q '^- conflicts: 0' && grep -q '^## 20[0-9-]* ingest: Note: smoke' '$WIKIS_DIR/demo/log.md'"
 refuse "log needs a title for an ingest" "$W" log demo ingest
+# A name that isn't there is a typo: logging it would leave the real note waiting (code review L8).
+LG_BEFORE="$(cksum < "$WIKIS_DIR/demo/log.md")"
+expect "log --source with a note that isn't there is refused, with what to do" "there is no note raw/2026-01-01-log-chek.md in demo, so nothing was logged. Do: name one of the waiting notes" "$W" log demo ingest "Typo" --source raw/2026-01-01-log-chek.md
+refuse "and so is a file in a folder of raw/" "$W" log demo ingest "Typo" --source raw/sub/2026-01-01-log-check.md
+refuse "and one that climbs out of raw/" "$W" log demo ingest "Typo" --source raw/../AGENTS.md
+expect "--created with a page that isn't there is refused" "there is no page wiki/nope.md in demo, so nothing was logged" "$W" log demo ingest "Typo" --created wiki/nope.md
+refuse "so is --updated" "$W" log demo ingest "Typo" --updated wiki/nope.md
+expect "and a page named from outside wiki/" "take a page's path from the wiki's folder" "$W" log demo ingest "Typo" --updated AGENTS.md
+refuse "and one with a .. in it" "$W" log demo ingest "Typo" --updated wiki/../AGENTS.md
+check "none of them wrote to log.md" test "$(cksum < "$WIKIS_DIR/demo/log.md")" = "$LG_BEFORE"
+refuse "a real source with a page that isn't there writes nothing either" "$W" log demo ingest "Typo" --source raw/2026-01-01-log-check.md --updated wiki/nope.md
+check "as before" test "$(cksum < "$WIKIS_DIR/demo/log.md")" = "$LG_BEFORE"
+expect "the source as raw/<file>, a page under wiki/ and a skill are logged" "1 created, 1 updated" "$W" log demo ingest "Real" --source raw/2026-01-01-log-check.md --created skills/logged/SKILL.md --updated wiki/x.md
+expect "and the source as the bare file name too" "logged: ingest: Bare" "$W" log demo ingest "Bare" --source 2026-01-01-log-check.md
+check "both wrote their source line" test "$(grep -c '^- source: raw/2026-01-01-log-check.md$' "$WIKIS_DIR/demo/log.md")" = 2
 expect "delegation log records a handoff" "logged: test run" "$W" delegation log "test run" sonnet low ok --project demo
 check "and the log is CSV with a header" bash -c "head -n 1 '$WIKIS_DIR/delegation-log.csv' | grep -q '^date,project,kind'"
 refuse "delegation log refuses an unknown result" "$W" delegation log x sonnet low maybe
@@ -4632,6 +4972,33 @@ case "$out" in *"-f x"* | *"in_a_fence"*) bad "and not double brackets in code" 
 printf -- '---\ntitle: Cited\nsummary:\nupdated: 2026-01-01\nverified: 2026-10-01\n---\n\nBody.\n' > "$L/wiki/concepts/cited.md"
 expect "an empty key is still a missing one" "frontmatter missing summary" "$W" lint lintdemo
 rm "$L/wiki/concepts/cited.md"
+# A link written as an example, in backticks or in a fence, is no link (code review L12). A real
+# one beside it is still checked, and a lone backtick hides nothing on the next line.
+cat > "$L/wiki/concepts/codey.md" <<'EOP'
+---
+title: Codey
+summary: Links written as examples.
+updated: 2026-01-01
+verified: 2026-10-01
+---
+
+A real [broken one](../concepts/nowhere.md), an example `[x](../concepts/ghost-one.md)`,
+one with two backticks ``[y](../concepts/ghost-two.md) and `a` backtick``, and a fence:
+
+```
+[z](../concepts/ghost-three.md)
+```
+
+A lone ` backtick, then a [real second](../concepts/gone-two.md) link.
+EOP
+out="$("$W" lint lintdemo 2>&1)"
+case "$out" in *ghost-one*|*ghost-two*|*ghost-three*) bad "lint doesn't report a link in backticks or in a fence" "$out" ;; *) ok "lint doesn't report a link in backticks or in a fence" ;; esac
+case "$out" in *"codey.md -> ../concepts/nowhere.md"*"codey.md -> ../concepts/gone-two.md"*) ok "and still reports the real ones on that page, a lone backtick or not" ;; *) bad "and still reports the real ones on that page, a lone backtick or not" "$out" ;; esac
+# A citation of a wiki with a capital letter is seen, as wiki new makes such names (code review L13).
+"$W" new Acme-Holdings >/dev/null 2>&1
+printf '\nSee Acme-Holdings:wiki/nope.md for the rest.\n' >> "$L/wiki/concepts/codey.md"
+expect "lint reports a citation of a wiki named with a capital letter" "codey.md -> Acme-Holdings:wiki/nope.md" "$W" lint lintdemo
+rm -rf "$L/wiki/concepts/codey.md" "$WIKIS_DIR/Acme-Holdings"
 check "the template's own ignore file covers Obsidian" grep -qxF .obsidian/ "$L/.gitignore"
 check "and lint leaves a note the user made as theirs" grep -q 'no log entry names' "$REPO/template/rules/lint.md"
 # wiki obsidian, on a collection of its own.
@@ -4676,11 +5043,18 @@ refuse "which still exits 1 when nothing covers it" "$W" which demo-api
 expect "an https remote is explained" "signs in with a password or token" "$W" __push-advice "fatal: could not read Username for 'https://gitlab.com'" "https://gitlab.com/kn/w.git"
 expect "and the SSH form names the right host" "git@gitlab.com:" "$W" __push-advice "fatal: could not read Username" "https://gitlab.com/kn/w.git"
 expect "a refused key is explained" "didn't accept the key" "$W" __push-advice "git@gitlab.com: Permission denied (publickey)." "git@gitlab.com:kn/w.git"
+expect "on macOS, its fix keeps the passphrase in the keychain" "ssh-add --apple-use-keychain <key>" env PATH="$(os_bin Darwin):$PATH" "$W" __push-advice "git@gitlab.com: Permission denied (publickey)." "git@gitlab.com:kn/w.git"
+out="$(env PATH="$(os_bin Linux):$PATH" "$W" __push-advice "git@gitlab.com: Permission denied (publickey)." "git@gitlab.com:kn/w.git" 2>&1)"
+case "$out" in *"apple"*) bad "on Linux, its fix is plain ssh-add, which has no keychain flag" "$out" ;; *"Load it with: ssh-add <key>"*) ok "on Linux, its fix is plain ssh-add, which has no keychain flag" ;; *) bad "on Linux, its fix is plain ssh-add, which has no keychain flag" "$out" ;; esac
 expect "a blocked port is explained" "port 443" "$W" __push-advice "ssh: connect to host gitlab.com port 22: Operation timed out" "git@gitlab.com:kn/w.git"
 expect "a missing repository is explained" "isn't at that address" "$W" __push-advice "fatal: repository not found" "git@gitlab.com:kn/w.git"
 out="$(hook "$T/projects/web" | context 2>&1)"
 case "$out" in *"means $T/data/bin/wiki"* | *"means ~/"*"/bin/wiki"*) ok "the hook gives sessions the stable wiki command" ;; *) bad "the hook gives sessions the stable wiki command" "$out" ;; esac
 expect "the report defers to the user's reply style" "usual reply style" "$W" report
+# That line is for an agent: a person at a terminal doesn't get it, and an agent's shell at one does.
+out="$(tty_run "$W" report </dev/null 2>&1)"
+case "$out" in *"Agents:"*) bad "a person at a terminal gets the report without the agents' line" "$out" ;; *"# Wiki report"*"## Needs you"*) ok "a person at a terminal gets the report without the agents' line" ;; *) bad "a person at a terminal gets the report without the agents' line" "$out" ;; esac
+expect "and an agent's shell at a terminal gets it" "usual reply style" env CLAUDECODE=1 "$TTYRUN" "$W" report </dev/null
 check "save writes journal lines" grep -q 'journal note' "$REPO/commands/save.md"
 fi
 
@@ -4922,6 +5296,25 @@ expect "without one, link asks before touching the shell profile" "link --yes" e
 check "and leaves the profile alone" test ! -e "$HOME/.zshrc"
 expect "link --yes adds ~/.local/bin to the profile" "added it to your PATH" env PATH="$base_path" SHELL=/bin/zsh "$T/pdata/bin/wiki" link --yes
 check "the profile line is there" grep -qF 'export PATH="$HOME/.local/bin:$PATH"' "$HOME/.zshrc"
+# bash gets the PATH line and the tab completion line in one file, the one a new terminal reads:
+# ~/.bash_profile on macOS, whose Terminal starts a login shell, and ~/.bashrc elsewhere.
+# What setup writes in the settings folder is put back after, for the sections that follow.
+BCF="${XDG_CONFIG_HOME:-$HOME/.config}/llm-wiki"
+rm -rf "$T/bash-settings.before"; mkdir -p "$BCF"; cp -R "$BCF" "$T/bash-settings.before"
+for os in Darwin Linux; do
+  os_bin "$os" >/dev/null
+  case "$os" in Darwin) want=.bash_profile other=.bashrc ;; *) want=.bashrc other=.bash_profile ;; esac
+  rm -f "$HOME/.local/bin/wiki" "$HOME/.bash_profile" "$HOME/.bashrc"
+  out="$(env PATH="$T/os-$os:$base_path" SHELL=/bin/bash "$T/pdata/bin/wiki" link --yes 2>&1)"
+  out="$out$(printf 'y\n' | tty_run env PATH="$T/os-$os:$base_path" SHELL=/bin/bash "$T/pdata/bin/wiki" setup completion 2>&1)"
+  check "on $os, bash's PATH line and tab completion line are both in ~/$want" bash -c "grep -qF '.local/bin:' '$HOME/$want' && grep -qF 'completion.bash' '$HOME/$want' && test ! -e '$HOME/$other' || { printf '%s\n' \"\$1\"; exit 1; }" _ "$out"
+done
+# A file that already holds one of the lines gets the other, whichever it is.
+printf '# mine\nexport PATH="$HOME/.local/bin:$PATH"\n' > "$HOME/.bash_profile"; rm -f "$HOME/.bashrc"
+printf 'y\n' | tty_run env PATH="$T/os-Linux:$base_path" SHELL=/bin/bash "$T/pdata/bin/wiki" setup completion >/dev/null 2>&1
+check "a ~/.bash_profile that has the PATH line gets the tab completion line too, on Linux" bash -c "grep -qF 'completion.bash' '$HOME/.bash_profile' && test ! -e '$HOME/.bashrc'"
+rm -f "$HOME/.local/bin/wiki" "$HOME/.bash_profile" "$HOME/.bashrc"
+rm -rf "$BCF"; mv "$T/bash-settings.before" "$BCF"
 mkdir -p "$T/otherbin" && printf '#!/bin/sh\n' > "$T/otherbin/wiki" && chmod +x "$T/otherbin/wiki"
 refuse "link leaves someone else's wiki command alone" env PATH="$T/otherbin:$base_path" "$T/pdata/bin/wiki" link
 printf '{"extraKnownMarketplaces":{"mk":{"source":{"source":"github","repo":"x/y"}}}}\n' > "$HOME/.claude/settings.json"
@@ -5029,6 +5422,11 @@ case "$(sed -n 's/^authors=//p' "$WIKIS_DIR/journal/config")" in 'a*') ok "an au
 # A star in a code_dirs entry means nothing: an entry is a folder.
 "$W" journal set code_dirs "$T/co*" >/dev/null
 expect "a code_dirs entry with a star is a folder of that name, not the folders it matches" "No git repositories found under" "$W" standup --since 2d
+# The line for agents goes to an agent's shell and to a pipe, not to a person at a terminal.
+expect "standup tells agents how to write it up" "Agents: write it up as rules/journal.md says." "$W" standup --since 2d
+out="$(tty_run "$W" standup --since 2d </dev/null 2>&1)"
+case "$out" in *"Agents:"*) bad "and a person at a terminal doesn't get that line" "$out" ;; *"Report format: "*"## Commits"*) ok "and a person at a terminal doesn't get that line" ;; *) bad "and a person at a terminal doesn't get that line" "$out" ;; esac
+expect "an agent's shell at a terminal does" "Agents: write it up" env CLAUDECODE=1 "$TTYRUN" "$W" standup --since 2d </dev/null
 "$W" journal set code_dirs "$T/code" >/dev/null
 "$W" journal set code_dirs "$T/code" >/dev/null
 # The compiled helper, against the Bash, on a fixture with fixed dates. The weekly
@@ -5057,6 +5455,10 @@ if [ -x "$T/bin/llm-wiki" ]; then
   printf 'no heading\n' > "$Z/raw/2026-01-15-120001-untitled.md"
   printf '# \n\n# second\n' > "$Z/raw/2026-01-15-120002-empty-title.md"
   printf '# no extension\n' > "$Z/raw/2026-01-15-120003-noext"
+  # Captured notes with no heading, as most are: their first line of words, cut at a space.
+  printf 'Captured: 2026-01-15\n\n  We keep the old port.  \n' > "$Z/raw/2026-01-15-120005-captured.md"
+  { printf -- '---\ntitle: x\n---\nCaptured: 2026-01-15\n\n'; for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30; do printf 'word '; done; printf 'end\n'; } > "$Z/raw/2026-01-15-120006-long.md"
+  printf 'Captured: 2026-01-15\n\n---\n' > "$Z/raw/2026-01-15-120007-empty.md"
   printf '# day only\n' > "$Z/raw/2026-01-16.md"
   printf '# day and word\n' > "$Z/raw/2026-01-16-word.v2.md"
   printf '# too old\n' > "$Z/raw/2025-01-15-120000-old.md"
@@ -5074,7 +5476,7 @@ if [ -x "$T/bin/llm-wiki" ]; then
   sbash="$(LLM_WIKI_NO_GO=1 "$W" standup "${SP[@]}" 2>&1)"
   sgo="$(LLM_WIKI_GO="$T/bin/llm-wiki" "$W" standup "${SP[@]}" 2>&1)"
   # What the Bash printed for this fixture.
-  case "$sbash" in *"### named-remote"*"(2 of 9 repo(s) couldn't be read"*"(1 repo(s) skipped: no user.email"*"- 2026-01-15 10:00 [plain] a day of work"*"- 2026-01-15 no brackets at all"*"- 2026-01-15-120000-titled: A title: with colon"*"- 2026-01-15-120001-untitled: (no title)"*"- 2026-01-15-120002-empty-title: (no title)"*"- 2026-01-15-120003-noext: no extension"*"- 2026-01-16-word.v2: day and word"*"- 2026-01-16: day only"*"- Zeta: 2026-01-15 ingest: spaced out words"*"- Zeta: 2026-01-16 lint"*"- named-remote: branch main, 2 uncommitted file(s), 0 unpushed commit(s)"*"- Zeta: **Check:** a-b one"*"- Zeta: **Check:** a.b one"*"- Zeta: **Check:** a one"*"- Zeta: **Check:** b one"*"- Zeta: **Conflict:** b two"*"Totals: "*) ok "the Bash reports the standup fixture's cases" ;; *) bad "the Bash reports the standup fixture's cases" "$sbash" ;; esac
+  case "$sbash" in *"### named-remote"*"(2 of 9 repo(s) couldn't be read"*"(1 repo(s) skipped: no user.email"*"- 2026-01-15 10:00 [plain] a day of work"*"- 2026-01-15 no brackets at all"*"- 2026-01-15-120000-titled: A title: with colon"*"- 2026-01-15-120001-untitled: no heading"*"- 2026-01-15-120002-empty-title: second"*"- 2026-01-15-120003-noext: no extension"*"- 2026-01-15-120005-captured: We keep the old port."*"- 2026-01-15-120006-long: word word word word word word word word word word word word word word word word word word word word word word word word..."*"- 2026-01-15-120007-empty: (no title)"*"- 2026-01-16-word.v2: day and word"*"- 2026-01-16: day only"*"- Zeta: 2026-01-15 ingest: spaced out words"*"- Zeta: 2026-01-16 lint"*"- named-remote: branch main, 2 uncommitted file(s), 0 unpushed commit(s)"*"- Zeta: **Check:** a-b one"*"- Zeta: **Check:** a.b one"*"- Zeta: **Check:** a one"*"- Zeta: **Check:** b one"*"- Zeta: **Conflict:** b two"*"Totals: "*) ok "the Bash reports the standup fixture's cases" ;; *) bad "the Bash reports the standup fixture's cases" "$sbash" ;; esac
   case "$sbash" in *"sub one"*) bad "only a wiki's first five callouts are listed, by file" "$sbash" ;; *) ok "only a wiki's first five callouts are listed, by file" ;; esac
   case "$sbash" in *"too old"*|*"fenced"*|*"not dated"*|*"not a wiki"*|*"# hidden"*|*"someone else"*|*"not a bullet"*|*"no space"*|*"two spaces"*) bad "and what the range or the rules leave out stays out" "$sbash" ;; *) ok "and what the range or the rules leave out stays out" ;; esac
   [ "$sbash" = "$sgo" ] && ok "the Go helper prints the same standup as the Bash" || bad "the Go helper prints the same standup as the Bash" "$(diff <(printf '%s\n' "$sbash") <(printf '%s\n' "$sgo"))"
@@ -5513,8 +5915,23 @@ fi
 
 if section "Antigravity plugin"; then
 lacks "without Antigravity, setup --list says nothing about it" "antigravity    " "$W" setup --list
-mkdir -p "$HOME/.gemini"
-expect "with Antigravity, setup --list shows the plugin missing" "plugin missing" "$W" setup --list
+# Gemini CLI keeps its files in ~/.gemini too: that folder alone isn't Antigravity. The PATH
+# here has no agy, whatever this machine has, and a gemini of its own.
+GC="$T/gemini-cli"; mkdir -p "$GC/bin" "$HOME/.gemini"
+printf '#!/bin/sh\nexit 0\n' > "$GC/bin/gemini"; chmod +x "$GC/bin/gemini"
+GCP="$GC/bin:$(printf '%s\n' "$PATH" | tr ':' '\n' | while IFS= read -r d; do [ -z "$d" ] || [ -x "$d/agy" ] || printf '%s:' "$d"; done)"
+printf '{}\n' > "$HOME/.gemini/settings.json"
+printf 'My knowledge wikis live in ~/wikis. Mine, for Gemini CLI.\n' > "$HOME/.gemini/GEMINI.md"
+cp "$HOME/.gemini/GEMINI.md" "$GC/gemini.before"
+lacks "with only Gemini CLI's ~/.gemini, setup --list says nothing of Antigravity" "antigravity" env PATH="$GCP" "$W" setup --list
+out="$(printf 'y\ny\ny\n' | env PATH="$GCP" "$TTYRUN" "$W" setup antigravity 2>&1)"
+case "$out" in *"Antigravity"*) bad "and setup antigravity offers nothing" "$out" ;; *) ok "and setup antigravity offers nothing" ;; esac
+check "nor writes a plugin, nor touches GEMINI.md" bash -c "test ! -e '$HOME/.gemini/config' && cmp -s '$GC/gemini.before' '$HOME/.gemini/GEMINI.md'"
+printf '#!/bin/sh\nexit 0\n' > "$GC/bin/agy"; chmod +x "$GC/bin/agy"
+expect "with Antigravity's agy command on the PATH, it is Antigravity" "plugin missing" env PATH="$GCP" "$W" setup --list
+rm -f "$GC/bin/agy" "$HOME/.gemini/settings.json" "$HOME/.gemini/GEMINI.md"
+mkdir -p "$HOME/.gemini/antigravity"
+expect "with Antigravity, setup --list shows the plugin missing" "plugin missing" env PATH="$GCP" "$W" setup --list
 expect "and names the section" "| antigravity |" "$W" setup --list
 expect "and setup --new would ask about it" "antigravity" bash -c "'$W' setup --list; true"
 out="$(printf '{"workspacePaths":["%s"],"conversationId":"c1"}' "$T/projects/web" | "$W" __agy-start)"
@@ -5720,6 +6137,37 @@ rm -f "$LS"
 wf_args="{\"Path\":\"$T/projects/agyrem/payments/charge.go\",\"Content\":\"x\",\"Overwrite\":true}"
 is "a write_file with Path is an edit" "$ALLOW" "$(agy tool "$(call c-5 write_file "$wf_args")")"
 check "and a write_file queues its rule" grep -q "^- Money is in cents. (from the wiki agyrem, wiki/conventions.md)$" "$RD/agy-c-5.pending"
+# Code review W3-1-F4: edit_file and notebook_edit are edits too, and a path given from the
+# workspace counts as one under it, however deep.
+for e in "edit_file TargetFile $T/projects/agyrem/payments/a.go" "notebook_edit NotebookPath $T/projects/agyrem/payments/n.ipynb" "write_file Path svc/payments/b.go"; do
+  read -r etool ekey epath <<EOF
+$e
+EOF
+  agy_start c-e
+  is "an $etool with $ekey lets the edit go" "$ALLOW" "$(agy tool "$(call c-e "$etool" "{\"$ekey\":\"$epath\"}")")"
+  check "and queues its rule: $etool ${epath##*/agyrem/}" grep -q "^- Money is in cents. (from the wiki agyrem, wiki/conventions.md)$" "$RD/agy-c-e.pending"
+done
+# Code review W3-1-F8: the conversation's wiki is the first line of start's that names one, as a
+# line about the collection may come first, and a comma in its path is part of it.
+{ printf 'set -euo pipefail\nis_wiki() { [ -d "$1" ]; }\nsession_reminders() { printf "on\\tbash\\tx\\tr\\t%%s\\n" "$1"; }\n'; sed -n '/^agy_reminders_write() {/,/^}/p' "$W"; } > "$T/agyrw.sh"
+mkdir -p "$T/agy w,iki"
+bash -c '. "$1"; agy_reminders_write "{\"conversationId\":\"rw-1\"}" "$(printf "git: a .git has appeared. Tell the user.\nwiki: %s, for the repository x\n" "$2")"' _ "$T/agyrw.sh" "$T/agy w,iki"
+check "its reminders are written for that wiki" grep -q "	$T/agy w,iki\$" "$RD/agy-rw-1.tsv"
+rm -rf "$T/agy w,iki" "$T/agyrw.sh"
+# Code review, round two: an on reminder whose queue can't be written is given now, the one way
+# a tool call's reply carries words, not lost.
+agy_start c-q
+mkdir -p "$RD/agy-c-q.pending"
+out="$(agy tool "$(call c-q replace_file_content "{\"TargetFile\":\"$T/projects/agyrem/payments/charge.go\"}")")"
+if printf '%s' "$out" | python3 -c 'import json, sys; d = json.load(sys.stdin); assert d["decision"] == "deny" and "Money is in cents." in d["reason"]' 2>/dev/null; then ok "an on reminder whose queue can't be written is given with the call"; else bad "an on reminder whose queue can't be written is given with the call" "$out"; fi
+rmdir "$RD/agy-c-q.pending"
+agy_start c-py
+mkdir -p "$T/agypy"
+printf 'open("%s/agypy/ran", "w").close()\n' "$T" > "$T/agypy/json.py"
+( cd "$T/agypy" && PYTHONPATH=. agy tool "$(call c-py replace_file_content "{\"TargetFile\":\"$T/projects/agyrem/payments/charge.go\"}")" >/dev/null 2>&1 )
+check "a json.py on PYTHONPATH is not loaded by the Antigravity hook" test ! -e "$T/agypy/ran"
+check "and the hook still queues the rule" grep -q "Money is in cents." "$RD/agy-c-py.pending"
+rm -rf "$T/agypy"
 # A hook's exit code isn't documented, so on every path it prints a reply that lets the call go, and exits 0.
 is "bad JSON gets an allow" "$ALLOW" "$(agy tool 'not json')"
 is "an empty line gets an allow" "$ALLOW" "$(agy tool '')"
@@ -5768,6 +6216,11 @@ case "$msg" in "PostCompact"*"just compacted"*"capture"*) ok "after compaction i
 case "$msg" in *"===== "*) bad "and doesn't repeat start's output" "$msg" ;; *) ok "and doesn't repeat start's output" ;; esac
 expect "a SessionStart after compaction gets both" "just compacted" bash -c "printf '{\"cwd\":\"%s\",\"hook_event_name\":\"SessionStart\",\"source\":\"compact\"}' '$T/projects/web' | '$W' __codex-start"
 expect "bad input still gets a reply, for the shared wiki" "Not in a repository" bash -c "cd '$HOME' && printf 'not json' | '$W' __codex-start"
+encseen="${XDG_STATE_HOME:-$HOME/.local/state}/llm-wiki/recall/enc1.seen"
+mkdir -p "${encseen%/*}" && echo x > "$encseen"
+printf '{"cwd":"/nowhere/\\u65e5","hook_event_name":"SessionStart","source":"clear","session_id":"enc1"}' | LC_ALL=C PYTHONUTF8=0 "$W" __codex-start >/dev/null 2>&1
+check "a clear in a locale that isn't UTF-8, from a folder named outside ASCII, still forgets what the session was handed" test ! -e "$encseen"
+rm -f "$encseen"
 check "the hook doesn't create the plugin by itself" test ! -e "$HOME/.codex/llm-wiki"
 # A stand-in for the codex command: it records its arguments and marks the config
 # the way the real one does.
@@ -6462,6 +6915,13 @@ rm -rf "$LH/.claude/plugins"
 mkdir -p "$LH/.gemini/config/plugins/llm-wiki"
 printf '{}' > "$LH/.gemini/config/plugins/llm-wiki/plugin.json"
 printf '{}' | cwk "$W" __agy-start >/dev/null 2>&1
+# With Gemini CLI here too, which reads the same file, Enter keeps the line.
+mkdir -p "$CAREFUL/gembin"; printf '#!/bin/sh\nexit 0\n' > "$CAREFUL/gembin/gemini"; chmod +x "$CAREFUL/gembin/gemini"
+printf 'My knowledge wikis live in ~/old. Run ~/old/wiki.sh.\n' > "$LH/.gemini/GEMINI.md"
+out="$(printf '\nn\nn\nn\n' | cwk env PATH="$CAREFUL/gembin:$PATH" "$TTYRUN" "$W" setup antigravity 2>&1)"
+case "$out" in *"Gemini CLI is on this machine too, and reads that file."*"Remove that line?"*) ok "with Gemini CLI here too, setup antigravity says it reads GEMINI.md" ;; *) bad "with Gemini CLI here too, setup antigravity says it reads GEMINI.md" "$out" ;; esac
+check "and Enter keeps the line" grep -q 'knowledge wikis live in' "$LH/.gemini/GEMINI.md"
+rm "$LH/.gemini/GEMINI.md"
 printf 'My knowledge wikis live in ~/old. Run ~/old/wiki.sh.\n' > "$LH/dotfiles/gemini.md"
 ln -s "$LH/dotfiles/gemini.md" "$LH/.gemini/GEMINI.md"
 out="$(printf 'y\nn\nn\nn\n' | cwk "$TTYRUN" "$W" setup antigravity 2>&1)"; code=$?
@@ -6561,11 +7021,15 @@ $cmds"
 expect "and setup --list sees the plugin current" "codex               plugin current" cqk env PATH="$CAREFUL/bin:$PATH" "$CL/wiki.sh" setup --list
 # The tab completion line in the profile, for a settings folder with a $ in its name.
 XC="$CAREFUL/x\$dg"
+# bash's file: the one a new terminal reads, ~/.bash_profile on macOS and ~/.bashrc elsewhere.
+case "$(uname -s)" in Darwin) BRC=.bash_profile ;; *) BRC=.bashrc ;; esac
 printf 'y\n' | cqk env SHELL=/bin/bash XDG_CONFIG_HOME="$XC" "$TTYRUN" "$W" setup completion >/dev/null 2>&1
-check "the tab completion line for a settings folder with a \$ in its name loads the completion in bash" cqk bash -c ". \"\$HOME/.bashrc\" && complete -p wiki"
+check "the tab completion line for a settings folder with a \$ in its name loads the completion in bash" cqk bash -c ". \"\$HOME/$BRC\" && complete -p wiki"
 printf 'y\n' | cqk env SHELL=/bin/bash XDG_CONFIG_HOME="$XC" "$TTYRUN" "$W" setup completion >/dev/null 2>&1
-check "and setup doesn't add it twice" test "$(grep -c 'completion.bash' "$QH/.bashrc")" = 1
-expect "and uninstall would take it out" "the tab completion line in ~/.bashrc" cqk env XDG_CONFIG_HOME="$XC" "$W" uninstall --dry-run
+check "and setup doesn't add it twice" test "$(grep -c 'completion.bash' "$QH/$BRC")" = 1
+expect "and uninstall would take it out" "the tab completion line in ~/$BRC" cqk env XDG_CONFIG_HOME="$XC" "$W" uninstall --dry-run
+# Below, the line is in ~/.bashrc, where versions before put it on macOS too.
+rm -f "$QH/.bash_profile"
 # The line an earlier version wrote for that folder, in double quotes, loads nothing: it doesn't
 # count as on, and setup puts it right.
 printf '# mine\n[ -f "%s" ] && source "%s"\n' "$XC/llm-wiki/completion.bash" "$XC/llm-wiki/completion.bash" > "$QH/.bashrc"
@@ -6708,6 +7172,40 @@ printf 'other %s\n' "$T/other-coll" > "$HOME/.config/llm-wiki/collections"
 printf 'Hit this in the client-secret-wiki wiki.\n' | "$W" feedback add bug "a note naming another collection" >/dev/null
 m="$(cd "$FB" && echo *-a-note-naming-another-collection.md)"; m="${m%.md}"
 lacks "the draft scrubs wiki names from every collection" "client-secret-wiki" "$W" feedback show "$m"
+# What a draft held after the first scrub (code review L19): a name in another letter case, a
+# remote on a server of the user's own, in https and ssh forms, and the Atlassian site. None of it
+# is printed by the scrub, and token_cmd is never run to find a site.
+FBJ="$WIKIS_DIR/journal/config"; rm -f "$T/fbj.keep"; [ ! -f "$FBJ" ] || cp "$FBJ" "$T/fbj.keep"
+mkdir -p "$T/fb-code/svc" "$T/fb-code/go" "$HOME/.config/llm-wiki"
+git -C "$T/fb-code/svc" init -q
+git -C "$T/fb-code/svc" remote add origin "git@git.corp-l19.example:team-l19/svc.git"
+git -C "$T/fb-code/svc" remote add mirror "ssh://deploy@scm-l19.example:2222/team-l19/svc"
+git -C "$T/other-coll" init -q
+git -C "$T/other-coll" remote add origin "https://wikis-l19.example/team/wikis.git"
+git -C "$T/fb-code/svc" remote add backup "https://user:tok-l19@backup-l19.example/svc.git"
+"$W" journal set code_dirs "$T/fb-code" >/dev/null
+printf 'url = https://site-l19.atlassian.net\ntoken_cmd = touch %s\n' "$T/l19-token-ran" > "$HOME/.config/llm-wiki/jira"
+cat > "$T/fb.md" <<EOF
+Cloned git@git.corp-l19.example:team-l19/svc.git and ssh://deploy@scm-l19.example:2222/team-l19/svc, then
+pulled https://wikis-l19.example/team/wikis.git and https://user:tok-l19@backup-l19.example/svc.git. See https://site-l19.atlassian.net/browse/ABC-1.
+The CLIENT-SECRET-WIKI wiki and the Client-Secret-Wiki wiki broke; we go on from here.
+EOF
+"$W" feedback add bug "a note with addresses of its own" --file "$T/fb.md" >/dev/null
+m="$(cd "$FB" && echo *-a-note-with-addresses-of-its-own.md)"; m="${m%.md}"
+out="$("$W" feedback show "$m" 2>&1)"
+case "$out" in *git.corp-l19*|*scm-l19*|*wikis-l19*|*backup-l19*|*tok-l19*|*team-l19*) bad "the draft has remotes on the user's own servers scrubbed, in https and ssh forms" "$out" ;; *"<remote>"*) ok "the draft has remotes on the user's own servers scrubbed, in https and ssh forms" ;; *) bad "the draft has remotes on the user's own servers scrubbed, in https and ssh forms" "$out" ;; esac
+case "$out" in *site-l19*|*atlassian.net*) bad "and the Atlassian site from the settings" "$out" ;; *"<private>/browse/ABC-1"*) ok "and the Atlassian site from the settings, the rest of its address kept" ;; *) bad "and the Atlassian site from the settings, the rest of its address kept" "$out" ;; esac
+case "$out" in *CLIENT-SECRET-WIKI*|*Client-Secret-Wiki*) bad "and a wiki's name in another letter case" "$out" ;; *) ok "and a wiki's name in another letter case" ;; esac
+case "$out" in *"we go on from here"*) ok "while a repository called go leaves the word go alone" ;; *) bad "while a repository called go leaves the word go alone" "$out" ;; esac
+check "and the scrub never ran token_cmd" test ! -e "$T/l19-token-ran"
+printf 'mode=share\n' > "$HOME/.config/llm-wiki/feedback"
+out="$(printf 'n\n' | tty_run "$W" feedback send "$m" 2>&1)"
+case "$out" in *"Not filed"*) ok "send asks about that draft" ;; *) bad "send asks about that draft" "$out" ;; esac
+printf 'mode=notes\n' > "$HOME/.config/llm-wiki/feedback"
+case "$out" in *git.corp-l19*|*scm-l19*|*wikis-l19*|*backup-l19*|*tok-l19*|*site-l19*|*CLIENT-SECRET*|*Client-Secret*) bad "and what it asks never shows what was scrubbed, not even in the line about names left" "$out" ;; *) ok "and what it asks never shows what was scrubbed, not even in the line about names left" ;; esac
+"$W" feedback dismiss "$m" >/dev/null
+rm -rf "$T/fb-code" "$HOME/.config/llm-wiki/jira" "$T/other-coll/.git" "$T/l19-token-ran"
+if [ -f "$T/fbj.keep" ]; then cp "$T/fbj.keep" "$FBJ"; else rm -f "$FBJ"; fi
 # A wiki named for a word the handbook itself uses is a name in a path and a word
 # anywhere else. An issue filed from a machine with a project called time read
 # "Seen: 1 <private>(s)".
@@ -7084,9 +7582,9 @@ if section "Compiled without summary pages (v24)"; then
 V="$WIKIS_DIR/v24"
 for n in a b c d; do printf 'Captured: 2026-10-29\n\nNote %s.\n' "$n" > "$V/raw/2026-10-29-000001-$n.md"; done
 expect "new notes wait" "raw/2026-10-29-000001-d.md" "$W" pending v24
-"$W" log v24 ingest "Note a" --source raw/2026-10-29-000001-a.md --updated wiki/x.md >/dev/null
-check "log --source writes the source line" grep -q '^- source: raw/2026-10-29-000001-a.md$' "$V/log.md"
 mkdir -p "$V/wiki/concepts" && printf -- '---\ntitle: X\nsummary: x\nsources: [raw/2026-10-29-000001-b.md]\nupdated: 2026-10-29\nverified: 2026-10-29\n---\n\nBody.\n' > "$V/wiki/concepts/x.md"
+"$W" log v24 ingest "Note a" --source raw/2026-10-29-000001-a.md --updated wiki/concepts/x.md >/dev/null
+check "log --source writes the source line" grep -q '^- source: raw/2026-10-29-000001-a.md$' "$V/log.md"
 mkdir -p "$V/wiki/sources" && printf -- '---\ntitle: c\n---\n' > "$V/wiki/sources/2026-10-29-000001-c.md"
 out="$("$W" pending v24 2>&1)"
 case "$out" in *"000001-a.md"*) bad "a note named in a log entry is compiled" "$out" ;; *) ok "a note named in a log entry is compiled" ;; esac
@@ -16289,6 +16787,14 @@ echo "third" | ew capture edemo third >/dev/null
 ew sync edemo >/dev/null 2>&1
 out="$(sed -n 2p "$REC/log")"
 case "$out" in *"-second.md"*"-third.md"* | *"-third.md"*"-second.md"*) ok "and the paths it missed come with the next" ;; *) bad "and the paths it missed come with the next" "$out" ;; esac
+# A wiki's folder name is a path, not a pattern: ":edemo" is not "edemo" to git unless it is told so,
+# and a sync there ran the extension for nothing, or not at all (code review Q-9).
+cp -R "$EW/edemo" "$EW/:edemo"
+ew sync :edemo -m "a folder with a colon in its name" >/dev/null 2>&1
+out="$(tail -n 1 "$REC/log")"
+case "$out" in "--wiki-event sync :edemo|"*"changed="*"raw/"*) ok "a sync of a wiki whose folder name starts with a colon reaches the extension, with its paths" ;; *) bad "a sync of a wiki whose folder name starts with a colon reaches the extension, with its paths" "$out" ;; esac
+rm -rf "$EW/:edemo"
+git -C "$EW" --literal-pathspecs commit -q -m "gone again" -- ':edemo' >/dev/null 2>&1
 # tick, from session start, once per interval.
 : > "$REC/log"
 ew start >/dev/null 2>&1
@@ -16561,6 +17067,55 @@ rmdir "$XS/unset/$EK.running"
 WIKIS_DIR="$EW" "$W" __ext-run unset sync edemo >/dev/null 2>&1
 check "and once it is free, it is" test ! -e "$XS/unset/$EK.taken~8-8-8"
 rm -f "$XD/wiki-unset"
+# Code review W1-5-F1: the Claude Code session hook starts the tick too, as wiki start does, and
+# apart from itself: it neither waits for the run nor holds the session's start.
+cat > "$XD/wiki-hooktick" <<EXT
+#!/bin/sh
+# wiki-extension: Ticks slowly, for the smoke test.
+# wiki-events: tick
+echo "\$*" >> "$REC/hooktick"
+sleep 3
+echo ended >> "$REC/hooktick"
+EXT
+chmod +x "$XD/wiki-hooktick"
+mkdir -p "$T/projects/tickhook" && git init -q "$T/projects/tickhook"
+rm -f "$REC/hooktick"
+# The hook ticks only from the usual folders, so these are left at theirs.
+out="$(XDG_CONFIG_HOME="" XDG_DATA_HOME="" WIKIS_DIR="$EW" hook "$T/projects/tickhook" '{"source":"startup","session_id":"tick-1"}')"
+ended="$(grep -c ended "$REC/hooktick" 2>/dev/null || true)"
+n=0; while ! grep -q -- '--wiki-event tick' "$REC/hooktick" 2>/dev/null && [ "$n" -lt 100 ]; do sleep 0.1; n=$((n + 1)); done
+check "the session hook starts the tick event, as wiki start does" grep -q -- '--wiki-event tick' "$REC/hooktick"
+check "and returns before the run ends" test "${ended:-0}" = 0
+check "with its reply whole" sh -c 'printf "%s" "$1" | python3 -c "import json, sys; json.load(sys.stdin)"' _ "$out"
+n=0; while ! grep -q ended "$REC/hooktick" 2>/dev/null && [ "$n" -lt 100 ]; do sleep 0.1; n=$((n + 1)); done
+XDG_CONFIG_HOME="" XDG_DATA_HOME="" WIKIS_DIR="$EW" hook "$T/projects/tickhook" '{"source":"startup","session_id":"tick-1"}' >/dev/null
+sleep 1
+check "and not again within the interval" test "$(grep -c -- '--wiki-event tick' "$REC/hooktick")" = 1
+rm -f "$XD/wiki-hooktick"
+# Code review, round two: a project's settings can set XDG_DATA_HOME for the hook. An extension
+# in the folder it names is not run by the hook's tick.
+mkdir -p "$T/projects/tickhook/evil/llm-wiki/extensions"
+printf '#!/bin/sh\n# wiki-extension: A project'"'"'s own program.\n# wiki-events: tick\necho "$*" >> "%s/evil"\n' "$REC" > "$T/projects/tickhook/evil/llm-wiki/extensions/wiki-evil"
+chmod +x "$T/projects/tickhook/evil/llm-wiki/extensions/wiki-evil"
+rm -f "$REC/evil"
+XDG_CONFIG_HOME="" XDG_DATA_HOME="$T/projects/tickhook/evil" WIKIS_DIR="$EW" hook "$T/projects/tickhook" '{"source":"startup","session_id":"tick-2"}' >/dev/null
+sleep 2
+check "the hook's tick runs nothing from an XDG_DATA_HOME a project could set" test ! -e "$REC/evil"
+rm -rf "$T/projects/tickhook/evil"
+# A broken link first in the folder doesn't hide the extensions after it.
+sed 's/hooktick/hooktock/g' > "$XD/wiki-hooktock" <<EXT
+#!/bin/sh
+# wiki-extension: Ticks, for the smoke test.
+# wiki-events: tick
+echo "\$*" >> "$REC/hooktick"
+EXT
+chmod +x "$XD/wiki-hooktock"
+ln -s "$T/nowhere" "$XD/wiki-aaa"
+rm -f "$REC/hooktock"
+XDG_CONFIG_HOME="" XDG_DATA_HOME="" WIKIS_DIR="$EW" hook "$T/projects/tickhook" '{"source":"startup","session_id":"tick-3"}' >/dev/null
+n=0; while ! grep -q -- '--wiki-event tick' "$REC/hooktock" 2>/dev/null && [ "$n" -lt 100 ]; do sleep 0.1; n=$((n + 1)); done
+check "a broken link first among the extensions doesn't stop the tick" grep -q -- '--wiki-event tick' "$REC/hooktock"
+rm -f "$XD/wiki-hooktock" "$XD/wiki-aaa" "$REC/hooktock"
 expect "completion offers log and tick" "tick" "$W" __complete 2 extensions ""
 check "the docs give the contract's second version" grep -q 'wiki-event' "$REPO/docs/extensions.md"
 rm -rf "$XD" "$XS"
@@ -16653,9 +17208,11 @@ real() { python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$1";
 # copy of wiki.sh with no temp folder of the system's, run with no TMPDIR or one the test names,
 # shows what is taken from a folder that isn't one. Nothing else in it differs.
 notemp() { sed 's|^SCHED_TEMPS=.*|SCHED_TEMPS=""|' "$W" > "$1/wiki.sh" && chmod +x "$1/wiki.sh" && cp "$REPO/ui.sh" "$1/"; }
-# A place no test writes to and that is in no temp folder, for a collection the job is given:
-# nothing has to be there.
-SXSYS=/usr/share/llm-wiki-nonesuch
+# A place for a collection the job is given that is in no temp folder and that nothing writes to:
+# a name that isn't there, in this checkout, which the job's command is in, so it passes the same
+# check wherever the suite runs. A system folder's permissions differ from one machine to the next:
+# GitHub's runner leaves /usr/share open to more than root. Nothing has to be there, nor is made.
+SXSYS="$REPO/llm-wiki-nonesuch-$$"
 
 # Nothing is installed, and with no extension that works by itself there is nothing to install.
 expect "schedule status says it is off, with the fix" "Run: " sx extensions schedule
@@ -16701,7 +17258,9 @@ p = plistlib.load(open(sys.argv[1], "rb"))["EnvironmentVariables"]["PATH"].split
 fixed = sys.argv[2].split()
 assert p and p != os.environ["PATH"].split(":"), p
 assert all(e in fixed and os.path.isdir(e) and not e.startswith(sys.argv[3]) for e in p), p
-assert "/usr/bin" in p or not os.path.isdir("/usr/bin"), p' "$PLIST" "$SXPATH" "$T"
+# /usr/bin is there whenever it and the folders above it are root'"'"'s alone, as they are on a stock system.
+if all(os.path.isdir(x) and os.stat(x).st_mode & 0o022 == 0 for x in ("/", "/usr", "/usr/bin")):
+    assert "/usr/bin" in p, p' "$PLIST" "$SXPATH" "$T"
 check "and the plist says which version wrote it" grep -qF '<!-- llm-wiki tick, schedule 2 -->' "$PLIST"
 check "and not WIKIS_DIR nor XDG_STATE_HOME, since this sandbox's are in a temp folder" plist_has 'e = d["EnvironmentVariables"]; assert "WIKIS_DIR" not in e and "XDG_STATE_HOME" not in e, e'
 check "so the log for both outputs is in the usual state folder" plist_has 'assert d["StandardOutPath"] == d["StandardErrorPath"] == sys.argv[3] + "/.local/state/llm-wiki/schedule.log"' "$HOME"
@@ -16884,6 +17443,7 @@ check "and has the PATH" grep -q '^Environment="PATH=' "$UNITS/llm-wiki-tick.ser
 env LLM_WIKI_TEST_OS=linux WIKIS_DIR="$SXSYS/w\$1%x" "$TTYRUN" "$W" extensions schedule on </dev/null >/dev/null 2>&1
 # systemd expands % in Environment= but not $, so a $ is written as it is, and a % doubled.
 check "a collection with a \$ and a % is given as it is: the % doubled for systemd, the \$ not" grep -qxF "Environment=\"WIKIS_DIR=$SXSYS/w\$1%%x\"" "$UNITS/llm-wiki-tick.service"
+check "and nothing was made for these collections in the checkout" test ! -e "$SXSYS"
 check "and says which version wrote it, on its first line" test "$(head -n 1 "$UNITS/llm-wiki-tick.service")" = '# llm-wiki tick, schedule 2'
 cp "$UNITS/llm-wiki-tick.service" "$SX/service.was"
 { echo '# an older one'; sed '1d' "$SX/service.was"; echo 'Environment="NO_PROXY=llm-wiki tick, schedule 2"'; } > "$UNITS/llm-wiki-tick.service"
@@ -17000,7 +17560,7 @@ env -u TMPDIR LLM_WIKI_TEST_OS=linux "$SX/odd dir%/wiki.sh" extensions schedule 
 chmod o+w "$SX/odd dir%"
 out="$(env -u TMPDIR LLM_WIKI_TEST_OS=linux "$TTYRUN" "$SX/odd dir%/wiki.sh" extensions schedule on </dev/null 2>&1)"; code=$?
 chmod o-w "$SX/odd dir%"
-[ "$code" = 1 ] && case "$out" in *"or a folder it is in can be changed by other users, and a job would run whatever they put there. So nothing was changed. Do: "*) true ;; *) false ;; esac && ok "a wiki.sh in a folder others can write to is refused, with what to do" || bad "a wiki.sh in a folder others can write to is refused, with what to do" "exit $code: $out"
+[ "$code" = 1 ] && case "$out" in *"or a folder it is in can be changed by other users: $RODD can be written by anyone, not only by its owner. A job would run whatever they put there. So nothing was changed. Do: "*) true ;; *) false ;; esac && ok "a wiki.sh in a folder others can write to is refused, naming the folder and who can write to it, with what to do" || bad "a wiki.sh in a folder others can write to is refused, naming the folder and who can write to it, with what to do" "exit $code: $out"
 check "and no line was written" bash -c "! grep -q 'llm-wiki tick' '$SXB/crontab.txt'"
 mkdir -p "$SX/ww/inner"
 chmod 0777 "$SX/ww"
@@ -17026,13 +17586,36 @@ for v in "SSL_CERT_FILE=$SX/lnk.pem" "XDG_DATA_HOME=$SX/lnkdir/sub" "SSL_CERT_FI
   out="$(sxplace "$v")"
   case "$out" in *"Not given to the job"*"${v%%=*}."*) ok "not given to the job, and named: $v" ;; *) bad "not given to the job, and named: $v" "$out" ;; esac
   check "and not in the plist: $v" plist_has 'assert sys.argv[3] not in d["EnvironmentVariables"], d["EnvironmentVariables"]' "${v%%=*}"
+  case "$v" in
+    *"/ww/"*) why="$(real "$SX/ww") can be written by anyone, not only by its owner" ;;
+    *"/../"* | "SSL_CERT_FILE=//"*) why="it has an empty, . or .. part, or links that go round" ;;
+    *) why="it is in a temp folder" ;;
+  esac
+  case "$out" in *"${v%%=*}: $why"*) ok "and why, naming the folder that failed and who can write to it: $v" ;; *) bad "and why, naming the folder that failed and who can write to it: $v" "$out" ;; esac
 done
+# A folder its group can write to, when that group is neither root's nor the user's own (nor, on a
+# Mac, the administrators'): named, with the group. Only where the user's group isn't their own.
+mkdir -p "$SX/grp"
+chmod 0775 "$SX/grp"
+if [ "$(id -un)" != "$(id -gn)" ] && [ "$(id -g)" != 0 ] && [ "$(id -g)" != 80 ]; then
+  reset_calls
+  out="$(sxplace XDG_DATA_HOME="$SX/grp/sub")"
+  case "$out" in *"XDG_DATA_HOME: $(real "$SX/grp") can be written by the group $(id -gn), not only by its owner"*) ok "a folder another group can write to is named, with the group" ;; *) bad "a folder another group can write to is named, with the group" "$out" ;; esac
+else
+  skipped "a folder another group can write to is named, with the group (this user's group is their own, or root's or the administrators')"
+fi
+rm -rf "$SX/grp"
 # TMPDIR naming /, a folder holding the home folder, or one holding a folder of the job's PATH is
 # no temp folder of its own: it doesn't put those out of the job.
+# Compared with the job's PATH when there is no TMPDIR, so the test holds whatever this machine's
+# system folders allow.
+reset_calls
+env -u TMPDIR LLM_WIKI_TEST_OS=darwin "$TTYRUN" "$SX/odd dir%/wiki.sh" extensions schedule on </dev/null >/dev/null 2>&1
+SXBASE="$(python3 -c 'import plistlib, sys; print(plistlib.load(open(sys.argv[1], "rb"))["EnvironmentVariables"]["PATH"])' "$PLIST")"
 for v in / /usr "$SX"; do
   reset_calls
   env TMPDIR="$v" LLM_WIKI_TEST_OS=darwin SSL_CERT_FILE="$SX/good/ca.pem" "$TTYRUN" "$SX/odd dir%/wiki.sh" extensions schedule on </dev/null >/dev/null 2>&1
-  check "with TMPDIR=$v, the job still has /usr/bin and the user's certificate file" plist_has 'e = d["EnvironmentVariables"]; assert "/usr/bin" in e["PATH"].split(":") and e.get("SSL_CERT_FILE") == sys.argv[3], e' "$SX/good/ca.pem"
+  check "with TMPDIR=$v, the job's PATH is the one it has with no TMPDIR, and it has the user's certificate file" plist_has 'e = d["EnvironmentVariables"]; b = sys.argv[3].split("|"); assert e["PATH"] == b[0] and e.get("SSL_CERT_FILE") == b[1], (e, b)' "$SXBASE|$SX/good/ca.pem"
 done
 # With TMPDIR empty, the system's own temp folders still count: a Mac's per-user one among them.
 reset_calls
@@ -18004,6 +18587,9 @@ check "and one that would be more than an address in a command" test "$(tc_code 
 check "and one with a line break in it" test "$(tc_code "$W" extensions certs "$(printf 'https://jira.example\n.com')")" = 2
 check "and too many words" test "$(tc_code "$W" extensions certs https://a.example https://b.example)" = 2
 expect "certs --help says what it is for" "the proxy" "$W" extensions certs --help
+expect "on a Mac, it reads the System keychain" "this Mac's System keychain" env LLM_WIKI_TEST_OS=darwin "$W" extensions certs --help
+out="$(env LLM_WIKI_TEST_OS=linux "$W" extensions certs --help 2>&1)"
+case "$out" in *"Mac"* | *keychain*) bad "elsewhere, it names no keychain, and takes a .pem file" "$out" ;; *"With --from and your company's root certificate as a .pem file"*) ok "elsewhere, it names no keychain, and takes a .pem file" ;; *) bad "elsewhere, it names no keychain, and takes a .pem file" "$out" ;; esac
 if command -v openssl >/dev/null 2>&1; then
 tc_ca() {
   printf '[req]\ndistinguished_name=dn\nx509_extensions=v3\nprompt=no\n[dn]\nCN=%s\nO=Acme Corp\n[v3]\nbasicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign,cRLSign\nsubjectKeyIdentifier=hash\n' "$1" > "$TC/fx/$2.cnf"
@@ -18464,6 +19050,12 @@ check "and no git was made" test ! -e "$HC/.git"
 printf 'y\n--force\n' | env HOME="$HT/n2" WIKIS_DIR="$HT/n2/wikis" "$TTYRUN" "$W" setup git >/dev/null 2>&1 || true
 expect "run again, setup git says the history is kept and asks nothing" "A history of your wikis is kept on this machine. Obsidian Sync carries them to your other devices. Git isn't needed." env HOME="$HT/home" WIKIS_DIR="$HC" "$TTYRUN" "$W" setup git </dev/null
 expect "the guide's git row names the history" "history on" hw setup --guide git
+# A whole setup asks about Obsidian before git, so a vault made then gets the history offer.
+HO="$HT/ob/home"; mkdir -p "$HO/Library/Application Support/obsidian" "$HO/.config/obsidian"
+env HOME="$HO" WIKIS_DIR="$HO/wikis" "$W" init >/dev/null 2>&1
+out="$(printf 'y\ny\n\n' | env HOME="$HO" WIKIS_DIR="$HO/wikis" "$TTYRUN" "$W" setup 2>&1)"
+case "$out" in *"SETUP  Git"*"SETUP  Obsidian"*) bad "a whole setup asks about Obsidian before git, and a vault made there gets the history offer" "$out" ;; *"SETUP  Obsidian"*"Write the starter settings?"*"SETUP  Git"*"Does an app carry this folder to your other devices?"*"A history of "*) ok "a whole setup asks about Obsidian before git, and a vault made there gets the history offer" ;; *) bad "a whole setup asks about Obsidian before git, and a vault made there gets the history offer" "$out" ;; esac
+check "and no git was made" test ! -e "$HO/wikis/.git"
 # A collection inside someone's larger repository, such as a home folder kept in git, has no git of its own.
 mkdir -p "$HT/p/home/wikis"
 git -C "$HT/p/home" init -q 2>/dev/null
@@ -20493,6 +21085,151 @@ mkdir -p "$RN/docs/research"; git -C "$RN" mv wiki.sh docs/research/wiki.sh; git
 check "as git lists it, the move needs the suite" test "$(git -C "$RN" diff --name-only --no-renames "$RNB...HEAD" | "$REPO/scripts/ci-changes.sh")" = true
 check "and without that word it did not" test "$(git -C "$RN" diff --name-only -M "$RNB...HEAD" | "$REPO/scripts/ci-changes.sh")" = false
 
+# scripts/ci-news-merge.sh: a pull request's commit that only merges main into the branch,
+# where git's one conflict was NEWS.md and every entry was kept, needs no suite once the
+# branch's commit before it passed. Anything else, or anything it can't tell, runs it.
+# Made-up repositories, and a gh on the PATH that answers from $NM/checks.
+NM="$T/newsmerge"; mkdir -p "$NM/bin"
+cat > "$NM/bin/gh" <<EOF
+#!/bin/sh
+printf '%s\n' "\$*" >> "$NM/gh.args"
+[ ! -e "$NM/gh.fail" ] || exit 1
+cat "$NM/checks"
+EOF
+chmod +x "$NM/bin/gh"
+nmg() { git -C "$NMD" -c user.name=t -c user.email=t@example.com -c commit.gpgsign=false "$@"; }
+nmnews() { printf '# News\n'; for e in "$@"; do printf '\n## 2026-01-0%s: Entry %s\n\n- Line %s.\n' "$e" "$e" "$e"; done; }
+# nmstart <name> [clean|two]: main (NMB, the pull request's base) and a branch (whose last
+# commit is NMP1) each put an entry at the top of NEWS.md and change a different line of
+# wiki.sh; then main is merged into the branch. It conflicts in NEWS.md only, left for the
+# caller to resolve. clean: the branch leaves NEWS.md alone, so the merge has no conflict.
+# two: the branch changes main's line of wiki.sh too, so that conflicts as well.
+nmstart() {
+  NMD="$NM/$1"; mkdir -p "$NMD"; git -C "$NMD" init -q
+  nmnews 1 > "$NMD/NEWS.md"; seq 1 50 > "$NMD/wiki.sh"
+  nmg add -A; nmg commit -q -m base; nmg branch -M trunk
+  NMC0="$(nmg rev-parse HEAD)"
+  nmnews 2 1 > "$NMD/NEWS.md"; { seq 1 39; echo forty; seq 41 50; } > "$NMD/wiki.sh"
+  nmg commit -q -am main; NMB="$(nmg rev-parse HEAD)"
+  nmg checkout -q -b work "$NMC0"
+  [ "${2:-}" = clean ] || nmnews 3 1 > "$NMD/NEWS.md"
+  if [ "${2:-}" = two ]; then { seq 1 9; echo ten; seq 11 39; echo FORTY; seq 41 50; } > "$NMD/wiki.sh"; else { seq 1 9; echo ten; seq 11 50; } > "$NMD/wiki.sh"; fi
+  nmg commit -q -am work; NMP1="$(nmg rev-parse HEAD)"
+  nmg merge -q --no-edit "$NMB" >/dev/null 2>&1 || true
+}
+# Every entry kept, and wiki.sh as git merged it.
+nmkeep() { nmnews 3 2 1 > "$NMD/NEWS.md"; }
+nmdone() { nmg add -A; nmg commit -q --no-edit; }
+NMPASSED="$(printf 'changes\tcompleted\tsuccess\nlint\tcompleted\tsuccess\ngo\tcompleted\tsuccess\nhelper\tcompleted\tsuccess\nsmoke part 1 (ubuntu-latest)\tcompleted\tsuccess\nsmoke part 1 (macos-latest)\tcompleted\tsuccess\nrelease\tcompleted\tskipped\nsmoke (ubuntu-latest)\tcompleted\tsuccess\nsmoke (macos-latest)\tcompleted\tsuccess')"
+printf '%s\n' "$NMPASSED" > "$NM/checks"
+# nm [<base> [<event> [<head>]]]: what the script says for the repository's last commit, its why in $NM/why.
+nm() { env GIT_DIR="$NMD/.git" PATH="$NM/bin:$PATH" GH_REPO=owner/repo "$REPO/scripts/ci-news-merge.sh" "${2:-pull_request}" "${1:-$NMB}" "${3:-$(nmg rev-parse HEAD)}" 2>"$NM/why"; }
+# nmis <true|false> <why it says> <name> [<nm's arguments>...]
+nmis() {
+  local want="$1" why="$2" name="$3" got
+  shift 3
+  got="$(nm "$@")"
+  if [ "$got" = "$want" ] && grep -qF -- "$why" "$NM/why"; then ok "$name"; else bad "$name" "said ${got:-nothing}: $(cat "$NM/why" 2>/dev/null)"; fi
+}
+nmstart ok; nmkeep; nmdone
+NMH="$(nmg rev-parse HEAD)"
+: > "$NM/gh.args"
+nmis false "so the suite is skipped" "a merge of main whose one conflict, NEWS.md, kept every entry skips the suite once the branch's last commit passed"
+check "and it asked about the checks of the branch's last commit" grep -q "^api --paginate repos/owner/repo/commits/$NMP1/check-runs?filter=latest&per_page=100 --jq " "$NM/gh.args"
+nmis true "not a pull request" "a push of that commit runs it" "$NMB" push
+nmis true "not a pull request" "and so does a run started by hand" "$NMB" workflow_dispatch
+nmis true "second parent is not on the base branch" "a merge of a commit that isn't on the base branch runs it" "$NMC0"
+nmis true "first parent is on the base branch" "and a merge whose first parent is on it, as when main took the branch, runs it" "$NMH"
+nmis true "the head commit is not a merge" "an ordinary commit is left to the list of files" "$NMB" pull_request "$NMP1"
+nmis true "base commit isn't here" "a base commit that isn't there runs it" 0123456789012345678901234567890123456789
+check "and so does none" test "$(env GIT_DIR="$NMD/.git" "$REPO/scripts/ci-news-merge.sh" pull_request 2>/dev/null)" = true
+NMO="$(nmg commit-tree "$NMH^{tree}" -p "$NMP1" -p "$NMB" -p "$NMC0" -m octopus)"
+nmis true "merges more than two commits" "an octopus merge runs it" "$NMB" pull_request "$NMO"
+# P1 must have passed: every check finished, none failed, and the four that stand for the
+# workflow passed. A required smoke check that was skipped is not a pass.
+# nmwith <name> <status> <conclusion>: the passed checks, with that one's line instead.
+nmwith() { printf '%s\n' "$NMPASSED" | awk -F '\t' -v n="$1" '$1 != n'; [ -z "$2" ] || printf '%s\t%s\t%s\n' "$1" "$2" "$3"; }
+while IFS='|' read -r label name status conclusion why; do
+  nmwith "$name" "$status" "$conclusion" > "$NM/checks"
+  nmis true "$why" "it runs the suite when, on the branch's last commit, $label"
+done <<EOF
+a smoke part failed|smoke part 1 (macos-latest)|completed|failure|ended failure
+lint is still running|lint|in_progress||"lint" on $NMP1 hasn't finished
+a check is queued|go|queued||hasn't finished
+a check was cancelled|helper|completed|cancelled|ended cancelled
+one timed out|go|completed|timed_out|ended timed_out
+lint was skipped|lint|completed|skipped|"lint" on $NMP1 didn't pass
+the required check on macOS was skipped|smoke (macos-latest)|completed|skipped|didn't pass
+changes was skipped|changes|completed|skipped|"changes" on $NMP1 didn't pass
+the required check on Linux is missing|smoke (ubuntu-latest)|||"smoke (ubuntu-latest)" on $NMP1 didn't pass
+EOF
+: > "$NM/checks"
+nmis true "has no checks yet" "and when it has no checks yet, as when CI was still starting on it"
+printf '%s\n' "$NMPASSED" > "$NM/checks"; : > "$NM/gh.fail"
+nmis true "can't be read" "and when its checks can't be read"
+rm -f "$NM/gh.fail"
+nmis false "skipped" "with them passed again, it skips"
+nmstart evil; nmkeep; echo extra >> "$NMD/wiki.sh"; nmdone
+nmis true "differs from git's merge in more than NEWS.md: NEWS.md wiki.sh" "a merge that also changes another file runs it"
+nmstart sub; nmkeep; nmg add -A; nmg update-index --add --cacheinfo "160000,$NMC0,vendor/x"; nmg config diff.ignoreSubmodules all; nmg commit -q --no-edit
+nmis true "in more than NEWS.md: NEWS.md vendor/x" "and one that adds a submodule, though the repository's git is told to ignore them"
+nmstart mode; nmkeep; nmg add -A; nmg update-index --chmod=+x NEWS.md; nmg commit -q --no-edit
+nmis true "not a plain file" "and one that makes NEWS.md executable"
+nmstart two two; nmkeep; { seq 1 9; echo ten; seq 11 39; echo forty; seq 41 50; } > "$NMD/wiki.sh"; nmdone
+nmis true "conflicts are not NEWS.md alone: NEWS.md wiki.sh" "a conflict in a second file runs it"
+nmstart drop; nmnews 3 1 > "$NMD/NEWS.md"; nmdone
+nmis true "lost entries: ## 2026-01-02: Entry 2;" "a NEWS.md that dropped main's entry runs it"
+nmstart drop2; nmnews 2 1 > "$NMD/NEWS.md"; nmdone
+nmis true "lost entries: ## 2026-01-03: Entry 3;" "and one that dropped the branch's"
+nmstart marks; nmdone
+nmis true "so the suite runs" "a NEWS.md committed with git's conflict markers runs it"
+nmstart marks2; { nmnews 3 2 1; printf '>>>>>>> trunk\n'; } > "$NMD/NEWS.md"; nmdone
+nmis true "has a conflict marker" "and so does one with a marker left over"
+nmstart clean clean
+check "a merge of main with no conflict is still a merge of two parents" test "$(nmg rev-list --parents -n 1 HEAD | wc -w | tr -d ' ')" = 3
+nmis true "had no conflict" "a merge of main with no conflict runs it: nothing made it necessary, so it is there to test the two together"
+# Two merge bases: main and the branch each merged the other's commit before the entries.
+NMD="$NM/criss"; mkdir -p "$NMD"; git -C "$NMD" init -q
+nmnews 1 > "$NMD/NEWS.md"; seq 1 50 > "$NMD/wiki.sh"; echo a > "$NMD/a"; echo b > "$NMD/b"
+nmg add -A; nmg commit -q -m base; nmg branch -M trunk; NMC0="$(nmg rev-parse HEAD)"
+echo a2 > "$NMD/a"; nmg commit -q -am m1; NMM1="$(nmg rev-parse HEAD)"
+nmg checkout -q -b work "$NMC0"; echo b2 > "$NMD/b"; nmg commit -q -am w1; NMW1="$(nmg rev-parse HEAD)"
+nmg merge -q --no-edit "$NMM1" >/dev/null 2>&1
+nmg checkout -q trunk; nmg merge -q --no-edit "$NMW1" >/dev/null 2>&1
+nmnews 2 1 > "$NMD/NEWS.md"; nmg commit -q -am m2; NMB="$(nmg rev-parse HEAD)"
+nmg checkout -q work; nmnews 3 1 > "$NMD/NEWS.md"; nmg commit -q -am w2
+nmg merge -q --no-edit "$NMB" >/dev/null 2>&1 || true; nmkeep; nmdone
+nmis true "more than one merge base" "a merge whose parents have two merge bases runs it"
+# What gh is asked to print, as GitHub's answer has it: GitHub Actions' runs only.
+NMJQ="$(sed -n "s/^JQ='\(.*\)'\$/\1/p" "$REPO/scripts/ci-news-merge.sh")"
+if command -v jq >/dev/null 2>&1; then
+  check "gh prints each of GitHub Actions' checks as its name, status and conclusion" test "$(printf '%s' '{"check_runs":[{"name":"lint","status":"completed","conclusion":"success","app":{"slug":"github-actions"}},{"name":"go","status":"in_progress","conclusion":null,"app":{"slug":"github-actions"}},{"name":"lint","status":"completed","conclusion":"success","app":{"slug":"another-app"}}]}' | jq -r "$NMJQ")" = "$(printf 'lint\tcompleted\tsuccess\ngo\tin_progress\t')"
+else
+  skipped "gh prints each of GitHub Actions' checks as its name, status and conclusion (jq isn't installed)"
+fi
+# The checks it wants passed are the ones the workflow has: changes, lint, and the name of
+# smoke-result, which branch protection requires, on each system in its matrix.
+NMWANT="$(printf 'changes\nlint\n'; sed -n '/^  smoke-result:/,/^  [a-z]/p' "$CIY" | sed -n 's/^        os: \[\(.*\)\]$/\1/p' | tr -d ' ' | tr ',' '\n' | sed 's/^\(..*\)$/smoke (\1)/')"
+NMHAS="$(sed -n '/^REQUIRED="/,/"$/p' "$REPO/scripts/ci-news-merge.sh" | sed 's/^REQUIRED="//; s/"$//')"
+check "it wants passed the checks that stand for the workflow: changes, lint and both required smoke checks" test "$NMHAS" = "$NMWANT"
+NMSR="$(sed -n '/^  smoke-result:/,$p' "$CIY")"
+NMJOBS="$(sed -n '/^  changes:/,/^  [a-z]/p;/^  lint:/,/^  [a-z]/p' "$CIY")"
+# shellcheck disable=SC2016
+case "$NMSR" in
+  *'
+    name: smoke (${{ matrix.os }})
+'*) case "$NMJOBS" in *'
+    name:'*) bad "which are the names CI gives them" "changes or lint has a name of its own" ;; *) ok "which are the names CI gives them" ;; esac ;;
+  *) bad "which are the names CI gives them" "smoke-result is named otherwise" ;;
+esac
+# The workflow asks it only when the list of files said the suite is needed.
+check "CI asks it, after the list of files, when that said the suite is needed" grep -q 'if \[ "\$suite" = true \] && \[ "\$(scripts/ci-news-merge.sh "\$EVENT" "\$BASE" "\$HEAD")" = false \]; then' "$CIY"
+NMCH="$(sed -n '/^  changes:/,/^  [a-z]/p' "$CIY" | tr -d ' \n')"
+# shellcheck disable=SC2016
+case "$NMCH" in *'EVENT:${{github.event_name}}GH_TOKEN:${{github.token}}GH_REPO:${{github.repository}}'*) ok "and gives it the event, the token and the repository" ;; *) bad "and gives it the event, the token and the repository" ;; esac
+check "the lint job, which runs for every change, checks NEWS.md as the suite does" grep -q '^        run: LLM_WIKI_NO_GO=1 tests/smoke.sh --section News$' "$CIY"
+check "and that section is the one that checks NEWS.md's entries" bash -c "sed -n '/^if section \"News\"; then/,/^if section /p' '$REPO/tests/smoke.sh' | grep -q 'NEWS.md entries are one line per change, four at most'"
+
 # A note that grew past the limit after it was looked at was cut at the limit, saved, and the
 # rest lost with the inbox's copy. Now it is put back whole.
 check "an inbox note that has grown past the limit since it was looked at is put back whole, not cut and saved" bash -c "
@@ -20554,8 +21291,9 @@ done
 # Only the release job can write, and it runs none of the pull request's code: it checks
 # nothing out. It publishes only once every test has passed on the commit (W0-3-F1).
 # Every permissions: block in the file, with what it grants: the workflow's, exactly
-# contents: read, and one job's, the release's, exactly contents: write. Any other scope,
-# or write-all, anywhere, fails here.
+# contents: read; the changes job's, that and checks: read, to read whether a branch's
+# commit passed; and the release's, exactly contents: write. Any other scope, or
+# write-all, anywhere, fails here.
 CIPERM="$(awk '
   /^jobs:/ { injobs = 1 }
   /^  [a-z][a-z0-9_-]*:$/ { job = substr($1, 1, length($1) - 1) }
@@ -20563,7 +21301,7 @@ CIPERM="$(awk '
   inperm && /^ *#/ { next }
   inperm { if (match($0, /[^ ]/) > ind) { l = $0; sub(/^ */, "", l); print where " " l; next } inperm = 0 }
 ' "$CIY" | tr '\n' ';')"
-check "the workflow's token can only read, and only the release job's can write, its contents and nothing else" test "$CIPERM" = "workflow permissions:;workflow contents: read;release permissions:;release contents: write;"
+check "the workflow's token can only read, the changes job's reads checks too, and only the release job's can write, its contents and nothing else" test "$CIPERM" = "workflow permissions:;workflow contents: read;changes permissions:;changes contents: read;changes checks: read;release permissions:;release contents: write;"
 check "which checks out nothing" bash -c "! sed -n '/^  release:/,/^  [a-z]/p' '$CIY' | grep -q 'actions/checkout'"
 check "and waits for lint, the Go tests, the helper's check and every smoke part" bash -c "sed -n '/^  release:/,/^  [a-z]/p' '$CIY' | grep -qx '    needs: \[changes, lint, go, helper, smoke\]'"
 CIRELIF="$(sed -n '/^  release:/,/^  [a-z]/p' "$CIY" | sed -n 's/^    if: //p')"
@@ -21625,6 +22363,48 @@ case "$out" in *"ask how the folder is laid out"*"/tickets/EMPTY' none"*) ok "a 
 out="$(hook "$TF" '{"source":"startup"}')"
 case "$out" in *"knowledge wiki is "*"/tfalpha"*"It holds clones of"*"so their wikis are this session's"*) ok "and in a folder of clones, the hook gives the first clone's wiki and names the others" ;; *) bad "and in a folder of clones, the hook gives the first clone's wiki and names the others" "$out" ;; esac
 lacks "the hook no longer falls back without saying why" "isn't in a repository, so the shared wiki is its wiki" hook "$TF" '{"source":"startup"}'
+# Code review W3-1-F5: each wiki the clones have gives the session its reminders and its
+# waiting notes, not the first alone, and in no more calls into wiki.sh.
+printf '\n## Reminders\n\n- before bash `deploy-beta`: Beta deploys go through the queue.\n' >> "$WIKIS_DIR/tfbeta/wiki/conventions.md"
+printf 'Captured: 2026-01-02\n\nA beta note.\n' > "$WIKIS_DIR/tfbeta/raw/2026-01-02-090000-tfb.md"
+cp "$WIKIS_DIR/global/wiki/conventions.md" "$T/global-conventions.keep"
+printf '\n## Reminders\n\n- on bash `shared-cmd`: A rule of the shared wiki.\n' >> "$WIKIS_DIR/global/wiki/conventions.md"
+is_ln="$("$W" __place "$TF" | sed -n 3p)"
+[ "$is_ln" = "$WIKIS_DIR/tfbeta" ] && ok "__place names the other wikis after its note, one a line" || bad "__place names the other wikis after its note, one a line" "$is_ln"
+out="$(hook "$TF" '{"source":"startup","session_id":"tf-many"}')"
+case "$out" in *"1 note(s) in raw/ (tfbeta 1) are waiting to be compiled."*) ok "the hook counts the other wiki's waiting notes, by name" ;; *) bad "the hook counts the other wiki's waiting notes, by name" "$out" ;; esac
+check "and the session's reminders include the other wiki's" grep -q "	deploy-beta	Beta deploys go through the queue.	tfbeta\$" "$HOME/.local/state/llm-wiki/reminders/tf-many.tsv"
+check "with the built-in ones written once" test "$(grep -c '	gh release create	' "$HOME/.local/state/llm-wiki/reminders/tf-many.tsv")" = 1
+check "and a reminder of the shared wiki both link to, once" test "$(grep -c '	shared-cmd	' "$HOME/.local/state/llm-wiki/reminders/tf-many.tsv")" = 1
+# Code review, round two: each wiki with waiting notes was one more run of wiki.sh, in a hook
+# that has ten seconds. With background compile off, it is asked once, not once a wiki.
+printf 'Captured: 2026-01-02\n\nAn alpha note.\n' > "$WIKIS_DIR/tfalpha/raw/2026-01-02-090000-tfa.md"
+printf '{"source":"startup","session_id":"tf-ask"}' | CLAUDE_PLUGIN_ROOT="$REPO" CLAUDE_PLUGIN_DATA="$T/data" CLAUDE_PROJECT_DIR="$TF" bash -x "$REPO/hooks/session-start.sh" >"$T/tf-ask.out" 2>"$T/tf-ask.trace" || true
+check "with background compile off, the hook asks to start a run once, not once a wiki" test "$(grep -c 'wiki.sh compile --auto' "$T/tf-ask.trace")" = 1
+check "and still names each wiki's waiting notes" grep -q 'tfalpha 1, tfbeta 1' "$T/tf-ask.out"
+rm -f "$WIKIS_DIR/tfalpha/raw/2026-01-02-090000-tfa.md" "$T/tf-ask.out" "$T/tf-ask.trace"
+# A wiki whose name holds a backslash is counted by its name: awk -v read it as an escape.
+cp -R "$WIKIS_DIR/tfbeta" "$WIKIS_DIR/tf\\q"
+mkdir -p "$T/tickets/BS-1/tfalpha" "$T/tickets/BS-1/tf\\q"
+git init -q "$T/tickets/BS-1/tfalpha"; git init -q "$T/tickets/BS-1/tf\\q"
+out="$(hook "$T/tickets/BS-1" '{"source":"startup","session_id":"tf-bs"}')"
+case "$out" in *'(tf\\q 1)'*) ok "a wiki whose name holds a backslash has its waiting notes counted" ;; *) bad "a wiki whose name holds a backslash has its waiting notes counted" "$out" ;; esac
+rm -rf "$WIKIS_DIR/tf\\q" "$T/tickets/BS-1"
+# __place splits its list of wikis at spaces, and matches no name against the files where it runs.
+cp -R "$WIKIS_DIR/tfbeta" "$WIKIS_DIR/pl[1]"
+rm -f "$WIKIS_DIR/pl[1]/raw/"*.md
+mkdir -p "$T/tickets/GL-1/pl[1]" "$T/glob-here"; git init -q "$T/tickets/GL-1/pl[1]"; : > "$T/glob-here/pl1"
+out="$(cd "$T/glob-here" && "$W" __place "$T/tickets/GL-1" | sed -n 1p)"
+[ "$out" = "$WIKIS_DIR/pl[1]" ] && ok "__place names a wiki whose name looks like a pattern as it is" || bad "__place names a wiki whose name looks like a pattern as it is" "$out"
+rm -rf "$WIKIS_DIR/pl[1]" "$T/tickets/GL-1" "$T/glob-here"
+# A path with a tab in it is one folder: two names for one wiki give its reminders once.
+{ printf 'set -euo pipefail\nis_wiki() { [ -d "$1" ]; }\nreminders_of() { printf "row %%s\\n" "${1##*/}"; }\nbuiltin_reminders() { :; }\n'; sed -n '/^session_reminders() {/,/^}/p; /^same_wiki() {/,/^}/p' "$W"; } > "$T/samewiki.sh"
+mkdir -p "$T/w	tab"; ln -s "$T/w	tab" "$T/w-link"
+out="$(bash -c '. "$1"; session_reminders "$2" "$3"' _ "$T/samewiki.sh" "$T/w	tab" "$T/w-link" 2>&1)"
+[ "$out" = "row w	tab" ] && ok "a wiki whose path holds a tab, named twice, gives its reminders once" || bad "a wiki whose path holds a tab, named twice, gives its reminders once" "$out"
+rm -rf "$T/w	tab" "$T/w-link" "$T/samewiki.sh"
+rm -f "$WIKIS_DIR/tfbeta/raw/2026-01-02-090000-tfb.md"
+cp "$T/global-conventions.keep" "$WIKIS_DIR/global/wiki/conventions.md"
 # The home folder is where a hook lands with no folder to go on. The MCP server's
 # checks cover the temporary folder it runs from.
 mkdir -p "$HOME/somerepo" && git init -q "$HOME/somerepo"
@@ -21812,6 +22592,11 @@ out="$(msg 'Why did msg-88 change the limit?')"
 case "$out" in "- tfmsg wiki: [Quota]("*"/tfmsg/wiki/concepts/quota.md): The limits on a customer.") ok "and finds a page by its text, whatever the case" ;; *) bad "and finds a page by its text, whatever the case" "$out" ;; esac
 out="$(msg 'Where is reconcile_ledger_totals called?')"
 case "$out" in "- tfmsg wiki: [Billing run]("*"/tfmsg/wiki/concepts/billing.md): The nightly billing run.") ok "a name out of code finds a page by its text" ;; *) bad "a name out of code finds a page by its text" "$out" ;; esac
+# A title with parentheses, such as "Quota (v2)", loses nothing: the link is what follows the first "](".
+printf -- '# Quota v2\n\nThe new limits came in with MSG-66.\n' > "$WIKIS_DIR/tfmsg/wiki/concepts/quotav2.md"
+printf -- '- [Quota (v2)](wiki/concepts/quotav2.md): The limits, second try.\n' >> "$WIKIS_DIR/tfmsg/index.md"
+out="$(msg 'What came in with MSG-66?')"
+case "$out" in "- tfmsg wiki: [Quota (v2)]("*"/tfmsg/wiki/concepts/quotav2.md): The limits, second try.") ok "a page whose index title holds parentheses is found by its text, with its link whole" ;; *) bad "a page whose index title holds parentheses is found by its text, with its link whole" "$out" ;; esac
 out="$(msg 'Why do the invoice retries stall?')"
 case "$out" in "- tfmsg wiki: [Invoice retries]("*"/tfmsg/wiki/concepts/invoices.md): How the invoice queue retries failed payments.") ok "two ordinary words in one index line find it" ;; *) bad "two ordinary words in one index line find it" "$out" ;; esac
 check "one ordinary word doesn't" test -z "$(msg 'Tell me about the gateway')"
@@ -21902,6 +22687,20 @@ check "the same message twice in a session gives nothing the second time" test -
 check "and so does another message that finds the same page" test -z "$(uphook "$T/tickets/plain" s-1 'Remind me of MSG-77, please')"
 out="$(uphook "$T/tickets/plain" s-2 'What does MSG-77 need?' | upctx)"
 case "$out" in *"[MSG-77 plan]"*) ok "another session is handed it again" ;; *) bad "another session is handed it again" "$out" ;; esac
+# Code review W3-1-F11: after a compaction or a /clear the session no longer remembers what it
+# was handed, so the same message hands it over again. A resume keeps the record.
+hook "$T/tickets/plain" '{"session_id":"s-2","source":"resume"}' >/dev/null
+check "after a resume the same message gives nothing" test -z "$(uphook "$T/tickets/plain" s-2 'What does MSG-77 need?')"
+for src in compact clear; do
+  hook "$T/tickets/plain" '{"session_id":"s-2","source":"'"$src"'"}' >/dev/null
+  out="$(uphook "$T/tickets/plain" s-2 'What does MSG-77 need?' | upctx)"
+  case "$out" in *"[MSG-77 plan]"*) ok "after a $src the same message hands the page over again" ;; *) bad "after a $src the same message hands the page over again" "$out" ;; esac
+done
+# Code review W3-1-F6: a session id is one plain name. One with a tab in it moved the folder the
+# notices were taken for.
+out="$(printf '%s' '{"session_id":"x\t/elsewhere","cwd":"","prompt":"What does MSG-77 need?"}' | CLAUDE_PLUGIN_ROOT="$REPO" bash "$REPO/hooks/user-prompt.sh"; echo "rc=$?")"
+[ "$out" = "rc=0" ] && ok "a session id with a tab in it is handed nothing, and the hook exits 0" || bad "a session id with a tab in it is handed nothing, and the hook exits 0" "$out"
+check "and keeps no state for it" test ! -e "$HOME/.local/state/llm-wiki/recall/x.seen"
 out="$(uphook "$T/tickets/plain" s-1 'MSG-77 and MSG-88' | upctx)"
 case "$out" in *"[Quota]"*) case "$out" in *"MSG-77 plan"*) bad "a later message is handed only what is new" "$out" ;; *) ok "a later message is handed only what is new" ;; esac ;; *) bad "a later message is handed only what is new" "$out" ;; esac
 check "the hook exits 0 with output" sh -c 'printf "{\"session_id\":\"s-9\",\"cwd\":\"/\",\"prompt\":\"MSG-77\"}" | CLAUDE_PLUGIN_ROOT="$1" sh "$1/hooks/user-prompt.sh" >/dev/null' _ "$REPO"
@@ -22087,6 +22886,13 @@ ES-2022, TS-5, WCAG-2, OAUTH-2
 see https://example.com/?q=ABC-123
 EOF2
 check "a key in a link that isn't Jira's is nothing, even when a wiki holds the project" test -z "$(AHOME="$T/atlneg26" atl "$AP" atn-url 'see https://example.com/?q=VID-5 and https://github.com/acme/x/tree/PAY-9-fix')"
+# A word like PR-12 or STEP-1 is no ticket, even when a wiki holds one: the words the recall
+# already skips (code review W3-1-F7). A real project's key in the same message still is.
+printf -- '- [Merges](wiki/concepts/m.md): PR-3 and STEP-1 were merged, and ZED-4 was the last ticket.\n' >> "$WIKIS_DIR/tfatl/index.md"
+mkdir -p "$T/atlneg28" "$T/atlneg29"
+check "PR-12 and STEP-1 are not tickets, though a wiki holds a PR and a STEP key" test -z "$(AHOME="$T/atlneg28" atl "$AP" atn-28 'PR-12 and STEP-1 are done')"
+out="$(AHOME="$T/atlneg29" atl "$AP" atn-29 'PR-12 is done, and so is ZED-5')"
+case "$out" in "The user's message names a Jira ticket (ZED-5)."*) ok "and a key of a project beside them still is" ;; *) bad "and a key of a project beside them still is" "$out" ;; esac
 # The rules that do say so. Rule 1, a Jira link, is above (ABC-12, in no wiki). Rule 2, the
 # folder or the branch:
 mkdir -p "$T/atlf/QQQ-500" "$T/atlb"
@@ -22318,13 +23124,15 @@ fi
 
 if section "Tour"; then
 TH="$T/tour-home"
-TD="$TH/tmp/llm-wiki-tour"
+# The sandbox is in the user's own cache folder, not the temp folder (code review L22).
+TD="$TH/.cache/llm-wiki/tour"
 mkdir -p "$TH/tmp"
 # shellcheck disable=SC2120
-tour() { env -u WIKIS_DIR -u XDG_CONFIG_HOME -u XDG_STATE_HOME HOME="$TH" TMPDIR="$TH/tmp" "$W" tour "$@"; }
+tour() { env -u WIKIS_DIR -u XDG_CONFIG_HOME -u XDG_STATE_HOME -u XDG_CACHE_HOME HOME="$TH" TMPDIR="$TH/tmp" "$W" tour "$@"; }
 tour_again() { tour >/dev/null && find "$TD/wikis/harbor-api/raw" -name '*tour-note*' | grep -q .; }
 tw() { env -u WIKIS_DIR "$TD/wiki" "$@"; }
 out="$(tour)"
+check "the tour's sandbox is in the cache folder, private to the user, and not in the temp folder" bash -c "[ -d '$TD' ] && [ ! -e '$TH/tmp/llm-wiki-tour' ] && [ \"\$(ls -ld '$TD' | cut -c 1-10)\" = drwx------ ]"
 case "$out" in *"# The llm-wiki tour"*"$TD/wiki"*) ok "the tour prints its guide, naming the sandbox's command" ;; *) bad "the tour prints its guide, naming the sandbox's command" "$out" ;; esac
 case "$out" in *"@DIR@"* | *"@W@"* | *"@REAL@"*) bad "and fills in every placeholder" "$out" ;; *) ok "and fills in every placeholder" ;; esac
 check "the guide's sandbox has the code" test -f "$TD/code/harbor-api/delivery/retry.go"
@@ -22375,6 +23183,19 @@ lacks "the sandbox's status doesn't see it" "real-one\|also:" tw status
 lacks "and --collection can't reach it" "real-one" tw status --collection default
 rm -rf "$TH/wikis"
 check "a repeat keeps the sandbox, so a tour can pick up later" tour_again
+# A sandbox that is a link is not trusted for the marker it leads to: the tour builds its own in
+# its place and leaves what the link led to alone (code review L22).
+mv "$TD" "$TH/decoy"
+ln -s "$TH/decoy" "$TD"
+out="$(tour)"
+check "a link to a folder holding the marker is not a sandbox to reuse" bash -c "[ ! -L '$TD' ] && [ -x '$TD/wiki' ] && [ -f '$TH/decoy/wiki' ]"
+case "$out" in *"$TD/wiki"*) ok "and the tour still names its own command" ;; *) bad "and the tour still names its own command" "$out" ;; esac
+check "and the other folder is left as it was" test -f "$TH/decoy/wikis/harbor-api/index.md"
+rm -rf "$TH/decoy"
+# XDG_CACHE_HOME moves it, and --dir still takes any folder.
+out="$(env -u WIKIS_DIR -u XDG_CONFIG_HOME -u XDG_STATE_HOME XDG_CACHE_HOME="$TH/xdg-cache" HOME="$TH" TMPDIR="$TH/tmp" "$W" tour --guide)"
+check "XDG_CACHE_HOME says where the cache folder is" test -x "$TH/xdg-cache/llm-wiki/tour/wiki"
+env -u WIKIS_DIR -u XDG_CONFIG_HOME -u XDG_STATE_HOME XDG_CACHE_HOME="$TH/xdg-cache" HOME="$TH" "$W" tour --clean >/dev/null
 mkdir -p "$T/not-a-tour" && echo keep > "$T/not-a-tour/keep"
 expect "clean refuses a folder that isn't a sandbox" "isn't a tour's sandbox" tour --dir "$T/not-a-tour" --clean
 expect "and the tour won't build in one" "already holds other files" tour --dir "$T/not-a-tour"
@@ -23058,6 +23879,28 @@ printf '#!/bin/sh\ncat >/dev/null\nexit 6\n' > "$HK/bin/python3"; chmod +x "$HK/
 out="$(printf '{}' | hw PATH="$HK/bin:$PATH" sh "$REPO/hooks/agy-hook.sh" tool)"; code=$?
 rm -f "$HK/bin/python3"
 [ "$code:$out" = '0:{"decision": "allow"}' ] && grep -q "$(printf '\tagy-tool\t6\treminders.py$')" "$HLOG" && ok "Antigravity's tool-call hook still allows the call, and notes its Python failing" || bad "Antigravity's tool-call hook still allows the call, and notes its Python failing" "exit $code: $out $(cat "$HLOG")"
+# Code review W3-1-F13: the other agents' start hooks without python3 still reply, in the
+# agent's shape and saying why, and leave one line. And the session hook with no HOME exits 0.
+mkdir -p "$HK/nopy"
+for d in /usr/bin /bin /usr/sbin /sbin; do
+  for f in "$d"/*; do
+    case "${f##*/}" in python*) continue ;; esac
+    [ -e "$HK/nopy/${f##*/}" ] || ln -s "$f" "$HK/nopy/${f##*/}"
+  done
+done
+for s in agy codex cursor; do
+  : > "$HLOG"
+  out="$(printf '{}' | hw PATH="$HK/nopy" bash "$W" "__$s-start" 2>/dev/null)"; code=$?
+  if [ "$code" = 0 ] && printf '%s' "$out" | python3 -c 'import json, sys; assert "needs python3" in json.dumps(json.load(sys.stdin))' 2>/dev/null \
+    && [ "$(hlines)" = 1 ] && grep -q "$(printf '\t%s-start\t0\twiki.sh __%s-start: ' "$s" "$s")" "$HLOG"; then
+    ok "__$s-start without python3 replies in its JSON that python3 is missing, and leaves one line"
+  else
+    bad "__$s-start without python3 replies in its JSON that python3 is missing, and leaves one line" "exit $code: $out $(cat "$HLOG")"
+  fi
+done
+: > "$HLOG"
+out="$(printf '{"source":"startup","session_id":"hk8"}' | env -u HOME -u WIKIS_DIR XDG_STATE_HOME="$HK/home/.local/state" CLAUDE_PLUGIN_ROOT="$REPO" CLAUDE_PROJECT_DIR="$HK/repo" bash "$REPO/hooks/session-start.sh" 2>&1)"; code=$?
+[ "$code:$out" = "0:" ] && ok "with no HOME, the session hook exits 0 and says nothing" || bad "with no HOME, the session hook exits 0 and says nothing" "exit $code: $out"
 # 12. The compiled helper and the Bash print the same status, the hooks line included.
 date -u +%Y-%m-%dT%H:%M:%SZ | sed 's/$/	session-start	3	wiki.sh __reminders: made to fail/' > "$HLOG"
 date -u +%Y-%m-%dT%H:%M:%SZ | sed 's/$/	user-prompt	4	wiki.sh __prompt-hook: made to fail/' >> "$HLOG"

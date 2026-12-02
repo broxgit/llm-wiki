@@ -1,6 +1,29 @@
 package standup
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
+
+// The cases the standup fixture in tests/smoke.sh holds the Bash to, and a few more.
+func TestNoteTitle(t *testing.T) {
+	long := "Captured: 2026-01-01\n\n" + strings.Repeat("word ", 30) + "end\n"
+	cases := []struct{ text, want string }{
+		{"Captured: 2026-01-01\n\n# A heading\n", "A heading"},
+		{"Captured: 2026-01-01\n\nThe decision was to keep it.\n\n# Later\n", "Later"},
+		{"Captured: 2026-01-01\n\n  The decision was to keep it.  \r\n", "The decision was to keep it."},
+		{"# \n\n# second\n", "second"},
+		{"---\ntitle: x\n---\n\n-- 42 --\n", "-- 42 --"},
+		{"Captured: 2026-01-01\n\n---\n", ""},
+		{long, strings.TrimSuffix(strings.Repeat("word ", 24), " ") + "..."},
+		{"Captured: 2026-01-01\n\n" + strings.Repeat("x", 130) + "\n", strings.Repeat("x", 130)},
+	}
+	for _, c := range cases {
+		if got := noteTitle(c.text); got != c.want {
+			t.Errorf("noteTitle(%q) = %q, want %q", c.text, got, c.want)
+		}
+	}
+}
 
 // Printed by Apple's bash 3.2 with LC_ALL=C: case "$name" in $pattern).
 func TestCaseMatchLikeBash(t *testing.T) {

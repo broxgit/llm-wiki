@@ -20,8 +20,9 @@ if [ -n "${LLM_WIKI_BACKGROUND:-}" ]; then printf '%s\n' "$none"; exit 0; fi
 if [ ! -d "$dir" ]; then note no-state; printf '%s\n' "$none"; exit 0; fi
 if ! command -v python3 >/dev/null 2>&1; then note no-python; printf '%s\n' "$none"; exit 0; fi
 # reminders.py notes the errors it catches in hooks.log. One that ends it before it can is
-# noted here, by its exit code (hooks/hook-note.sh, copied beside this file).
-out="$(python3 -S "$(dirname "$0")/reminders.py" "$dir" --antigravity "$event" 2>/dev/null)" || {
+# noted here, by its exit code (hooks/hook-note.sh, copied beside this file). -I: no module of
+# the project's, on PYTHONPATH or in its folder, is loaded in place of Python's own.
+out="$(python3 -I -S "$(dirname "$0")/reminders.py" "$dir" --antigravity "$event" 2>/dev/null)" || {
   hook_c=$?
   out=""
   hook_note() { return 0; }

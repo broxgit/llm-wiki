@@ -1639,9 +1639,15 @@ which_miss() {
 # program name, as setup tools reads it, looked for on PATH only, never among this
 # script's functions. Control characters other than a tab are taken out of what is
 # printed, so an escape sequence or a carriage return in the page never reaches the
-# agent's terminal. A page this shell can't read is said in one line, and start goes on.
+# agent's terminal. A page this shell can't read is said in one line, and start goes on, and
+# so is one that is a link: what it points to is no page of the wiki's.
 print_conventions() {
   local f="$1/wiki/conventions.md" sec line name kind
+  if [ -L "$f" ]; then
+    echo
+    echo "===== $(tilde "$f") is a link, so its For agents and Tools sections were left out. Do: put the page itself there"
+    return 0
+  fi
   [ -f "$f" ] || return 0
   if ! can_read "$f"; then
     echo
@@ -1678,10 +1684,17 @@ EOF2
 # with before or on, then bash, edit or tool. A citation after the rule, [raw/...] or
 # (raw/...), is left out. With "bad", it prints the lines there
 # that don't read that way, for lint: one that's skipped silently would never be seen.
+# A page that is a link is not read: what it points to is no page of the wiki's. Read by
+# byte, and a tab in a line becomes a space and other control characters go, so an escape
+# sequence or a carriage return never reaches the agent with a rule.
 reminders_of() {
   local f="$1/wiki/conventions.md"
-  [ -f "$f" ] || return 0
-  awk -v name="${1##*/}" -v mode="${2:-}" '
+  [ -f "$f" ] && [ ! -L "$f" ] || return 0
+  # The wiki's name through the environment, as awk -v would read a backslash in it as an
+  # escape, and with no control character, so it stays one field of one row.
+  REMINDERS_WIKI="${1##*/}" LC_ALL=C awk -v mode="${2:-}" '
+    BEGIN { name = ENVIRON["REMINDERS_WIKI"]; gsub(/[\001-\037\177]/, "", name) }
+    { gsub(/\t/, " "); gsub(/[\001-\010\012-\037\177]/, "") }
     /^## Reminders/ { on = 1; next }
     on && /^## / { exit }
     on && /^```/ { fence = !fence; next }
@@ -1697,8 +1710,6 @@ reminders_of() {
       sub(/^: +/, "", rule)
       # A citation is for people reading the page, in either bracket: pages use both.
       gsub(/ *[[(]raw\/[^])]*[])]/, "", rule)
-      gsub(/\t/, " ", rule)
-      gsub(/\t/, " ", pat)
       print w[1] "\t" w[2] "\t" pat "\t" rule "\t" name
     }' "$f"
 }
@@ -1729,24 +1740,48 @@ helm upgrade
 EOF2
 }
 
-# session_reminders <wiki root>: the reminders a session in that wiki works under: its
-# shared wikis' first, then its own, then the built-in ones.
+# session_reminders <wiki root>...: the reminders a session in those wikis works under: their
+# shared wikis' first, each once, then each one's own, then the built-in ones. A session in a
+# folder of clones works in several.
 session_reminders() {
-  local wiki="$1" line spath
-  while IFS= read -r line; do
-    [ -n "$line" ] || continue
-    spath="${line#*: }"; spath="${spath%% |*}"
-    # links.md writes ~ for the home folder. The tilde is meant literally.
-    # shellcheck disable=SC2088
-    case "$spath" in "~/"*) spath="$HOME/${spath:2}" ;; esac
-    is_wiki "$spath" || continue
-    [ "$spath" -ef "$wiki" ] && continue
-    reminders_of "$spath"
-  done <<EOF2
-$(grep '^- [^:]*: ' "$wiki/links.md" 2>/dev/null || true)
+  local wiki line spath
+  local -a given=()
+  for wiki in "$@"; do
+    [ -n "$wiki" ] || continue
+    while IFS= read -r line; do
+      [ -n "$line" ] || continue
+      spath="${line#*: }"; spath="${spath%% |*}"
+      # links.md writes ~ for the home folder. The tilde is meant literally.
+      # shellcheck disable=SC2088
+      case "$spath" in "~/"*) spath="$HOME/${spath:2}" ;; esac
+      is_wiki "$spath" || continue
+      # A wiki the session is in gives its own below, and a shared one is given once.
+      same_wiki "$spath" "$@" && continue
+      same_wiki "$spath" ${given[@]+"${given[@]}"} && continue
+      given[${#given[@]}]="$spath"
+      reminders_of "$spath"
+    done <<EOF2
+$([ -L "$wiki/links.md" ] || LC_ALL=C grep '^- [^:]*: ' "$wiki/links.md" 2>/dev/null || true)
 EOF2
-  reminders_of "$wiki"
+  done
+  given=()
+  for wiki in "$@"; do
+    [ -n "$wiki" ] || continue
+    same_wiki "$wiki" ${given[@]+"${given[@]}"} && continue
+    given[${#given[@]}]="$wiki"
+    reminders_of "$wiki"
+  done
   builtin_reminders
+}
+
+# same_wiki <folder> <folder>...: whether the first is the same folder as one of the others.
+same_wiki() {
+  local a="$1" b
+  shift
+  for b in "$@"; do
+    [ -z "$b" ] || [ ! "$a" -ef "$b" ] || return 0
+  done
+  return 1
 }
 
 # start [<repo or folder>]: everything session start needs, in one call. Finds the
@@ -2248,7 +2283,9 @@ recall_core() {
       while ((getline line < f) > 0) {
         if (line !~ /^- \[/) continue
         low = tolower(line)
-        path = line; sub(/^[^(]*\(/, "", path); sub(/\).*/, "", path)
+        # The path is what follows the first "](", as wiki index and lint read it: a title may
+        # hold parentheses, such as "Retries (v2)".
+        path = substr(line, index(line, "](") + 2); sub(/\).*/, "", path)
         sc = 0
         if (nS && strongin(low)) sc = 4000 + near(w)
         else if (nS && ((dir "/" path) in inpage)) sc = 3000 + near(w)
@@ -5481,11 +5518,12 @@ EOF
 #   [--corrections N] [--conflicts N] [--patterns N]
 cmd_log() {
   local wiki="" type="" title="" root lines="" nc=0 nu=0 nf=0 nr=0 corrections="" conflicts="" patterns="" v f
+  local want_src="" want_pg="" w
   while [ $# -gt 0 ]; do
     case "$1" in
-      --source) v="${2:-}"; v="${v#raw/}"; [ -n "$v" ] || die_usage "--source takes raw/<file>"; lines="$lines- source: raw/$v"$'\n'; shift 2 ;;
-      --created) need_value "$@"; lines="$lines- created: ${2:-}"$'\n'; nc=$((nc + 1)); shift 2 ;;
-      --updated) need_value "$@"; lines="$lines- updated: ${2:-}"$'\n'; nu=$((nu + 1)); shift 2 ;;
+      --source) v="${2:-}"; v="${v#raw/}"; [ -n "$v" ] || die_usage "--source takes raw/<file>"; lines="$lines- source: raw/$v"$'\n'; want_src="$want_src$v"$'\n'; shift 2 ;;
+      --created) need_value "$@"; lines="$lines- created: ${2:-}"$'\n'; want_pg="$want_pg${2:-}"$'\n'; nc=$((nc + 1)); shift 2 ;;
+      --updated) need_value "$@"; lines="$lines- updated: ${2:-}"$'\n'; want_pg="$want_pg${2:-}"$'\n'; nu=$((nu + 1)); shift 2 ;;
       --fixed) need_value "$@"; lines="$lines- fixed: ${2:-}"$'\n'; nf=$((nf + 1)); shift 2 ;;
       --reported) need_value "$@"; lines="$lines- reported: ${2:-}"$'\n'; nr=$((nr + 1)); shift 2 ;;
       --corrections | --conflicts | --patterns)
@@ -5505,6 +5543,24 @@ cmd_log() {
     lint | restructure | resolve) ;;
     *) die "log types: ingest, lint, restructure, resolve" ;;
   esac
+  # A name that is not there is a typo, and logging it would leave the real note waiting. The
+  # source is a file directly in raw/, as pending lists it; a page is a file under wiki/ (or a
+  # skill's SKILL.md, which the index lists too), as the handbook passes it, from the wiki's root.
+  while IFS= read -r w; do
+    [ -n "$w" ] || continue
+    case "$w" in */* | . | .. | *[[:cntrl:]]*) die "--source takes a file directly in raw/, not \"$(printf '%s' "$w" | LC_ALL=C tr -d '\000-\037\177' | LC_ALL=C cut -c 1-60)\". Do: name one of the waiting notes, as $WIKI_CMD pending ${root##*/} lists them" ;; esac
+    [ -f "$root/raw/$w" ] || die "there is no note raw/$w in ${root##*/}, so nothing was logged. Do: name one of the waiting notes, as $WIKI_CMD pending ${root##*/} lists them"
+  done <<< "$want_src"
+  while IFS= read -r w; do
+    [ -n "$w" ] || continue
+    case "$w" in
+      *[[:cntrl:]]*) die "--created and --updated take a page's path, with no control character in it. Nothing was logged" ;;
+      wiki/* | skills/*/SKILL.md) ;;
+      *) die "--created and --updated take a page's path from the wiki's folder, such as wiki/concepts/x.md, not \"$(printf '%s' "$w" | LC_ALL=C tr -d '\000-\037\177' | LC_ALL=C cut -c 1-60)\". Nothing was logged" ;;
+    esac
+    case "/$w/" in */../* | */./* | *//*) die "--created and --updated take a page's path from the wiki's folder, with no . or .. in it. Nothing was logged" ;; esac
+    [ -f "$root/$w" ] || die "there is no page $w in ${root##*/}, so nothing was logged. Do: create the page first, or name the one that exists"
+  done <<< "$want_pg"
   [ -z "$corrections" ] || lines="$lines- corrections: $corrections"$'\n'
   [ -z "$patterns" ] || lines="$lines- patterns: $patterns"$'\n'
   [ -z "$conflicts" ] || lines="$lines- conflicts: $conflicts"$'\n'
@@ -6728,8 +6784,8 @@ sync_scan_gate() {
     [ -n "$(git -C "$repo" rev-list --max-count=1 --branches --not --remotes=origin 2>/dev/null || true)" ] || return 0
   fi
   if ! command -v gitleaks >/dev/null 2>&1; then
-    [ "$marked" = 0 ] || die "not pushed: a commit here wasn't scanned for secrets, because gitleaks wasn't found. It is kept on this machine. Do: install gitleaks (brew install gitleaks), then run $WIKI_CMD sync again"
-    die "not pushed: nothing scans commits for secrets in $(tilde "$repo"), and gitleaks wasn't found to do it now. What you committed is kept on this machine. Do: install gitleaks (brew install gitleaks), then run $WIKI_CMD sync again"
+    [ "$marked" = 0 ] || die "not pushed: a commit here wasn't scanned for secrets, because gitleaks wasn't found. It is kept on this machine. $(gitleaks_fix), then run $WIKI_CMD sync again"
+    die "not pushed: nothing scans commits for secrets in $(tilde "$repo"), and gitleaks wasn't found to do it now. What you committed is kept on this machine. $(gitleaks_fix), then run $WIKI_CMD sync again"
   fi
   fail="not pushed: a commit that wasn't scanned holds what looks like a secret (above). Ask the user: the secret has to come out of that commit before anything is pushed. Never push it by hand"
   # Every commit that origin doesn't have yet, on any branch: the mark is the repository's,
@@ -7041,7 +7097,7 @@ sync_do() {
     # It is also written down, so no later sync pushes the commit before it has been scanned.
     case "$err" in
       *"this commit wasn't scanned for secrets"*)
-        echo "note: this commit wasn't scanned for secrets, because gitleaks wasn't found. Install it: brew install gitleaks"
+        echo "note: this commit wasn't scanned for secrets, because gitleaks wasn't found. $(gitleaks_fix)"
         : > "$(sync_unscanned "$repo")" 2>/dev/null || true
         ;;
     esac
@@ -7369,10 +7425,24 @@ for line in open(lagfile, encoding="utf-8", errors="replace").read().splitlines(
     root, page, what = line.split("\t", 2)
     lag.setdefault(root, []).append((page, what.split()))
 link = re.compile(r"\]\(([^)\s#]+\.md)(?:#[^)]*)?\)")
-cite = re.compile(r"(?<![\w/.-])([a-z0-9][a-z0-9._-]*):((?:wiki|skills)/[^\s)`'\",;]+?\.md)")
+cite = re.compile(r"(?<![\w/.-])([A-Za-z0-9][A-Za-z0-9._-]*):((?:wiki|skills)/[^\s)`'\",;]+?\.md)")
 entry = re.compile(r"^- \[(.*?)\]\((.*?)\)")
 wikilink = re.compile(r"\[\[([^\[\]|#]+)(?:[|#][^\[\]]*)?\]\]")
+# A code span: a run of backticks up to the next run of the same length, on one line.
+codespan = re.compile(r"(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)")
 total = 0
+
+def prose(body):
+    """The body without fenced blocks and code spans: a link written there is an example."""
+    out = []
+    fence = False
+    for line in body.splitlines():
+        if line.startswith("```"):
+            fence = not fence
+            continue
+        if not fence:
+            out.append(codespan.sub(" ", line))
+    return "\n".join(out)
 
 def body_and_front(text):
     m = re.match(r"---\n(.*?)\n---\n", text, re.S)
@@ -7429,7 +7499,7 @@ for root in roots:
                 add("not verified in 180 days", f"{rel} (verified {v})")
         if not source and len(body.split()) > 1500:
             add("over 1,500 words", f"{rel} ({len(body.split())} words)")
-        for target in link.findall(body):
+        for target in link.findall(prose(body)):
             if target.startswith(("http:", "https:")):
                 continue
             t = os.path.normpath(os.path.join(os.path.dirname(p), target))
@@ -8378,6 +8448,14 @@ hook_state() {
   fi
 }
 
+# gitleaks_fix: how to install gitleaks here, as the fix that ends a message. Homebrew's
+# command on macOS; elsewhere its releases page, which has a build for each system.
+# hooks/pre-commit says the same in its own words.
+gitleaks_fix() {
+  if [ "$(uname -s 2>/dev/null)" = Darwin ]; then printf 'Run: brew install gitleaks'
+  else printf 'Do: install gitleaks from https://github.com/gitleaks/gitleaks/releases'; fi
+}
+
 # install_hook <repo dir>: put the hook in place, or bring ours up to date. Leaves other hooks alone.
 install_hook() {
   local dir="$1" f
@@ -8406,7 +8484,7 @@ install_hook() {
   cp "$HOOK_SRC" "$f"
   chmod +x "$f"
   echo "hook:    secret scan on commits in $(tilde "$dir")"
-  command -v gitleaks >/dev/null 2>&1 || echo "note:    gitleaks isn't installed, so commits aren't scanned yet. Install it: brew install gitleaks"
+  command -v gitleaks >/dev/null 2>&1 || echo "note:    gitleaks isn't installed, so commits aren't scanned yet. $(gitleaks_fix)"
 }
 
 # wiki_repo <wiki root>: the repo a wiki's hook belongs in, if any: the wiki's own
@@ -8784,7 +8862,7 @@ EOF2
   done
   if collection_repo && [ -f "$WIKIS_DIR/WIKIS.md" ]; then
     case "$(hook_state "$WIKIS_DIR")" in
-      ours) command -v gitleaks >/dev/null 2>&1 || todo_add "secrets: commits aren't scanned, gitleaks isn't installed. Run: brew install gitleaks" ;;
+      ours) command -v gitleaks >/dev/null 2>&1 || todo_add "secrets: commits aren't scanned, gitleaks isn't installed. $(gitleaks_fix)" ;;
       none) todo_add "secrets: commits aren't scanned. Run: $WIKI_CMD upgrade --all" ;;
       *) todo_add "secrets: another pre-commit hook is in place, so commits aren't scanned. Do: $(hook_advice)" ;;
     esac
@@ -9957,11 +10035,23 @@ agy_manifest() {
 EOF2
 }
 
+# agy_installed: Antigravity is on this machine, not only Google's Gemini CLI, which keeps its
+# settings and its GEMINI.md in the same ~/.gemini. Antigravity's own: its folder there
+# (antigravity/, where its conversations are), its config/ (plugins and grants), or its agy
+# command on the PATH.
+agy_installed() {
+  [ -d "$AGY_HOME" ] || return 1
+  [ -d "$AGY_HOME/antigravity" ] || [ -d "$AGY_HOME/config" ] || command -v agy >/dev/null 2>&1
+}
+
+# gemini_cli_installed: Gemini CLI is on this machine too. It reads ~/.gemini/GEMINI.md as well.
+gemini_cli_installed() { command -v gemini >/dev/null 2>&1; }
+
 # agy_state: none (no Antigravity here), missing, old, or current. Without python3, hooks.json
 # isn't compared: agy_hooks can't make the text to compare it with.
 agy_unreadable() { first_unreadable "$AGY_DIR/plugin.json" "$AGY_DIR/rules/AGENTS.md" "$AGY_DIR/hooks.json" "$AGY_DIR/hooks/agy-hook.sh" "$AGY_DIR/hooks/reminders.py"; }
 agy_state() {
-  [ -d "$AGY_HOME" ] || { echo none; return 0; }
+  agy_installed || { echo none; return 0; }
   [ -z "$(agy_unreadable)" ] || { echo unreadable; return 0; }
   [ -f "$AGY_DIR/plugin.json" ] || { echo missing; return 0; }
   if [ "$(cat "$AGY_DIR/rules/AGENTS.md" 2>/dev/null)" = "$(agy_rule)" ] \
@@ -10013,7 +10103,9 @@ except Exception:
     c = ""
 print(c if c and set(c) <= set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") else "")' 2>/dev/null || true)"
   [ -n "$conv" ] || return 0
-  wiki="$(printf '%s\n' "$2" | sed -n '1s/^wiki: //p' | sed 's/,.*//')"
+  # The first line that names it: a line about the collection, such as "git: ...", may come
+  # first. The path ends where start's ", for the repository" begins, so a comma in it stays.
+  wiki="$(printf '%s\n' "$2" | LC_ALL=C sed -n '/^wiki: /{s/^wiki: //;s/, for the repository .*//;p;q;}')"
   # shellcheck disable=SC2088
   case "$wiki" in "~/"*) wiki="$HOME/${wiki:2}" ;; esac
   is_wiki "$wiki" || return 0
@@ -10031,11 +10123,23 @@ print(c if c and set(c) <= set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUV
   find "$rdir" -type f -name 'agy-*.pending' -mtime +1 -exec rm -f {} + 2>/dev/null || true
 }
 
+# start_without_python <hook> <reply's start> <reply's end>: what an other agent's start hook
+# does when python3 isn't on this machine, as the message hook checks first: it reads the
+# agent's JSON and writes its reply. One line in hooks.log, and a reply in the agent's shape
+# that says so, with no text of the machine's in it, so it needs no escaping. Fails when
+# python3 is there.
+start_without_python() {
+  ! command -v python3 >/dev/null 2>&1 || return 1
+  hook_note "$1" 0 "wiki.sh __$1" "python3 isn't on this machine, so the session was given no wiki"
+  printf '%s%s%s\n' "$2" "llm-wiki: its start hook needs python3, which isn't on this machine, so no wiki was loaded for this session. Tell the user in one line, and that installing python3 fixes it." "$3"
+}
+
 # __agy-start: the plugin's SessionStart hook. Reads Antigravity's JSON on stdin,
 # runs start for the first workspace, and prints the injectSteps reply. It never
 # fails the session: an error becomes part of the message.
 cmd_agy_start() {
   local input dir out
+  start_without_python agy-start '{"injectSteps": [{"systemMessage": {"systemMessage": "' '"}}]}' && return 0
   input="$(cat)"
   dir="$(printf '%s' "$input" | python3 -c '
 import json, sys
@@ -10087,11 +10191,11 @@ atl_conf_get() {
 # Confluence page. The sites are addresses, space separated: the ones the extensions are
 # set to, on top of *.atlassian.net.
 atl_scan() {
-  ATL_FILE="$1" ATL_JIRA_SITES="$2" ATL_CONF_SITES="$3" ATL_SKIP="$ATL_NOT_KEYS" python3 -c '
+  ATL_FILE="$1" ATL_JIRA_SITES="$2" ATL_CONF_SITES="$3" ATL_SKIP="$ATL_NOT_KEYS $TICKET_NOT_KEYS" python3 -c '
 import os, re, sys
 from urllib.parse import urlparse
 text = open(os.environ["ATL_FILE"], "rb").read().decode("utf-8", "replace")
-skip = set(os.environ["ATL_SKIP"].split())
+skip = {w.upper() for w in os.environ["ATL_SKIP"].split()}
 def hosts(name):
     out = set()
     for u in os.environ.get(name, "").split():
@@ -10354,16 +10458,17 @@ prompt_recall() {
   [ -z "${LLM_WIKI_BACKGROUND:-}" ] || return 0
   [ -f "$tf" ] || return 0
   case "$sid" in '' | *[!A-Za-z0-9_-]*) return 0 ;; esac
-  [ -n "$dir" ] && [ -d "$dir" ] || dir="$PWD"
-  [ -n "${pick:-}" ] || [ -n "${LLM_WIKI_FIXED_DIR:-}" ] || set_collection "$(collection_for "$dir")"
-  [ -d "$WIKIS_DIR" ] || return 0
-  if workflow_for "$dir" && [ "$WF_WHAT" = none ]; then return 0; fi
   sdir="${XDG_STATE_HOME:-$HOME/.local/state}/llm-wiki/recall"
   state="$sdir/$sid.seen"
   last="$sdir/$sid.last"
   sum="$(cksum < "$tf" | cut -d ' ' -f 1,2)"
-  # Antigravity asks before every step of the model, not once a message.
+  # Antigravity asks before every step of the model, not once a message. Asked first, so a step
+  # whose message was searched already doesn't look through the collection again.
   [ "$(cat "$last" 2>/dev/null)" != "$sum" ] || return 0
+  [ -n "$dir" ] && [ -d "$dir" ] || dir="$PWD"
+  [ -n "${pick:-}" ] || [ -n "${LLM_WIKI_FIXED_DIR:-}" ] || set_collection "$(collection_for "$dir")"
+  [ -d "$WIKIS_DIR" ] || return 0
+  if workflow_for "$dir" && [ "$WF_WHAT" = none ]; then return 0; fi
   if [ ! -e "$last" ] && [ ! -e "$state" ]; then
     mkdir -p "$sdir" 2>/dev/null || true
     # Sessions end without telling anyone, so old files are swept as a new one starts.
@@ -10433,7 +10538,7 @@ cmd_prompt_hook() {
   fi
   if [ -n "$tf" ]; then
     fields="$(PROMPT_FILE="$tf" STYLE="$style" python3 -c '
-import json, os, sys
+import json, os, re, sys
 # As bytes, which JSON reads as UTF-8, and the folder printed as UTF-8: the locale may be one
 # that is not.
 sys.stdout.reconfigure(encoding="utf-8")
@@ -10471,10 +10576,16 @@ if not head or head.startswith(UNTYPED):
     sys.exit(0)
 with open(os.environ["PROMPT_FILE"], "wb") as f:
     f.write(text[:4000].encode("utf-8", "replace"))
-print(sid + "\t" + (cwd if isinstance(cwd, str) else ""))' 2>>"${HOOK_ERRF:-/dev/null}")" || code=$?
+# One a line, each checked here: a session id that isn'"'"'t a plain name, or a folder that holds a
+# control character, is left empty, so neither can move the other or name another folder.
+if not re.fullmatch(r"[A-Za-z0-9_-]+", sid):
+    sid = ""
+if not isinstance(cwd, str) or any(ord(c) < 32 or c == "\x7f" for c in cwd):
+    cwd = ""
+print(sid + "\n" + cwd)' 2>>"${HOOK_ERRF:-/dev/null}")" || code=$?
     hook_errs "$hook" "the message's JSON" "$code" "$HOOK_ERRF"
     if [ -n "$fields" ]; then
-      IFS="$TAB" read -r sid dir <<EOF2
+      { IFS= read -r sid || true; IFS= read -r dir || true; } <<EOF2
 $fields
 EOF2
       code=0
@@ -10679,19 +10790,36 @@ codex_write() {
 # additionalContext. After compaction it only says to capture first: the session
 # already has the rest. It never fails the session: an error becomes the message.
 cmd_codex_start() {
-  local input fields dir event source out msg
+  local input fields dir event source sid out msg
   input="$(cat)"
+  case "$input" in *'"PostCompact"'*) event=PostCompact ;; *) event=SessionStart ;; esac
+  start_without_python codex-start '{"hookSpecificOutput": {"hookEventName": "'"$event"'", "additionalContext": "' '"}}' && return 0
   fields="$(printf '%s' "$input" | python3 -c '
-import json, sys
+import json, re, sys
+# As bytes, which JSON reads as UTF-8, and printed as UTF-8: the locale may be one that is not,
+# and a folder it can'"'"'t write lost the session too.
+sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 try:
-    d = json.load(sys.stdin)
+    d = json.loads(sys.stdin.buffer.read())
 except Exception:
     d = {}
-print("\t".join(str(d.get(k) or "") for k in ("cwd", "hook_event_name", "source")))' 2>/dev/null || true)"
-  IFS="$TAB" read -r dir event source <<EOF2
+if not isinstance(d, dict):
+    d = {}
+# One a line, none holding a control character, so none can move another.
+f = [str(d.get(k) or "") for k in ("cwd", "hook_event_name", "source", "session_id")]
+f = ["" if any(ord(c) < 32 or c == "\x7f" for c in v) else v for v in f]
+if not re.fullmatch(r"[A-Za-z0-9_-]+", f[3]):
+    f[3] = ""
+print("\n".join(f))' 2>/dev/null || true)"
+  { IFS= read -r dir || true; IFS= read -r event || true; IFS= read -r source || true; IFS= read -r sid || true; } <<EOF2
 $fields
 EOF2
   event="${event:-SessionStart}"
+  # After a compaction the session no longer remembers the pages a message's search handed
+  # it, so they may be handed over again, as the Claude Code hook has it.
+  if [ -n "$sid" ] && { [ "$event" = PostCompact ] || [ "$source" = compact ] || [ "$source" = clear ]; }; then
+    rm -f "${XDG_STATE_HOME:-$HOME/.local/state}/llm-wiki/recall/$sid.seen" "${XDG_STATE_HOME:-$HOME/.local/state}/llm-wiki/recall/$sid.last" 2>/dev/null || true
+  fi
   [ -n "$dir" ] && [ -d "$dir" ] || dir="$PWD"
   WIKI_CMD="$(tilde "$(codex_cmd)")"
   local capture="This session was just compacted. Before you answer anything, even the user's message, capture whatever in the summary the wiki doesn't hold yet, as the handbook's Capture section says. It can't wait for a stopping point: the summary is all that's left."
@@ -10851,6 +10979,7 @@ cmd_cursor_start() {
   local input dir out
   input="$(cat)"
   if [ -n "$(claude_plugin_rows)" ]; then echo '{}'; return 0; fi
+  start_without_python cursor-start '{"additional_context": "' '"}' && return 0
   dir="$(printf '%s' "$input" | python3 -c '
 import json, sys
 try:
@@ -11101,8 +11230,32 @@ feedback_private() {
   hostname -s 2>/dev/null || true
 }
 
-# feedback_scrub: stdin to stdout with home paths, private names, emails, git
-# remotes other than llm-wiki's own, and token-like strings replaced.
+# feedback_remotes: the address of every remote the collections and the repositories hold in
+# their own git config, one a line. They are handed to feedback_scrub to be found and replaced,
+# and never printed. An address can hold a user and a token, so no caller shows these lines.
+feedback_remotes() {
+  local r n f
+  { collections; printf 'here\t%s\t\n' "$WIKIS_DIR"; } | while IFS="$TAB" read -r n f _; do
+    git -C "$f" config --local --get-regexp '^remote\..*\.(url|pushurl)$' 2>/dev/null | sed -n 's/^[^ ]* //p' || true
+  done
+  find_repos 2>/dev/null | while IFS= read -r r; do
+    git -C "$r" config --local --get-regexp '^remote\..*\.(url|pushurl)$' 2>/dev/null | sed -n 's/^[^ ]* //p' || true
+  done
+}
+
+# feedback_sites: the addresses in the Jira, Confluence, Jenkins and shared Atlassian settings
+# files and in the environment variables that name the same, one a line. Only the address is
+# read: never token_cmd, never a token. Handed to feedback_scrub, never printed.
+feedback_sites() {
+  local cfg="${XDG_CONFIG_HOME:-$HOME/.config}/llm-wiki"
+  printf '%s\n' "${JIRA_URL:-}" "${CONFLUENCE_URL:-}" "${JENKINS_URL:-}" "${ATLASSIAN_SITE:-}" \
+    "$(atl_conf_get "$cfg/jira" url)" "$(atl_conf_get "$cfg/confluence" url)" \
+    "$(atl_conf_get "$cfg/jenkins" url)" "$(atl_conf_get "$cfg/atlassian" site)"
+}
+
+# feedback_scrub: stdin to stdout with home paths, private names (in any letter case), emails,
+# git remotes other than llm-wiki's own (any host the collections and repositories point at),
+# the hosts of the Jira, Confluence and Jenkins settings, and token-like strings replaced.
 # A project named for a word the handbook itself uses, such as time, turn or sync, is
 # replaced only where it stands as a name: in a path, or before :wiki/. A note about
 # llm-wiki is written in those words, and one came out as "1 <private>(s)".
@@ -11111,32 +11264,67 @@ feedback_scrub() {
   local names words
   names="$(feedback_private | grep -v -x -e '' -e llm-wiki -e "$SHARED" | sort -u)"
   words="$(cat "$TEMPLATE/AGENTS.md" "$TEMPLATE"/rules/*.md 2>/dev/null | LC_ALL=C tr 'A-Z' 'a-z' | LC_ALL=C tr -cs 'a-z' '\n' | sort -u)"
-  FB_NAMES="$names" FB_WORDS="$words" FB_LEFT="${1:-}" FB_HOME="$HOME" FB_REPO="$(feedback_repo)" python3 -c '
+  FB_NAMES="$names" FB_WORDS="$words" FB_LEFT="${1:-}" FB_HOME="$HOME" FB_REPO="$(feedback_repo)" FB_REMOTES="$(feedback_remotes)" FB_SITES="$(feedback_sites)" python3 -c '
 import os, re, sys
+from urllib.parse import urlsplit
 t = sys.stdin.read()
 words = set(os.environ["FB_WORDS"].split())
 left = []
 home, keep = os.environ["FB_HOME"], os.environ["FB_REPO"]
+# What stands in place of what is scrubbed is made of control characters, so that no later step
+# looks for a name inside it. The words go in at the end.
+RM, PV, EM, SE, KP = "\x01\x02", "\x01\x03", "\x01\x04", "\x01\x05", "\x01\x06"
 t = t.replace(home, "~")
 t = re.sub(r"/(Users|home)/[^/\s]+", "~", t)
 # The repository issues go to stays: set it aside before anything else matches it.
-t = t.replace(keep, "\0KEEP\0")
-t = re.sub(r"([\w.-]+@[\w.-]+:|https?://(github|gitlab|bitbucket)\.[\w.]+/)[\w./\x00-]+", lambda m: m.group(0) if "\0KEEP\0" in m.group(0) else "<remote>", t)
-t = re.sub(r"[\w.+-]+@[\w-]+(\.[\w-]+)+(?![\w.-]*:)", "<email>", t)
-t = re.sub(r"\b(gh[pousr]_[A-Za-z0-9]{20,}|sk-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|xox[abprs]-[A-Za-z0-9-]{10,})\b", "<secret>", t)
+t = t.replace(keep, KP)
+t = re.sub(r"([\w.-]+@[\w.-]+:|https?://(github|gitlab|bitbucket)\.[\w.]+/)[\w./\x01-\x06-]+", lambda m: m.group(0) if KP in m.group(0) else RM, t)
+t = re.sub(r"[\w.+-]+@[\w-]+(\.[\w-]+)+(?![\w.-]*:)", EM, t)
+t = re.sub(r"\b(gh[pousr]_[A-Za-z0-9]{20,}|sk-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|xox[abprs]-[A-Za-z0-9-]{10,})\b", SE, t)
+def host_of(u, bare):
+    # Only the host is kept: an address can hold a user and a password, and none of it is shown.
+    u = u.strip()
+    try:
+        if "://" in u:
+            h = urlsplit(u).hostname or ""
+        elif bare:
+            h = urlsplit("https://" + u).hostname or ""
+        else:
+            m = re.match(r"^(?:[^@/:\s]+@)?([^/:@\s]+):", u)
+            h = m.group(1) if m and u[:1] not in "/.~" else ""
+    except ValueError:
+        return ""
+    h = h.lower().rstrip(".")
+    if len(h) < 3 or h == "localhost" or not re.fullmatch(r"[a-z0-9._-]+", h):
+        return ""
+    # The three public hosts are taken by their paths above, never by name.
+    if re.search(r"(^|\.)(github\.com|gitlab\.com|bitbucket\.org)$", h):
+        return ""
+    return h
+git_hosts = {host_of(u, False) for u in os.environ["FB_REMOTES"].split("\n")} - {""}
+site_hosts = {host_of(u, True) for u in os.environ["FB_SITES"].split("\n")} - {""} - git_hosts
+for hosts, mark in ((git_hosts, RM), (site_hosts, PV)):
+    for h in sorted(hosts, key=len, reverse=True):
+        e = re.escape(h)
+        if mark == RM:
+            # The whole address: with its scheme and user, or as user@host:path, with its path.
+            t = re.sub(r"(?i)[a-z][a-z0-9+.-]*://(?:[^\s/@]*@)?" + e + r"(?::\d+)?(?:/[\w./~%+@\x01-\x06-]*)?", lambda m: m.group(0) if KP in m.group(0) else RM, t)
+            t = re.sub(r"(?i)(?<![\w.@-])(?:[\w.+-]+@)?" + e + r":(?!\d)[\w./~%+\x01-\x06-]+", lambda m: m.group(0) if KP in m.group(0) else RM, t)
+        t = re.sub(r"(?i)(?<![\w.-])" + e + r"(?![\w-])", mark, t)
 for n in sorted(os.environ["FB_NAMES"].split("\n"), key=len, reverse=True):
     if not n:
         continue
     e = re.escape(n)
     plain = n.isascii() and n.isalpha() and n.lower() in words
-    if plain and re.search(r"(?<![\w/~-])" + e + r"(?![\w-]|:wiki/)", t):
+    if plain and re.search(r"(?<![\w/~-])" + e + r"(?![\w-]|:wiki/)", t, re.I):
         left.append(n)
     if len(n) >= 4 and not plain:
-        t = re.sub(r"(?<![\w-])" + e + r"(?![\w-])", "<private>", t)
+        t = re.sub(r"(?<![\w-])" + e + r"(?![\w-])", PV, t, flags=re.I)
     else:
         # Short names are often plain words: only where they are clearly names.
-        t = re.sub(r"(?<=[/~])" + e + r"(?=[/:\s]|$)|(?<![\w-])" + e + r"(?=:wiki/)", "<private>", t)
-sys.stdout.write("".join(n + "\n" for n in sorted(left)) if os.environ["FB_LEFT"] else t.replace("\0KEEP\0", keep))'
+        t = re.sub(r"(?<=[/~])" + e + r"(?=[/:\s]|$)|(?<![\w-])" + e + r"(?=:wiki/)", PV, t, flags=re.I)
+out = t.replace(KP, keep).replace(RM, "<remote>").replace(PV, "<private>").replace(EM, "<email>").replace(SE, "<secret>")
+sys.stdout.write("".join(n + "\n" for n in sorted(left)) if os.environ["FB_LEFT"] else out)'
 }
 
 # feedback_draft <note>: the issue text, scrubbed: title on the first line.
@@ -11787,7 +11975,16 @@ cmd_news() {
 TOUR_MARK=".llm-wiki-tour"
 
 tour_ours() { [ -f "$1/$TOUR_MARK" ]; }
-tour_ready() { [ "$(cat "$1/$TOUR_MARK" 2>/dev/null)" = "ready $REPO" ] && [ -x "$1/wiki" ]; }
+# tour_ready <folder>: a sandbox this user built and left whole. The folder, its marker and its
+# command are each this user's own and none is a link: a folder anyone else could have made, in a
+# place anyone can write to, holds a `wiki` that would be run.
+tour_ready() {
+  local f
+  for f in "$1" "$1/$TOUR_MARK" "$1/wiki"; do
+    [ -O "$f" ] && [ ! -L "$f" ] || return 1
+  done
+  [ "$(cat "$1/$TOUR_MARK" 2>/dev/null)" = "ready $REPO" ] && [ -x "$1/wiki" ]
+}
 
 # tour_clean <folder>: remove a sandbox. Refuses anything else.
 tour_clean() {
@@ -11814,8 +12011,9 @@ tour_build() {
   elif [ -e "$dir" ] && [ -n "$(ls -A "$dir" 2>/dev/null)" ]; then
     die "$(tilde "$dir") already holds other files. Name another folder: $WIKI_CMD tour --dir <folder>"
   fi
-  mkdir -p "$dir" 2>/dev/null || die "can't write to $(tilde "$dir"). Name another folder: $WIKI_CMD tour --dir <folder>"
-  printf 'building\n' > "$dir/$TOUR_MARK" 2>/dev/null || die "can't write to $(tilde "$dir"). Name another folder: $WIKI_CMD tour --dir <folder>"
+  # Made for this user alone, with the cache folders above it if they are missing.
+  (umask 077; mkdir -p "$dir") 2>/dev/null || die "can't write to $(tilde "$dir"). Name another folder: $WIKI_CMD tour --dir <folder>"
+  printf 'building\n'> "$dir/$TOUR_MARK" 2>/dev/null || die "can't write to $(tilde "$dir"). Name another folder: $WIKI_CMD tour --dir <folder>"
   w="$dir/wiki"
   {
     printf '#!/usr/bin/env bash\n# The tour sandbox'"'"'s command. Everything it does stays in this folder.\n'
@@ -11873,13 +12071,17 @@ cmd_tour() {
         echo "Usage: $WIKI_CMD tour [--clean] [--dir DIR]"
         echo "  Builds a sandbox on a made-up project and prints the guide an agent follows through it,"
         echo "  or a short hint at a terminal (--guide prints the guide there too). Your wikis aren't touched."
-        echo "  It stays between sessions. --clean removes it. --dir keeps it somewhere other than the temp folder."
+        echo "  It stays between sessions. --clean removes it. --dir keeps it somewhere other than your cache folder."
         return 0
         ;;
       *) die_usage "tour options: --clean, --dir DIR" ;;
     esac
   done
-  [ -n "$dir" ] || { dir="${TMPDIR:-/tmp}"; dir="${dir%/}/llm-wiki-tour"; }
+  # In the user's own cache folder: private to them, and the same from one run to the next, so a
+  # tour can stop and be picked up again. Not the temp folder, where anyone can make the folder first.
+  if [ -z "$dir" ]; then
+    case "${XDG_CACHE_HOME:-}" in /*) dir="${XDG_CACHE_HOME%/}/llm-wiki/tour" ;; *) dir="$HOME/.cache/llm-wiki/tour" ;; esac
+  fi
   case "$dir" in /*) ;; *) dir="$PWD/$dir" ;; esac
   if [ "$mode" = clean ]; then
     if [ ! -e "$dir" ]; then echo "No tour sandbox at $(tilde "$dir")."; return 0; fi
@@ -13094,7 +13296,12 @@ cmd_standup() {
   else
     standup_activity
   fi
-  cat "$out"
+  # The line for an agent isn't shown to a person at a terminal. A saved copy keeps it.
+  if for_a_person; then
+    sed 's/^\(Report format: [a-z]*\.\) Agents: write it up as rules\/journal\.md says\.$/\1/' "$out"
+  else
+    cat "$out"
+  fi
   if [ "$save" = yes ] || [ "$(journal_get save)" = yes ]; then
     mkdir -p "$JOURNAL_DIR"
     f="$JOURNAL_DIR/$today-activity.md"
@@ -13103,6 +13310,29 @@ cmd_standup() {
     echo "saved: $(tilde "$f")"
   fi
   rm -f "$out"
+}
+
+# standup_note_title <raw note>: what standup lists a note by. Its first `# ` heading with words
+# in it; a captured note often has none, so then its first line with a letter or a digit, as
+# session start shows a note: not the Captured: line capture adds, nor frontmatter. A long
+# line is cut at a space before 120 bytes. Nothing when there is neither. The compiled
+# helper's noteTitle does the same.
+standup_note_title() {
+  awk '
+    NR == 1 && $0 == "---" { fm = 1; next }
+    fm { if ($0 == "---") fm = 0; next }
+    h == "" && /^# / && length($0) > 2 { h = substr($0, 3) }
+    t == "" && /[A-Za-z0-9]/ && !/^Captured:/ { t = $0 }
+    END {
+      if (h != "") { print h; exit }
+      sub(/^[ \t]+/, "", t); sub(/[ \t\r]+$/, "", t)
+      if (length(t) > 120) {
+        c = substr(t, 1, 120)
+        for (i = 120; i > 1; i--) if (substr(c, i, 1) == " ") break
+        if (i > 1) t = substr(c, 1, i - 1) "..."
+      }
+      print t
+    }' "$1" 2>/dev/null || true
 }
 
 # standup_activity: the report's body, from cmd_standup's locals, written to $out. The
@@ -13212,7 +13442,7 @@ EOF2
       stamp="$(printf '%s' "$b" | sed -n 's/^\([0-9]\{4\}\)-\([0-9]\{2\}\)-\([0-9]\{2\}\)-\([0-9]\{6\}\).*/\1\2\3\4/p')"
       [ -n "$stamp" ] || stamp="$(printf '%s' "${b:0:10}" | tr -d '-')000000"
       if [[ ! "$stamp" < "$s_utc" ]] && [[ "$stamp" < "$e_utc" ]]; then
-        title="$(grep -m 1 '^# ' "$f" 2>/dev/null | sed 's/^# //' || true)"
+        title="$(standup_note_title "$f")"
         lines="$lines- ${b%.*}: ${title:-(no title)}"$'\n'
       fi
     done
@@ -14686,7 +14916,8 @@ ext_sync_event() {
   [ -n "$want" ] || return 0
   after="$(git -C "$repo" rev-parse -q --verify HEAD 2>/dev/null)" || return 0
   [ "$before" != "$after" ] || return 0
-  changed="$(git -C "$repo" diff --name-only "$before" "$after" -- "$path" 2>/dev/null)" || return 0
+  # The path is a folder's name, never a pattern: a name that starts with a colon, or holds a star, would be read as one.
+  changed="$(git -C "$repo" --literal-pathspecs diff --name-only "$before" "$after" -- "$path" 2>/dev/null)" || return 0
   [ -n "$changed" ] || return 0
   [ "$path" = . ] || changed="$(printf '%s\n' "$changed" | cut -c "$((${#path} + 2))-")"
   ext_collections
@@ -15366,7 +15597,7 @@ sched_cmd() {
     return 1
   fi
   if sched_others_write "$SCHED_CMD"; then
-    SCHED_ERR="$(tilde "$SCHED_CMD") or a folder it is in can be changed by other users, and a job would run whatever they put there. So nothing was changed. Do: install llm-wiki in a folder only you can write to, then run this again"
+    SCHED_ERR="$(tilde "$SCHED_CMD") or a folder it is in can be changed by other users: $(sched_others_why "$SCHED_CMD"). A job would run whatever they put there. So nothing was changed. Do: install llm-wiki in a folder only you can write to, then run this again"
     return 1
   fi
   return 0
@@ -15485,21 +15716,54 @@ sched_writable() {
   [ "$sticky" != sticky ] || set -- "$@" ! -perm -1000
   find "$@" -print 2>/dev/null || true
 }
-# sched_others_real <path on disk>: users other than its owner can change it, or what it leads to:
-# the path itself, or for one that isn't there yet the nearest folder that is, in which it can be
-# made; or a folder above, which lets them swap what is in it, unless it is sticky as /tmp is.
-sched_others_real() {
-  local d="$1"
+# sched_others_which <path on disk>: prints the folder, or file, that lets users other than its
+# owner change it, or what it leads to, and succeeds; fails when there is none. That is the path
+# itself, or for one that isn't there yet the nearest folder that is, in which it can be made; or a
+# folder above, which lets them swap what is in it, unless it is sticky as /tmp is.
+sched_others_which() {
+  local d="$1" w
   while [ ! -e "$d" ]; do d="${d%/*}"; [ -n "$d" ] || d=/; done
-  [ -z "$(sched_writable any "$d")" ] || return 0
+  if [ -n "$(sched_writable any "$d")" ]; then printf '%s' "$d"; return 0; fi
   set --
   while [ "$d" != / ]; do
     d="${d%/*}"
     [ -n "$d" ] || d=/
     set -- "$@" "$d"
   done
-  [ $# -eq 0 ] || [ -z "$(sched_writable sticky "$@")" ] || return 0
-  return 1
+  [ $# -gt 0 ] || return 1
+  w="$(sched_writable sticky "$@" | head -n 1)"
+  [ -n "$w" ] || return 1
+  printf '%s' "$w"
+}
+# sched_others_real <path on disk>: users other than its owner can change it (sched_others_which).
+sched_others_real() { sched_others_which "$1" >/dev/null; }
+# sched_who <path>: who besides its owner can write to it: anyone, or the group named.
+sched_who() {
+  local LC_ALL=C g
+  export LC_ALL
+  if [ -n "$(find "$1" -prune -perm -0002 -print 2>/dev/null)" ]; then printf anyone; return 0; fi
+  read -r _ _ _ g _ <<EOF || true
+$(ls -ld -- "$1" 2>/dev/null)
+EOF
+  printf 'the group %s' "${g:-that owns it}"
+}
+# sched_place_why <value>: why sched_place_ok doesn't take it, naming the folder that fails and who
+# can write to it, for a person to see.
+sched_place_why() {
+  local r f
+  case "$1" in /*) ;; *) printf "it isn't a full path"; return 0 ;; esac
+  case "$1" in *:*) printf 'it has a colon in it'; return 0 ;; esac
+  if ! sched_plain "$1"; then printf 'it has a control character in it'; return 0; fi
+  if ! r="$(sched_real "$1")"; then printf 'it has an empty, . or .. part, or links that go round'; return 0; fi
+  if sched_temp_real "$r"; then
+    if [ "$r" = "$1" ]; then printf 'it is in a temp folder'; else printf 'it is in a temp folder, at %s on disk' "$(tilde "$r")"; fi
+    return 0
+  fi
+  if f="$(sched_others_which "$r")"; then
+    printf '%s can be written by %s, not only by its owner' "$(tilde "$f")" "$(sched_who "$f")"
+    return 0
+  fi
+  printf 'it is taken'
 }
 # sched_others_write <path>: sched_others_real, for the path as it is on disk, every link
 # followed. One that can't be followed counts as theirs.
@@ -15507,6 +15771,14 @@ sched_others_write() {
   local r
   r="$(sched_real "$1")" || return 0
   sched_others_real "$r"
+}
+# sched_others_why <path>: for a path sched_others_write fails, the folder that lets other users
+# change it and who they are, or that it can't be followed.
+sched_others_why() {
+  local r f
+  r="$(sched_real "$1")" || { printf "its path can't be followed"; return 0; }
+  f="$(sched_others_which "$r")" || { printf 'it is taken'; return 0; }
+  printf '%s can be written by %s, not only by its owner' "$(tilde "$f")" "$(sched_who "$f")"
 }
 # sched_place_ok <path>: a place a job may take programs, settings, certificates or its collection
 # from: a full path, one line, with no colon and no . or .. in it, in no temp folder, and not one
@@ -15930,7 +16202,7 @@ sched_hints() {
 }
 
 cmd_schedule() {
-  local what="${1:-status}" n
+  local what="${1:-status}" n p
   [ $# -le 1 ] || die_usage "usage: $WIKI_CMD extensions schedule [on|off|status]"
   case "$what" in
     status)
@@ -15976,7 +16248,13 @@ cmd_schedule() {
       n="$(sched_left_out)"
       [ -z "$n" ] || ui_item warn "Not given to the job, since a job's file is no place for a secret: $n. An extension that signs in with one won't be signed in there. Do: sign in a way that lasts, such as gh auth login or a keychain."
       n="$(sched_left_places)"
-      [ -z "$n" ] || ui_item warn "Not given to the job, since each is in a temp folder, can be changed by other users, or isn't a full path: $n. The job looks in the usual place instead. Do: point it at a folder of your own, then run this again."
+      if [ -n "$n" ]; then
+        ui_item warn "Not given to the job, since each is in a temp folder, can be changed by other users, or isn't a full path: $n. The job looks in the usual place instead. Do: point it at a folder of your own, then run this again."
+        # Each with the folder that failed the check, and why, so a person sees which to fix.
+        for p in $n; do
+          ui_detail "$p: $(sched_place_why "$(sched_place_value "$p")")"
+        done
+      fi
       sched_hints
       ;;
     off)
@@ -16465,7 +16743,27 @@ completion_replaced() {
     }' "$1"
 }
 
-completion_profile() { case "$1" in zsh) printf '%s' "$HOME/.zshrc" ;; bash) printf '%s' "$HOME/.bashrc" ;; esac; }
+completion_profile() { case "$1" in zsh) printf '%s' "$HOME/.zshrc" ;; bash) bash_profile ;; esac; }
+
+# bash_profile: the one startup file bash gets llm-wiki's lines in, the PATH line `wiki link`
+# adds and the tab completion line, so both are read or neither. It is the file a new terminal's
+# bash reads: ~/.bash_profile on macOS, whose Terminal starts a login shell, and ~/.bashrc
+# elsewhere. A file that already holds one of the two lines is kept, so the other joins it.
+bash_profile() {
+  local f mine first second
+  if [ "$(uname -s 2>/dev/null)" = Darwin ]; then first="$HOME/.bash_profile"; second="$HOME/.bashrc"
+  else first="$HOME/.bashrc"; second="$HOME/.bash_profile"; fi
+  # shellcheck disable=SC2016
+  mine='export PATH="$HOME/.local/bin:$PATH"'
+  for f in "$first" "$second"; do
+    [ -f "$f" ] || continue
+    if grep -qxF -- "$mine" "$f" 2>/dev/null || grep -qF -- "$(completion_file bash)" "$f" 2>/dev/null; then
+      printf '%s' "$f"
+      return 0
+    fi
+  done
+  printf '%s' "$first"
+}
 
 # completion_line <shell>: the line the profile gets. The shell runs it, so the file's path is one
 # word for sh: in double quotes, as always, unless it holds a character they don't keep.
@@ -17046,8 +17344,11 @@ cmd_report() {
     || die_usage "--since takes lastworkday, yesterday, today, week, lastweek, a number of days like 7d, or a date that is in the calendar"
   echo "# Wiki report: $start to $today"
   echo
-  echo "Agents: write this up in the user's usual reply style, outcomes first, leading with Needs you if it has anything, each item with its fix. Don't paste the tables. If they prefer short replies, give Needs you and a line of totals, and offer the rest."
-  echo
+  # The line for an agent isn't shown to a person at a terminal.
+  if ! for_a_person; then
+    echo "Agents: write this up in the user's usual reply style, outcomes first, leading with Needs you if it has anything, each item with its fix. Don't paste the tables. If they prefer short replies, give Needs you and a line of totals, and offer the rest."
+    echo
+  fi
   echo "## Tokens (Claude Code)"
   echo
   REPORT_USAGE_FILE="$(mktemp)"; export REPORT_USAGE_FILE
@@ -17427,7 +17728,7 @@ link_offpath() {
 link_profile() {
   case "${SHELL##*/}" in
     zsh) printf '%s' "$HOME/.zshrc" ;;
-    bash) printf '%s' "$HOME/.bash_profile" ;;
+    bash) bash_profile ;;
   esac
 }
 
@@ -18258,7 +18559,9 @@ push_advice() {
       ;;
     *"Permission denied (publickey)"*)
       echo "$host didn't accept the key. It may not be added to your account there, or it has a passphrase"
-      echo "that isn't loaded. Load it once with: ssh-add --apple-use-keychain <key>"
+      # Only macOS's ssh-add keeps the passphrase in a keychain.
+      if [ "$(uname -s 2>/dev/null)" = Darwin ]; then echo "that isn't loaded. Load it once with: ssh-add --apple-use-keychain <key>"
+      else echo "that isn't loaded. Load it with: ssh-add <key>"; fi
       echo "If your normal SSH works for $host (ssh -T git@$host), answer - at the key question instead."
       ;;
     *"Host key verification failed"*)
@@ -18976,7 +19279,7 @@ EOF2
 # Antigravity: offer the llm-wiki plugin when Antigravity is installed, keep it
 # current, and retire the session line pasted into ~/.gemini/GEMINI.md before it.
 setup_antigravity() {
-  local state gm="$AGY_HOME/GEMINI.md" line out
+  local state gm="$AGY_HOME/GEMINI.md" line out def
   state="$(agy_state)"
   [ "$state" != none ] || return 0
   if [ "$state" = unreadable ]; then setup_unreadable "Antigravity" "$(agy_unreadable)"; return 0; fi
@@ -19013,7 +19316,13 @@ setup_antigravity() {
   line="$(grep -m 1 -F "knowledge wikis live in" "$gm" 2>/dev/null || true)"
   if [ -n "$line" ] && [ "$(agy_state)" = current ]; then
     ui_detail "$(tilde "$gm") still has the wiki line from before the plugin, so conversations would get it twice."
-    if ask_yn "Remove that line? The rest of the file stays." y; then
+    # Gemini CLI reads that file too, and has no plugin of llm-wiki's: the line may be all it has.
+    def=y
+    if gemini_cli_installed; then
+      def=n
+      ui_detail "Gemini CLI is on this machine too, and reads that file. Without the line, its sessions don't know about the wikis."
+    fi
+    if ask_yn "Remove that line? The rest of the file stays." "$def"; then
       # The backup is made beside the file written, and only when it is written.
       if out="$(remove_line "$gm" "$line" ".bak-$(date +%Y%m%d-%H%M%S)")"; then
         ui_item ok "removed (backup beside it)."
@@ -19427,6 +19736,10 @@ un_agent_shell() {
   return 1
 }
 
+# for_a_person: standard output is a person's terminal: a terminal, and not an agent's shell,
+# which can be a pseudo-terminal. A line written only for an agent is left out there.
+for_a_person() { [ -t 1 ] && ! un_agent_shell; }
+
 # un_collections: every collection's folder, one a line, each once. Never a failure: a list
 # that can't be read gives what is known, and un_collections_known says so.
 un_collections() {
@@ -19532,10 +19845,15 @@ un_links() {
 # un_profile_lines: "<file><TAB><line>" for each line setup added to a shell's startup file
 # to turn tab completion on: the whole line, as setup wrote it. That is completion_line's, or,
 # for a path that needs single quotes, the line in double quotes that setup wrote before.
+# Both of bash's files are looked in: versions before put the line in ~/.bashrc on macOS too.
 un_profile_lines() {
   local sh prof l old
-  for sh in zsh bash; do
-    prof="$(completion_profile "$sh")"
+  for sh in zsh bash bash_profile; do
+    case "$sh" in
+      bash) prof="$HOME/.bashrc" ;;
+      bash_profile) sh=bash; prof="$HOME/.bash_profile" ;;
+      *) prof="$(completion_profile "$sh")" ;;
+    esac
     [ -f "$prof" ] || continue
     l="$(completion_line "$sh")"
     old="$(completion_old_line "$sh")"
@@ -19688,7 +20006,7 @@ UNEOF
   if [ -f "$HOME/.claude/settings.json" ] && grep -qF -- "extraKnownMarketplaces" "$HOME/.claude/settings.json" 2>/dev/null && grep -qF -- "llm-wiki" "$HOME/.claude/settings.json" 2>/dev/null; then
     printf 'The auto-update setting for the llm-wiki marketplace, in ~/.claude/settings.json. Removing the plugin'"'"'s marketplace takes it away.\n'
   fi
-  for f in "$HOME/.zshrc" "$HOME/.bash_profile"; do
+  for f in "$HOME/.zshrc" "$HOME/.bash_profile" "$HOME/.bashrc"; do
     # shellcheck disable=SC2016
     if [ -f "$f" ] && grep -qxF -- 'export PATH="$HOME/.local/bin:$PATH"' "$f" 2>/dev/null; then
       printf 'The line that puts ~/.local/bin on your PATH, in %s. Other commands may need it.\n' "$(tilde "$f")"
@@ -20326,6 +20644,9 @@ EOF
       setup_welcome
       setup_plugin
       setup_collection
+      # Obsidian before git: the history question fits the answer. Wikis that are a vault an app
+      # such as Obsidian Sync carries need no git, and setup_git offers a history without it.
+      setup_obsidian
       setup_git
       setup_workflows
       setup_claude
@@ -20343,7 +20664,6 @@ EOF
       setup_completion
       setup_journal
       setup_helper
-      setup_obsidian
       setup_extensions
       ;;
   esac
@@ -20472,7 +20792,15 @@ case "$cmd" in
   # A desktop notification, for an extension that has something to say now.
   __notify) cmd_notify "$@"; exit 0 ;;
   # The session hook asks for a wiki's reminders, to hand out at tool calls.
-  __reminders) session_reminders "$(wiki_root "${1:-}")"; exit 0 ;;
+  # Several wikis, for a session in a folder of clones: each one's, and the shared ones once.
+  __reminders)
+    [ $# -gt 0 ] || set -- ""
+    rn=$#
+    for ra in "$@"; do rr="$(wiki_root "$ra")" || rr=""; set -- "$@" "$rr"; done
+    shift "$rn"
+    session_reminders "$@"
+    exit 0
+    ;;
   # The session hook asks where a folder that is in no repository belongs: the wiki to
   # read first, nothing for the shared one or - for none at all, then what to tell the agent.
   # The session hook asks which pages mention the ticket a session is working on: the
@@ -20512,10 +20840,15 @@ case "$cmd" in
     placeable "${1:-$PWD}" || { printf '\n\n'; exit 0; }
     place_all "${1:-$PWD}"
     [ -z "$PLACE_OFF" ] || { printf -- '-\n%s\n' "$PLACE_NOTE"; exit 0; }
+    # Split at the spaces, and no name is a pattern matched against the files here.
+    set -f
     # shellcheck disable=SC2086
     set -- $PLACE_WIKIS
     if [ $# -gt 0 ]; then printf '%s\n' "$WIKIS_DIR/$1"; else printf '\n'; fi
     printf '%s\n' "$PLACE_NOTE"
+    # The other wikis the clones have, one a line, after the note: their reminders and waiting
+    # notes are the session's too.
+    [ $# -lt 2 ] || { shift; for pw in "$@"; do printf '%s\n' "$WIKIS_DIR/$pw"; done; }
     exit 0
     ;;
   collections)

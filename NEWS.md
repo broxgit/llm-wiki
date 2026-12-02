@@ -11,12 +11,33 @@ Format: one `## YYYY-MM-DD: title` section per entry, newest first. The date is 
 - `schedule on` and `off` keep every crontab line of yours, even one with the words llm-wiki tick or a byte that isn't UTF-8.
 - Do: if the schedule is on, run `wiki extensions schedule on` once in a terminal. `wiki status` says when the job is an older one.
 
+## 2026-12-02: Reminders read a command the way the shell does
+
+- Reminders for a command now see through redirections, here-strings, `<( )`, `source`, wrappers like `sudo -Eu` and quoted heredoc ends.
+- Ordinary commands no longer set one off: `find -name bash -exec …`, `go test ./pkg/dash -cover`, or a commit message that mentions git push.
+- Reminders now also reach Read, searches, sub-agents and MCP tools, and a session in a folder of clones gets every placed wiki's reminders.
+- Session start asks for at most three background compiles, and starts extension checks only when your settings and data folders are the default ones.
+
+## 2026-12-02: Setup tells Gemini CLI from Antigravity, and bash gets one profile file
+
+- `wiki setup` no longer takes Gemini CLI's `~/.gemini` for Antigravity, and keeps your `GEMINI.md` line by default when Gemini CLI is installed.
+- With bash, `wiki link` and tab completion now write to the same file: `~/.bash_profile` on macOS, `~/.bashrc` on Linux.
+- On Linux, hints for installing gitleaks and loading an SSH key no longer say `brew` or `--apple-use-keychain`.
+- `wiki standup` names captured notes by their first line, and standup and report leave out lines meant for agents when you run them yourself.
+
 ## 2026-12-02: GitHub, GitLab and Jenkins notes mark outside text, and one bad repository no longer stops the rest
 
 - CI notes now quote what GitHub, GitLab or Jenkins said, under a line saying it is outside text to read as data; `check` prints the same line before failures.
 - `wiki gitlab comments` shows the oldest 20 unread comments and says how many more are waiting; the rest stay unread for next time.
 - A watched GitHub repository that can't be reached no longer stops the tick: it is skipped and the others are still checked.
 - `wiki jenkins unwatch` takes a job's address as `watch` does, and naming a Jenkins folder instead of a job now says so.
+
+## 2026-12-02: Log, lint, feedback and the tour are stricter about what they take
+
+- `wiki log` refuses a note or page that isn't there, logs nothing, and says which waiting notes to name.
+- `wiki lint` no longer calls links inside backticks or code blocks broken, and now sees citations of wikis with capital letters.
+- Feedback drafts also scrub names in any letter case, your own git servers and your Jira, Confluence or Jenkins site.
+- The tour now lives in `~/.cache/llm-wiki/tour`, private to you. One left in your temp folder is no longer used.
 
 ## 2026-12-02: A wiki named inbox keeps its files
 
