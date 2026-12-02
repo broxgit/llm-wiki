@@ -633,12 +633,33 @@ def attempts_of(state, repo, make=False):
     return a if isinstance(a, dict) else {}
 
 
+# What this process changed in the state it holds in memory, as (repo, key): only these are written back over the disk's.
+CHANGED = {"workflows": set(), "comments": set()}
+
+
+def changed(part, repo, key):
+    CHANGED[part].add((repo, str(key)))
+
+
+def merge_mark(m, e, mark):
+    """e's told or read into m: the later time wins, and at the same second the comments seen then are kept from both."""
+    at = "at_" + mark
+    mine, theirs = time_of(m.get(mark)), time_of(e.get(mark))
+    keys = e.get(at) if isinstance(e.get(at), list) else []
+    if theirs > mine:
+        m[mark], m[at] = e[mark], keys
+    elif theirs and theirs == mine:
+        old = m.get(at) if isinstance(m.get(at), list) else []
+        m[at] = sorted({x for x in old + keys if isinstance(x, str)})[:200]
+
+
 def save_state(state):
-    """Write the state. The attempts are the disk's: an attempt that isn't `running` there is final, and one that is
-    `running` is changed only by its own run (which holds its token) or by the sweep, both under the lock and
-    on the disk's copy. So nothing this process has in memory can write a finished attempt back as running.
-    When the lock can't be taken, stage 1's own state is still written, and the fix's attempt records are written
-    as the disk has them, never changed here."""
+    """Write what this process changed, under the lock, onto the state as it is on disk now: a workflow or a pull
+    request's comments this process didn't change are kept as the disk has them, so two ticks that overlap don't put
+    back each other's. The attempts are the disk's: an attempt that isn't `running` there is final, and one that is
+    `running` is changed only by its own run (which holds its token) or by the sweep, both under the lock and on the
+    disk's copy. So nothing this process has in memory can write a finished attempt back as running. Nothing is
+    written when the lock can't be taken: what changed is kept, and written by the next save that gets the lock."""
     with state_lock() as held:
         disk = load_state()
         disk_repos = disk.get("repos")
@@ -659,11 +680,37 @@ def save_state(state):
                         mine[n] = dict(e)
                         continue
                     for mark in ("told", "read"):
-                        if time_of(e.get(mark)) > time_of(m.get(mark)):
-                            m[mark], m["at_" + mark] = e[mark], e.get("at_" + mark) if isinstance(e.get("at_" + mark), list) else []
+                        merge_mark(m, e, mark)
         if not held:
-            print(f"couldn't lock {STATE_FILE}, so no record of a fix was changed.")
-        write_state(state)
+            print(f"couldn't lock {STATE_FILE}, so what this tick found wasn't recorded. The next tick tries again.")
+            return False
+        repos = disk.get("repos") if isinstance(disk.get("repos"), dict) else {}
+        disk["repos"] = repos
+        for repo, book in (state.get("repos") or {}).items():
+            if not isinstance(book, dict):
+                continue
+            if not isinstance(repos.get(repo), dict):
+                repos[repo] = {}
+            for part in ("workflows", "comments"):
+                if isinstance(book.get(part), dict) and not isinstance(repos[repo].get(part), dict):
+                    repos[repo][part] = {}
+        for part in ("workflows", "comments"):
+            for repo, key in CHANGED[part]:
+                mine = ((state.get("repos") or {}).get(repo) or {}).get(part)
+                entry = mine.get(key) if isinstance(mine, dict) else None
+                if not isinstance(entry, dict):
+                    continue
+                entry = dict(entry)
+                theirs = repos[repo][part].get(key)
+                if part == "comments" and isinstance(theirs, dict):
+                    # Marks the comments command wrote while this tick ran are kept: told and read never go back.
+                    for mark in ("told", "read"):
+                        merge_mark(entry, theirs, mark)
+                repos[repo][part][key] = entry
+        write_state(disk)
+        for part in CHANGED:
+            CHANGED[part].clear()
+        return True
 
 
 # ---- comments on pull requests -------------------------------------------------------------------
@@ -817,12 +864,12 @@ def tick_comments(folder, info, state, conf):
     for k, e in comment_book(load_state(), repo).items():
         if isinstance(e, dict) and isinstance(book.get(k), dict):
             for mark in ("told", "read"):
-                if time_of(e.get(mark)) > time_of(book[k].get(mark)):
-                    book[k][mark], book[k]["at_" + mark] = e[mark], e.get("at_" + mark) if isinstance(e.get("at_" + mark), list) else []
+                merge_mark(book[k], e, mark)
     for k, e in sorted(book.items()):
         if isinstance(e, dict) and not e.get("closed") and k not in {str(n) for n in prs}:
             clear_notice(notice_id(repo, f"comments|{k}"))
             e["closed"] = True
+            changed("comments", repo, k)
     for n, m in sorted(prs.items()):
         e = book.get(str(n)) if isinstance(book.get(str(n)), dict) else None
         if e and not e.get("closed") and m["updated"] and e.get("updated") == m["updated"]:
@@ -838,6 +885,7 @@ def tick_comments(folder, info, state, conf):
         book[str(n)] = {"branch": m["branch"], "updated": m["updated"], "told": newest,
                         "at_told": at_time(notes, newest, at if newest == told else ()),
                         "read": time_of(e.get("read")) if e else "", "at_read": e.get("at_read", []) if e else []}
+        changed("comments", repo, n)
         if not fresh:
             continue
         who = {x["who"] or "someone" for x in fresh}
@@ -2220,6 +2268,7 @@ def tick_folder(folder, state, conf):
             book[key] = {"workflow": o["workflow"], "branch": o["branch"], "run_id": o["id"], "conclusion": o["conclusion"],
                          "sha": o["sha"], "url": o["url"], "job": d["job"], "step": d["step"], "signature": d["signature"],
                          "excerpt": d["excerpt"], "pr": o["pr"]}
+            changed("workflows", repo, key)
             print(f"{repo}: CI failed on {o['branch']}: {o['workflow']} / {d['job']} / {d['step']}: {d['signature']}")
             old = stale(o.get("created"))
             plan, detail = fix_plan(info, o, key, prev, state, old) if fixing else ("", "")
@@ -2249,6 +2298,7 @@ def tick_folder(folder, state, conf):
             reset_attempts(repo, key)
             book[key] = {"workflow": o["workflow"], "branch": o["branch"], "run_id": o["id"], "conclusion": "success",
                          "sha": o["sha"], "url": o["url"]}
+            changed("workflows", repo, key)
             save_state(state)
     if conf["comments"]:
         tick_comments(folder, info, state, conf)

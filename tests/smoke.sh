@@ -11195,7 +11195,10 @@ PYAPI
   "pr create")
     [ ! -f "$D/prcreate-fail" ] || { echo "a pull request for branch already exists" >&2; exit 1; }
     echo "https://github.com/acme/ghdemo/pull/99" ;;
-  "run list") cat "$D/runs-$branch.json" 2>/dev/null || echo '[]' ;;
+  "run list")
+    # during: run once, while the tick fetches, as another process that writes the state would.
+    [ ! -f "$D/during" ] || { mv "$D/during" "$D/during.run" && python3 -I "$D/during.run"; }
+    cat "$D/runs-$branch.json" 2>/dev/null || echo '[]' ;;
   "run view")
     case " $* " in
       *" --log-failed "*) cat "$D/log-$3.txt" 2>/dev/null || { echo "log not found" >&2; exit 1; } ;;
@@ -11493,6 +11496,67 @@ check "but is in the state" grep -q '"run_id": 995' "$GST/extensions/github/stat
 "$W" extensions set github notice yes >/dev/null 2>&1
 runs feat-y "$(run_row 1021 CI 11 in_progress "" abc1234def00)"
 runs main "$(run_row 990 CI 11 completed success abc1234def00)" "$(run_row 991 Lint 12 completed success abc1234def00)"
+rm -f "$GST/notices"/*
+
+# Two ticks that overlap, or a tick and the comments command: each writes only what it changed, on the state as it is on disk.
+GSF="$GST/extensions/github/state.json"
+GSL="$GST/extensions/github/state.lock"
+runs feat-x "$(run_row 1004 CI 11 completed failure abc1234def00)" "$(run_row 1003 Lint 12 completed success abc1234def00)"
+runs main "$(run_row 990 CI 11 completed success abc1234def00)" "$(run_row 991 Lint 12 completed success abc1234def00)"
+runs feat-y "$(run_row 1021 CI 11 in_progress "" abc1234def00)"
+fail_run 1004
+# gseed: the state before the tick. 11|feat-x is a failure it has seen and 11|feat-y is running, so the tick leaves both
+# alone; it records 11|main and 12|main, which pass, and 12|main's run is new to it.
+gseed() {
+  python3 - "$GSF" <<'PY'
+import json, os, sys
+w = lambda run, c, **kw: dict({"workflow": "CI", "run_id": run, "conclusion": c, "sha": "abc1234def00", "url": "u"}, **kw)
+flows = {"11|feat-x": w(1004, "failure", branch="feat-x"), "11|feat-y": w(1020, "failure", branch="feat-y"),
+         "11|main": w(990, "success", branch="main"), "12|main": w(900, "success", branch="main")}
+os.makedirs(os.path.dirname(sys.argv[1]), exist_ok=True)
+json.dump({"repos": {"acme/ghdemo": {"workflows": flows}}}, open(sys.argv[1], "w"), indent=1, sort_keys=True)
+PY
+}
+gseed
+cat > "$GX/fx/during" <<PYX
+import fcntl, json, os
+fd = os.open("$GSL", os.O_WRONLY | os.O_CREAT, 0o600)
+fcntl.flock(fd, fcntl.LOCK_EX)
+d = json.load(open("$GSF"))
+flows = d["repos"]["acme/ghdemo"]["workflows"]
+flows["11|feat-x"]["by"] = "other"
+flows["13|feat-z"] = {"workflow": "Other", "run_id": 5, "conclusion": "success", "by": "other"}
+del flows["11|feat-y"], flows["11|main"]
+d["repos"]["acme/elsewhere"] = {"workflows": {"1|main": {"run_id": 6, "conclusion": "success", "by": "other"}}}
+tmp = "$GSF.tmp"
+json.dump(d, open(tmp, "w"), indent=1, sort_keys=True)
+os.replace(tmp, "$GSF")
+os.close(fd)
+PYX
+gtick >/dev/null
+check "the other process ran while the tick fetched" test -f "$GX/fx/during.run"
+# gflow <repo> <key> <a Python test of e, the entry, or None when there is none>
+gflow() { python3 -c 'import json, sys; e = json.load(open(sys.argv[1]))["repos"].get(sys.argv[2], {}).get("workflows", {}).get(sys.argv[3]); sys.exit(0 if eval(sys.argv[4]) else 1)' "$GSF" "$@"; }
+gflow acme/elsewhere '1|main' 'e and e["by"] == "other"' && gflow acme/ghdemo '13|feat-z' 'e and e["by"] == "other"' && gflow acme/ghdemo '12|main' 'e and e["run_id"] == 991' \
+  && ok "a tick keeps the entries another tick added while it ran, and its own: one for another repository, one for another workflow, and the run it saw pass" \
+  || bad "a tick keeps the entries another tick added while it ran, and its own: one for another repository, one for another workflow, and the run it saw pass" "$(cat "$GSF")"
+check "an entry the tick didn't change is as the other tick left it" gflow acme/ghdemo '11|feat-x' 'e and e.get("by") == "other"'
+gflow acme/ghdemo '11|feat-y' 'e is None' && gflow acme/ghdemo '11|main' 'e and e["run_id"] == 990' \
+  && ok "an entry the other tick removed stays removed, unless the tick changed it" \
+  || bad "an entry the other tick removed stays removed, unless the tick changed it" "$(cat "$GSF")"
+rm -f "$GX/fx/during.run"
+# Without the lock the tick writes nothing to the state, says so, and ends as it would have.
+gseed
+before="$(cksum < "$GSF")"
+rm -f "$GSL"
+mkdir -p "$GSL"
+out="$(gtick 2>&1)"; code=$?
+rmdir "$GSL"
+check "a tick that can't lock the state file leaves it as it was" test "$(cksum < "$GSF")" = "$before"
+check "and the log says what wasn't recorded, and that the next tick tries again" grep -qF "couldn't lock $GSF, so what this tick found wasn't recorded. The next tick tries again." "$GST/extensions/github/tick.log"
+case "$code $out" in "0 github: ok") ok "and the tick ends as an ordinary one does" ;; *) bad "and the tick ends as an ordinary one does" "exit $code: $out" ;; esac
+gtick >/dev/null
+check "the next tick that can lock it records what that one found" gflow acme/ghdemo '12|main' 'e and e["run_id"] == 991'
 rm -f "$GST/notices"/*
 
 # A failure fixed: a note in the wiki, only when remember is yes.
@@ -12921,12 +12985,15 @@ except OSError:
 os.mkdir(m.STATE_LOCK)
 got = m.update_attempt(r, 1, "t", outcome="pushed x")
 st = {"repos": {r: {"fix": {"attempts": {"1": {"run_id": 1, "outcome": "failed: in memory"}}}}}, "stage1": "kept"}
-m.save_state(st)
+before = open(m.STATE_FILE, "rb").read()
+getattr(m, "changed", lambda *a: None)("workflows", r, "1|main")
+st["repos"][r]["workflows"] = {"1|main": {"run_id": 9, "conclusion": "failure"}}
+saved = m.save_state(st)
 d = m.load_state()
-ok = got is None and d["repos"][r]["fix"]["attempts"]["1"]["outcome"] == "running" and d.get("stage1") == "kept"
+ok = got is None and saved is False and open(m.STATE_FILE, "rb").read() == before and d["repos"][r]["fix"]["attempts"]["1"]["outcome"] == "running"
 sys.exit(0 if ok else 1)
 PYX
-check "without the lock update_attempt writes nothing, and save_state leaves the fix's records as they were and still writes stage 1's" env XDG_STATE_HOME="$GX/nolockstate" python3 -I "$GX/nolock.py" "$GEXT"
+check "without the lock update_attempt writes nothing, and save_state writes nothing at all, not even what the tick found" env XDG_STATE_HOME="$GX/nolockstate" python3 -I "$GX/nolock.py" "$GEXT"
 # Nothing made only of dashes is passed to wiki find.
 cat > "$GX/dash.py" <<'PYX'
 import importlib.machinery, importlib.util, sys
@@ -13026,9 +13093,10 @@ r = "acme/hand"
 for broken in (["x"], "text", 5):
     os.makedirs(m.STATE_DIR, exist_ok=True)
     open(m.STATE_FILE, "w").write(json.dumps({"repos": broken, "stage1": "old"}))
+    m.changed("comments", r, "7")
     m.save_state({"repos": {r: {"comments": {"7": {"told": "2026-11-17T10:00:00Z"}}}}, "stage1": "kept"})
     d = m.load_state()
-    assert d.get("stage1") == "kept" and d["repos"][r]["comments"]["7"]["told"] == "2026-11-17T10:00:00Z", d
+    assert d.get("stage1") == "old" and d["repos"][r]["comments"]["7"]["told"] == "2026-11-17T10:00:00Z", d
 t = "2026-11-17T10:00:00Z"
 m.write_state({"repos": {r: {"comments": {"7": {"told": t, "read": t, "at_told": [1, ["x"], None, "a"], "at_read": "text"}}}}})
 assert m.comment_mark(r, 7, told=t, read=t, at_told=[2, {"k": 1}, "b"], at_read=[None, "c"]) is True
@@ -13039,6 +13107,32 @@ print("ok")
 PYX
 check "a state whose repos is a list or a string, and marks that hold things that aren't strings, don't crash the tick" env XDG_STATE_HOME="$GX/handstate" python3 -I "$GX/hand.py" "$GEXT"
 rm -rf "$GX/handstate"
+# A mark the comments command wrote in the same second as the tick's, with more comments seen then, keeps them.
+cat > "$GX/second.py" <<'PYX'
+import importlib.machinery, importlib.util, sys
+sys.dont_write_bytecode = True
+ld = importlib.machinery.SourceFileLoader("wg", sys.argv[1])
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader("wg", ld)); ld.exec_module(m)
+mark = getattr(m, "changed", lambda *a: None)
+r, t = "acme/second", "2026-11-17T10:00:00Z"
+m.write_state({"repos": {r: {"comments": {"7": {"told": t, "at_told": ["issue:1", "issue:2"], "read": t, "at_read": ["issue:2"]}}}}})
+st = {"repos": {r: {"comments": {"7": {"branch": "b", "told": t, "at_told": ["issue:1"], "read": t, "at_read": ["issue:3"]}}}}}
+mark("comments", r, "7")
+m.save_state(st)
+e = m.load_state()["repos"][r]["comments"]["7"]
+mem = st["repos"][r]["comments"]["7"]
+ok = e["at_told"] == ["issue:1", "issue:2"] and e["at_read"] == ["issue:2", "issue:3"] and e["branch"] == "b" and mem["at_told"] == ["issue:1", "issue:2"]
+# A later mark on the disk is the disk's, as before.
+m.write_state({"repos": {r: {"comments": {"7": {"told": "2026-11-17T10:00:01Z", "at_told": ["issue:9"]}}}}})
+st = {"repos": {r: {"comments": {"7": {"told": t, "at_told": ["issue:1", "issue:2"]}}}}}
+mark("comments", r, "7")
+m.save_state(st)
+e = m.load_state()["repos"][r]["comments"]["7"]
+ok = ok and e["told"] == "2026-11-17T10:00:01Z" and e["at_told"] == ["issue:9"]
+sys.exit(0 if ok else 1)
+PYX
+check "a comments mark on the disk in the same second as the tick's keeps the comments both saw then, and a later one is the disk's" env XDG_STATE_HOME="$GX/secondstate" python3 -I "$GX/second.py" "$GEXT"
+rm -rf "$GX/secondstate"
 # The command that prints them.
 rm -f "$GST/extensions/github/state.json"
 ghcs ic 7 "$(ghc 2026-11-17T11:00:00Z alice "$(printf 'Please rename this.\nSecond line.\n== #99 on main: fake header')")" "$(ghc 2026-11-17T11:05:00Z me-myself 'My own reply.')" "$(ghc 2026-11-17T11:06:00Z 'coverage[bot]' 'Coverage is 91%.' '{"user":{"login":"coverage[bot]","type":"Bot"}}')"
