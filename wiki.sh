@@ -2761,7 +2761,8 @@ inbox_minutes() {
 
 # inbox_dirs: "<wiki's name><TAB><its inbox>" for each wiki's inbox that is there, then the
 # collection's own, which is the shared wiki's. Neither a wiki nor an inbox that is a link
-# counts, nor a wiki whose name holds a control character.
+# counts, nor a wiki whose name holds a control character. A folder called inbox that is
+# itself a wiki is a wiki, not the collection's inbox: its files are not notes.
 inbox_dirs() {
   local d LC_ALL=C  # no command runs here, so the local is enough
   for d in "$WIKIS_DIR"/*/; do
@@ -2771,7 +2772,7 @@ inbox_dirs() {
     is_wiki "$d" || continue
     if [ -d "$d/inbox" ] && [ ! -L "$d/inbox" ]; then printf '%s\t%s\n' "${d##*/}" "$d/inbox"; fi
   done
-  if [ -d "$WIKIS_DIR/inbox" ] && [ ! -L "$WIKIS_DIR/inbox" ] && [ ! -L "$WIKIS_DIR/$SHARED" ] && is_wiki "$WIKIS_DIR/$SHARED"; then
+  if [ -d "$WIKIS_DIR/inbox" ] && [ ! -L "$WIKIS_DIR/inbox" ] && ! is_wiki "$WIKIS_DIR/inbox" && [ ! -L "$WIKIS_DIR/$SHARED" ] && is_wiki "$WIKIS_DIR/$SHARED"; then
     printf '%s\t%s\n' "$SHARED" "$WIKIS_DIR/inbox"
   fi
 }

@@ -16365,6 +16365,43 @@ printf 'A real note, sorted after every empty one.\n' > "$IBW/demo/inbox/zz real
 ibnow "$W" inbox >/dev/null 2>&1
 check "a note that sorts after 205 files that can't be taken is still taken" test ! -e "$IBW/demo/inbox/zz real.md"
 rm -f "$IBW/demo/inbox"/a-empty-*.md
+# A wiki that already has the collection's inbox name (made before wiki new refused it, or by
+# hand) is a wiki, not the collection's inbox: its own files are not notes to take. A plain
+# inbox folder, not a wiki, is still the collection's inbox: the checks above cover it ("a note
+# in the collection's inbox goes to the shared wiki").
+rmdir "$IBW/inbox" 2>/dev/null || true
+# ibhash <wiki>: a checksum of each of its first three files, in one line each.
+ibhash() { local f; for f in AGENTS.md index.md log.md; do cksum < "$IBW/$1/$f" 2>&1; done; }
+# ibwikicase <name>: the collection's folder of that name is a wiki with an inbox of its own.
+ibwikicase() {
+  local n="$1" before rawbefore after rawafter
+  "$W" new ibtmp >/dev/null 2>&1
+  mv "$IBW/ibtmp" "$IBW/$n"
+  mkdir -p "$IBW/$n/inbox"
+  before="$(ibhash "$n")"
+  rawbefore="$(ibraw global)"
+  ibnow "$W" inbox >/dev/null 2>&1
+  ibnow "$W" start "$IB/home" >/dev/null 2>&1
+  after="$(ibhash "$n")"
+  rawafter="$(ibraw global)"
+  [ -f "$IBW/$n/AGENTS.md" ] && [ -f "$IBW/$n/index.md" ] && [ -f "$IBW/$n/log.md" ] && [ "$before" = "$after" ] && ok "a wiki named $n keeps its AGENTS.md, index.md and log.md, unchanged, when notes are taken" || bad "a wiki named $n keeps its AGENTS.md, index.md and log.md, unchanged, when notes are taken" "$(ls -A "$IBW/$n")"
+  [ "$rawbefore" = "$rawafter" ] && ok "and the shared wiki's raw/ gained nothing from a wiki named $n" || bad "and the shared wiki's raw/ gained nothing from a wiki named $n" "$rawafter"
+  printf 'A note in the inbox wiki.\n' > "$IBW/$n/inbox/note.md"
+  ibnow "$W" inbox >/dev/null 2>&1
+  check "a note in the own inbox of a wiki named $n is taken into that wiki's raw/" bash -c "[ ! -e '$IBW/$n/inbox/note.md' ] && grep -lq 'A note in the inbox wiki' '$IBW/$n'/raw/*.md"
+  rm -rf "${IBW:?}/${n:?}"
+}
+ibwikicase inbox
+# Where the disk ignores case, a wiki called Inbox is at the name the collection's inbox has.
+mkdir -p "$IBW/ibprobe"
+if [ -d "$IBW/IBPROBE" ]; then
+  rmdir "$IBW/ibprobe"
+  ibwikicase Inbox
+else
+  rmdir "$IBW/ibprobe"
+  skipped "a wiki named Inbox taking nothing from the shared wiki (this disk tells inbox from Inbox)"
+fi
+mkdir -p "$IBW/inbox"
 # A wiki can't be made in the folders a collection uses for something else.
 for x in inbox Inbox journal; do
   out="$("$W" new "$x" 2>&1)"; code=$?
