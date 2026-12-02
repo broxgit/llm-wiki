@@ -1636,9 +1636,15 @@ which_miss() {
 # program name, as setup tools reads it, looked for on PATH only, never among this
 # script's functions. Control characters other than a tab are taken out of what is
 # printed, so an escape sequence or a carriage return in the page never reaches the
-# agent's terminal. A page this shell can't read is said in one line, and start goes on.
+# agent's terminal. A page this shell can't read is said in one line, and start goes on, and
+# so is one that is a link: what it points to is no page of the wiki's.
 print_conventions() {
   local f="$1/wiki/conventions.md" sec line name kind
+  if [ -L "$f" ]; then
+    echo
+    echo "===== $(tilde "$f") is a link, so its For agents and Tools sections were left out. Do: put the page itself there"
+    return 0
+  fi
   [ -f "$f" ] || return 0
   if ! can_read "$f"; then
     echo
@@ -1675,10 +1681,17 @@ EOF2
 # with before or on, then bash, edit or tool. A citation after the rule, [raw/...] or
 # (raw/...), is left out. With "bad", it prints the lines there
 # that don't read that way, for lint: one that's skipped silently would never be seen.
+# A page that is a link is not read: what it points to is no page of the wiki's. Read by
+# byte, and a tab in a line becomes a space and other control characters go, so an escape
+# sequence or a carriage return never reaches the agent with a rule.
 reminders_of() {
   local f="$1/wiki/conventions.md"
-  [ -f "$f" ] || return 0
-  awk -v name="${1##*/}" -v mode="${2:-}" '
+  [ -f "$f" ] && [ ! -L "$f" ] || return 0
+  # The wiki's name through the environment, as awk -v would read a backslash in it as an
+  # escape, and with no control character, so it stays one field of one row.
+  REMINDERS_WIKI="${1##*/}" LC_ALL=C awk -v mode="${2:-}" '
+    BEGIN { name = ENVIRON["REMINDERS_WIKI"]; gsub(/[\001-\037\177]/, "", name) }
+    { gsub(/\t/, " "); gsub(/[\001-\010\012-\037\177]/, "") }
     /^## Reminders/ { on = 1; next }
     on && /^## / { exit }
     on && /^```/ { fence = !fence; next }
@@ -1694,8 +1707,6 @@ reminders_of() {
       sub(/^: +/, "", rule)
       # A citation is for people reading the page, in either bracket: pages use both.
       gsub(/ *[[(]raw\/[^])]*[])]/, "", rule)
-      gsub(/\t/, " ", rule)
-      gsub(/\t/, " ", pat)
       print w[1] "\t" w[2] "\t" pat "\t" rule "\t" name
     }' "$f"
 }
@@ -1726,24 +1737,48 @@ helm upgrade
 EOF2
 }
 
-# session_reminders <wiki root>: the reminders a session in that wiki works under: its
-# shared wikis' first, then its own, then the built-in ones.
+# session_reminders <wiki root>...: the reminders a session in those wikis works under: their
+# shared wikis' first, each once, then each one's own, then the built-in ones. A session in a
+# folder of clones works in several.
 session_reminders() {
-  local wiki="$1" line spath
-  while IFS= read -r line; do
-    [ -n "$line" ] || continue
-    spath="${line#*: }"; spath="${spath%% |*}"
-    # links.md writes ~ for the home folder. The tilde is meant literally.
-    # shellcheck disable=SC2088
-    case "$spath" in "~/"*) spath="$HOME/${spath:2}" ;; esac
-    is_wiki "$spath" || continue
-    [ "$spath" -ef "$wiki" ] && continue
-    reminders_of "$spath"
-  done <<EOF2
-$(grep '^- [^:]*: ' "$wiki/links.md" 2>/dev/null || true)
+  local wiki line spath
+  local -a given=()
+  for wiki in "$@"; do
+    [ -n "$wiki" ] || continue
+    while IFS= read -r line; do
+      [ -n "$line" ] || continue
+      spath="${line#*: }"; spath="${spath%% |*}"
+      # links.md writes ~ for the home folder. The tilde is meant literally.
+      # shellcheck disable=SC2088
+      case "$spath" in "~/"*) spath="$HOME/${spath:2}" ;; esac
+      is_wiki "$spath" || continue
+      # A wiki the session is in gives its own below, and a shared one is given once.
+      same_wiki "$spath" "$@" && continue
+      same_wiki "$spath" ${given[@]+"${given[@]}"} && continue
+      given[${#given[@]}]="$spath"
+      reminders_of "$spath"
+    done <<EOF2
+$([ -L "$wiki/links.md" ] || LC_ALL=C grep '^- [^:]*: ' "$wiki/links.md" 2>/dev/null || true)
 EOF2
-  reminders_of "$wiki"
+  done
+  given=()
+  for wiki in "$@"; do
+    [ -n "$wiki" ] || continue
+    same_wiki "$wiki" ${given[@]+"${given[@]}"} && continue
+    given[${#given[@]}]="$wiki"
+    reminders_of "$wiki"
+  done
   builtin_reminders
+}
+
+# same_wiki <folder> <folder>...: whether the first is the same folder as one of the others.
+same_wiki() {
+  local a="$1" b
+  shift
+  for b in "$@"; do
+    [ -z "$b" ] || [ ! "$a" -ef "$b" ] || return 0
+  done
+  return 1
 }
 
 # start [<repo or folder>]: everything session start needs, in one call. Finds the
@@ -10006,7 +10041,9 @@ except Exception:
     c = ""
 print(c if c and set(c) <= set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") else "")' 2>/dev/null || true)"
   [ -n "$conv" ] || return 0
-  wiki="$(printf '%s\n' "$2" | sed -n '1s/^wiki: //p' | sed 's/,.*//')"
+  # The first line that names it: a line about the collection, such as "git: ...", may come
+  # first. The path ends where start's ", for the repository" begins, so a comma in it stays.
+  wiki="$(printf '%s\n' "$2" | LC_ALL=C sed -n '/^wiki: /{s/^wiki: //;s/, for the repository .*//;p;q;}')"
   # shellcheck disable=SC2088
   case "$wiki" in "~/"*) wiki="$HOME/${wiki:2}" ;; esac
   is_wiki "$wiki" || return 0
@@ -10024,11 +10061,23 @@ print(c if c and set(c) <= set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUV
   find "$rdir" -type f -name 'agy-*.pending' -mtime +1 -exec rm -f {} + 2>/dev/null || true
 }
 
+# start_without_python <hook> <reply's start> <reply's end>: what an other agent's start hook
+# does when python3 isn't on this machine, as the message hook checks first: it reads the
+# agent's JSON and writes its reply. One line in hooks.log, and a reply in the agent's shape
+# that says so, with no text of the machine's in it, so it needs no escaping. Fails when
+# python3 is there.
+start_without_python() {
+  ! command -v python3 >/dev/null 2>&1 || return 1
+  hook_note "$1" 0 "wiki.sh __$1" "python3 isn't on this machine, so the session was given no wiki"
+  printf '%s%s%s\n' "$2" "llm-wiki: its start hook needs python3, which isn't on this machine, so no wiki was loaded for this session. Tell the user in one line, and that installing python3 fixes it." "$3"
+}
+
 # __agy-start: the plugin's SessionStart hook. Reads Antigravity's JSON on stdin,
 # runs start for the first workspace, and prints the injectSteps reply. It never
 # fails the session: an error becomes part of the message.
 cmd_agy_start() {
   local input dir out
+  start_without_python agy-start '{"injectSteps": [{"systemMessage": {"systemMessage": "' '"}}]}' && return 0
   input="$(cat)"
   dir="$(printf '%s' "$input" | python3 -c '
 import json, sys
@@ -10347,16 +10396,17 @@ prompt_recall() {
   [ -z "${LLM_WIKI_BACKGROUND:-}" ] || return 0
   [ -f "$tf" ] || return 0
   case "$sid" in '' | *[!A-Za-z0-9_-]*) return 0 ;; esac
-  [ -n "$dir" ] && [ -d "$dir" ] || dir="$PWD"
-  [ -n "${pick:-}" ] || [ -n "${LLM_WIKI_FIXED_DIR:-}" ] || set_collection "$(collection_for "$dir")"
-  [ -d "$WIKIS_DIR" ] || return 0
-  if workflow_for "$dir" && [ "$WF_WHAT" = none ]; then return 0; fi
   sdir="${XDG_STATE_HOME:-$HOME/.local/state}/llm-wiki/recall"
   state="$sdir/$sid.seen"
   last="$sdir/$sid.last"
   sum="$(cksum < "$tf" | cut -d ' ' -f 1,2)"
-  # Antigravity asks before every step of the model, not once a message.
+  # Antigravity asks before every step of the model, not once a message. Asked first, so a step
+  # whose message was searched already doesn't look through the collection again.
   [ "$(cat "$last" 2>/dev/null)" != "$sum" ] || return 0
+  [ -n "$dir" ] && [ -d "$dir" ] || dir="$PWD"
+  [ -n "${pick:-}" ] || [ -n "${LLM_WIKI_FIXED_DIR:-}" ] || set_collection "$(collection_for "$dir")"
+  [ -d "$WIKIS_DIR" ] || return 0
+  if workflow_for "$dir" && [ "$WF_WHAT" = none ]; then return 0; fi
   if [ ! -e "$last" ] && [ ! -e "$state" ]; then
     mkdir -p "$sdir" 2>/dev/null || true
     # Sessions end without telling anyone, so old files are swept as a new one starts.
@@ -10426,7 +10476,7 @@ cmd_prompt_hook() {
   fi
   if [ -n "$tf" ]; then
     fields="$(PROMPT_FILE="$tf" STYLE="$style" python3 -c '
-import json, os, sys
+import json, os, re, sys
 # As bytes, which JSON reads as UTF-8, and the folder printed as UTF-8: the locale may be one
 # that is not.
 sys.stdout.reconfigure(encoding="utf-8")
@@ -10464,10 +10514,16 @@ if not head or head.startswith(UNTYPED):
     sys.exit(0)
 with open(os.environ["PROMPT_FILE"], "wb") as f:
     f.write(text[:4000].encode("utf-8", "replace"))
-print(sid + "\t" + (cwd if isinstance(cwd, str) else ""))' 2>>"${HOOK_ERRF:-/dev/null}")" || code=$?
+# One a line, each checked here: a session id that isn'"'"'t a plain name, or a folder that holds a
+# control character, is left empty, so neither can move the other or name another folder.
+if not re.fullmatch(r"[A-Za-z0-9_-]+", sid):
+    sid = ""
+if not isinstance(cwd, str) or any(ord(c) < 32 or c == "\x7f" for c in cwd):
+    cwd = ""
+print(sid + "\n" + cwd)' 2>>"${HOOK_ERRF:-/dev/null}")" || code=$?
     hook_errs "$hook" "the message's JSON" "$code" "$HOOK_ERRF"
     if [ -n "$fields" ]; then
-      IFS="$TAB" read -r sid dir <<EOF2
+      { IFS= read -r sid || true; IFS= read -r dir || true; } <<EOF2
 $fields
 EOF2
       code=0
@@ -10672,19 +10728,36 @@ codex_write() {
 # additionalContext. After compaction it only says to capture first: the session
 # already has the rest. It never fails the session: an error becomes the message.
 cmd_codex_start() {
-  local input fields dir event source out msg
+  local input fields dir event source sid out msg
   input="$(cat)"
+  case "$input" in *'"PostCompact"'*) event=PostCompact ;; *) event=SessionStart ;; esac
+  start_without_python codex-start '{"hookSpecificOutput": {"hookEventName": "'"$event"'", "additionalContext": "' '"}}' && return 0
   fields="$(printf '%s' "$input" | python3 -c '
-import json, sys
+import json, re, sys
+# As bytes, which JSON reads as UTF-8, and printed as UTF-8: the locale may be one that is not,
+# and a folder it can'"'"'t write lost the session too.
+sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 try:
-    d = json.load(sys.stdin)
+    d = json.loads(sys.stdin.buffer.read())
 except Exception:
     d = {}
-print("\t".join(str(d.get(k) or "") for k in ("cwd", "hook_event_name", "source")))' 2>/dev/null || true)"
-  IFS="$TAB" read -r dir event source <<EOF2
+if not isinstance(d, dict):
+    d = {}
+# One a line, none holding a control character, so none can move another.
+f = [str(d.get(k) or "") for k in ("cwd", "hook_event_name", "source", "session_id")]
+f = ["" if any(ord(c) < 32 or c == "\x7f" for c in v) else v for v in f]
+if not re.fullmatch(r"[A-Za-z0-9_-]+", f[3]):
+    f[3] = ""
+print("\n".join(f))' 2>/dev/null || true)"
+  { IFS= read -r dir || true; IFS= read -r event || true; IFS= read -r source || true; IFS= read -r sid || true; } <<EOF2
 $fields
 EOF2
   event="${event:-SessionStart}"
+  # After a compaction the session no longer remembers the pages a message's search handed
+  # it, so they may be handed over again, as the Claude Code hook has it.
+  if [ -n "$sid" ] && { [ "$event" = PostCompact ] || [ "$source" = compact ] || [ "$source" = clear ]; }; then
+    rm -f "${XDG_STATE_HOME:-$HOME/.local/state}/llm-wiki/recall/$sid.seen" "${XDG_STATE_HOME:-$HOME/.local/state}/llm-wiki/recall/$sid.last" 2>/dev/null || true
+  fi
   [ -n "$dir" ] && [ -d "$dir" ] || dir="$PWD"
   WIKI_CMD="$(tilde "$(codex_cmd)")"
   local capture="This session was just compacted. Before you answer anything, even the user's message, capture whatever in the summary the wiki doesn't hold yet, as the handbook's Capture section says. It can't wait for a stopping point: the summary is all that's left."
@@ -10844,6 +10917,7 @@ cmd_cursor_start() {
   local input dir out
   input="$(cat)"
   if [ -n "$(claude_plugin_rows)" ]; then echo '{}'; return 0; fi
+  start_without_python cursor-start '{"additional_context": "' '"}' && return 0
   dir="$(printf '%s' "$input" | python3 -c '
 import json, sys
 try:
@@ -20002,7 +20076,15 @@ case "$cmd" in
   # A desktop notification, for an extension that has something to say now.
   __notify) cmd_notify "$@"; exit 0 ;;
   # The session hook asks for a wiki's reminders, to hand out at tool calls.
-  __reminders) session_reminders "$(wiki_root "${1:-}")"; exit 0 ;;
+  # Several wikis, for a session in a folder of clones: each one's, and the shared ones once.
+  __reminders)
+    [ $# -gt 0 ] || set -- ""
+    rn=$#
+    for ra in "$@"; do rr="$(wiki_root "$ra")" || rr=""; set -- "$@" "$rr"; done
+    shift "$rn"
+    session_reminders "$@"
+    exit 0
+    ;;
   # The session hook asks where a folder that is in no repository belongs: the wiki to
   # read first, nothing for the shared one or - for none at all, then what to tell the agent.
   # The session hook asks which pages mention the ticket a session is working on: the
@@ -20042,10 +20124,15 @@ case "$cmd" in
     placeable "${1:-$PWD}" || { printf '\n\n'; exit 0; }
     place_all "${1:-$PWD}"
     [ -z "$PLACE_OFF" ] || { printf -- '-\n%s\n' "$PLACE_NOTE"; exit 0; }
+    # Split at the spaces, and no name is a pattern matched against the files here.
+    set -f
     # shellcheck disable=SC2086
     set -- $PLACE_WIKIS
     if [ $# -gt 0 ]; then printf '%s\n' "$WIKIS_DIR/$1"; else printf '\n'; fi
     printf '%s\n' "$PLACE_NOTE"
+    # The other wikis the clones have, one a line, after the note: their reminders and waiting
+    # notes are the session's too.
+    [ $# -lt 2 ] || { shift; for pw in "$@"; do printf '%s\n' "$WIKIS_DIR/$pw"; done; }
     exit 0
     ;;
   collections)
