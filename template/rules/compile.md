@@ -60,6 +60,17 @@ Files named `*-seed-*` came from `wiki seed`: a repository's own docs, as its au
 
 Last, before you release the lock, count the `ingest` entries in `log.md` that come after the most recent `lint` entry. At 10 or more, read `rules/lint.md` and lint now.
 
+## With nobody watching
+
+`wiki compile <wiki>` hands a compile to an agent with nobody watching; session start does it in the background when `wiki compile on` is set. Its prompt says so. In that run:
+
+- Write only `wiki/`, `data/`, `index.md`, `log.md`, `open.md` and `patterns.md` in your own wiki. Whatever belongs in another wiki goes there as a note, with `wiki.sh capture`.
+- Never write `wiki/conventions.md`: every later session is handed its lines. Leave a note that calls for a change there waiting, with no log entry, and say so in your last line. A session with a person compiles it.
+- Never resolve a contradiction, merge or delete pages, or restructure. Flag it as `rules/conflicts.md` says.
+- A change to anything else gets the run held: nothing syncs until a person has looked.
+
+In a session with a person: when `wiki status` says a wiki's background compile is held, tell the user, and that they clear it with `wiki compile <wiki> --clear` in a terminal once they have looked. Don't run it yourself: from an agent's shell it is refused. A run that failed or ran out of time syncs nothing, and what it changed is put back where git or the history can, with a copy beside its log. Its notes simply wait for the next compile: there is nothing to clear.
+
 ## Pages
 
 Suggested subfolders under `wiki/`: `concepts/`, `entities/`, `howto/`, `decisions/`. Add others when a category has three or more pages.

@@ -574,8 +574,13 @@ An experiment, off by default: a headless agent compiles a wiki's waiting notes,
 - `wiki compile <wiki>` compiles that wiki's notes now and waits. `--background` doesn't wait.
 - `wiki compile on` makes session start do it in the background. `off` stops it.
 - `wiki compile` alone shows the setting and the last runs.
+- `wiki compile <wiki> --clear`, at a terminal, lets a held wiki sync and compile again once you have looked at what its run changed.
 
-The agent is `claude` unless `~/.config/llm-wiki/compile` names another, with an `agent=` line for a command that reads the prompt on stdin, and `model=` for the model `claude` runs, `sonnet` by default. A run takes the compile lock, gets 20 minutes, never resolves a contradiction, and syncs when it ends.
+The agent is `claude` unless `~/.config/llm-wiki/compile` names another, with an `agent=` line for a command that reads the prompt on stdin, and `model=` for the model `claude` runs, `sonnet` by default.
+
+The notes it compiles can come from other people, so the agent is kept to what a compile needs. It reads your wikis' folder, and edits only its own wiki's pages and `data/`, its `index.md`, `log.md`, `open.md` and `patterns.md`. New notes, for this wiki or another, go in with `wiki capture`. It never writes `wiki/conventions.md`, whose lines every later session is handed: a note that asks for a change there waits for a session with you. It runs only the wiki commands a compile needs, on that wiki. Claude Code reads none of your settings files for it and starts no MCP server. It gets a short list of variables and no tokens beyond its own sign-in: name any other it needs in `~/.config/llm-wiki/compile` as `env=NAME`. A sign-in through an `apiKeyHelper` in your `settings.json` doesn't reach it. It can't check a page against a repository's code.
+
+A run takes the compile lock, gets 20 minutes, and never resolves a contradiction. When it ends, what it changed in its wiki is checked, along with what git runs or reads in that wiki's repository. If it touched anything a compile never writes, such as a note in `raw/`, `AGENTS.md`, `rules/`, `wiki/conventions.md`, git's settings or hooks, a link or a program, it is held: nothing is synced, its changes stay for you to look at, `wiki status` says so, and that wiki doesn't sync or compile until you run `wiki compile <wiki> --clear` at a terminal. Otherwise it syncs. A run that fails or runs out of time syncs nothing. With git or `wiki history on`, what it changed in the wiki is put back, with a copy kept beside its log, so its notes wait for the next run, unless the wiki had uncommitted changes when it began. With neither, its changes stay. `wiki status` says which.
 
 ### The compiled helper
 
@@ -642,7 +647,7 @@ Run `wiki --help` for the full list with every option. Commands marked "mostly f
 | `wiki index <wiki> [--check]` | Bring `index.md` in step with the pages' titles and summaries, keeping its order and headings. |
 | `wiki lint <wiki>...`, `--all` | The mechanical health checks: broken links and citations, index gaps, frontmatter, size, stale pages, waiting notes. Changes nothing. |
 | `wiki sync <wiki> [-m MSG]` | Commit this wiki's changes, pull with a merge, and push. |
-| `wiki compile [<wiki>] [--background]`, `on`, `off` | Compile with a headless agent. See [Background compile](#background-compile). |
+| `wiki compile [<wiki>] [--background \| --clear]`, `on`, `off` | Compile with a headless agent. `--clear` lets a held wiki sync again. See [Background compile](#background-compile). |
 | `wiki upgrade <name>`, `--all` | Bring a wiki's handbook, or every wiki's, up to the template's. Edited files are kept beside the new ones. |
 
 ### Journal and reports

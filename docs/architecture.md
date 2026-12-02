@@ -151,7 +151,7 @@ There are five modules: the `wiki.sh` command, the Go helper that shadows part o
 
 ### The handbook
 
-`template/AGENTS.md` (version 46) is the core every session loads. It names when to query, capture, compile and lint, and points to `template/rules/` for the rest. Each rules file is read only when the work calls for it: `compile`, `conflicts`, `lint`, `peers`, `sync`, `journal`, `patterns`, `open`, `delegation`, `workflows`, `extensions`, `dependencies`, `feedback`.
+`template/AGENTS.md` (version 47) is the core every session loads. It names when to query, capture, compile and lint, and points to `template/rules/` for the rest. Each rules file is read only when the work calls for it: `compile`, `conflicts`, `lint`, `peers`, `sync`, `journal`, `patterns`, `open`, `delegation`, `workflows`, `extensions`, `dependencies`, `feedback`.
 
 ### Extensions
 
