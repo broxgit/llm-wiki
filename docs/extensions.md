@@ -104,7 +104,7 @@ Don't let `security` prompt you for the token: its prompt keeps only the first 1
 
 **On Linux**, setup asks for a command that prints the token. Any password manager with a command line works. With [pass](https://www.passwordstore.org/), for example, store it with `pass insert atlassian` and give `pass show atlassian` as the command.
 
-**In CI, or anywhere without a keychain**, set `ATLASSIAN_API_TOKEN` (or `JIRA_API_TOKEN`, `CONFLUENCE_API_TOKEN`) in the environment instead.
+**In CI, or anywhere without a keychain**, set `ATLASSIAN_API_TOKEN` (or `JIRA_API_TOKEN`, `CONFLUENCE_API_TOKEN`) in the environment instead. A job that gives the address in the environment too sets the email there as well (`ATLASSIAN_EMAIL`, `JIRA_EMAIL` or `CONFLUENCE_EMAIL`), and only reads: see below.
 
 ### Where each value comes from
 
@@ -115,9 +115,9 @@ Each value is looked for in this order, and the first one found is used:
 3. The extension's own file, such as `~/.config/llm-wiki/jira`
 4. The shared file, `~/.config/llm-wiki/atlassian`
 
-So an extension's own file needs `url`, `email` or `token_cmd` only where its value differs, as on servers where Jira and Confluence have different addresses. `wiki jira config` and `wiki confluence config` say where each value came from, and test the sign-in.
+So an extension's own file needs `url`, `email` or `token_cmd` only where its value differs, as on servers where Jira and Confluence have different addresses. `wiki jira config` and `wiki confluence config` say where each value came from, and test the sign-in. An address from the environment that your files don't give is the exception, below.
 
-**A saved token goes only to a saved address.** The token `token_cmd` prints is sent only to an address your settings files give. When the address comes from the environment instead (`JIRA_URL`, `CONFLUENCE_URL`, or `ATLASSIAN_SITE`) and names somewhere else, nothing is sent unless the token comes from the environment too. The command stops before `token_cmd` runs and says what to do. A session's environment can be set by a project or a tool you didn't write, and this keeps your token from following it. A CI job that sets both the address and the token works as before.
+**Your settings stay with your own site.** The token `token_cmd` prints, and the email in your settings files, are sent only to an address those files give. When the address comes from the environment instead (`JIRA_URL`, `CONFLUENCE_URL`, or `ATLASSIAN_SITE`) and names somewhere else, or your files give none, nothing is sent unless the token comes from the environment too, and the email as well where your files set one. The command stops before `token_cmd` runs and says what to do. At such an address no other setting from your files is used, and a command you type only reads: `wiki jira check --close` and `wiki confluence check --save` are refused, Confluence publishes nothing, and nothing runs by itself, whatever `CONFLUENCE_SPACE`, `CONFLUENCE_AUTO` or `JIRA_AUTO_CLOSE` say. A session's environment can be set by a project or a tool you didn't write, and this keeps your token and your settings from following it. A CI job that sets the address and the token sets the email too, and only reads. To publish, or to close items by itself, keep the address in a settings file.
 
 **Every address is checked before it is used.** It must be `https://`, or `http://` only for `localhost`, `127.0.0.1` and `::1`, with a host and no login, query, fragment or space. One that fails stops the command with exit 1, before any token is fetched, and says which setting to fix. A redirect to another host is never followed, so the token never leaves the address you set.
 
@@ -193,7 +193,7 @@ done_statuses = Released
 |---|---|---|
 | `projects` | `JIRA_PROJECTS` | Optional. Only keys in these projects count as tickets, in any case: `sec-9` is `SEC-9`. Without it, any word shaped like a key is looked up, and the ones Jira doesn't know are skipped |
 | `done_statuses` | `JIRA_DONE_STATUSES` | Optional. Only a ticket in one of these statuses counts as done, whatever Jira's grouping says |
-| `auto_close` | `JIRA_AUTO_CLOSE` | `yes`: `check --close` runs by itself in the background. You turn it on; a session can only turn it off |
+| `auto_close` | `JIRA_AUTO_CLOSE` | `yes`: `check --close` runs by itself in the background. You turn it on; a session can only turn it off. With `JIRA_URL` or `ATLASSIAN_SITE` naming an address your files don't give, it never runs, whatever `JIRA_AUTO_CLOSE` says |
 | `url`, `email`, `token_cmd` | `JIRA_URL`, `JIRA_EMAIL`, `JIRA_API_TOKEN` | Only where Jira's differ from the shared sign-in |
 
 While `auto_close` is on, a change to `projects` or `done_statuses` could close items with nobody watching, so a session can't change them then either. You change them in `wiki extensions setup jira`.
@@ -240,7 +240,7 @@ Publishing writes to Confluence, and is off unless you turn it on. `wiki conflue
 - **Only what changed is written.** A page whose text is the same as last time is left alone.
 - **A page it didn't make is never overwritten.** Its own pages carry the label `llm-wiki`. A title someone else already has is reported with what to do, the rest are published, and the command fails so you notice. `--dry-run` shows the same without writing.
 - **Nothing is deleted.** A page that has left the wiki is reported and stays in Confluence until you remove it there.
-- **By itself, only for wikis you name.** A wiki in `auto` is published seconds after a sync changes its pages.
+- **By itself, only for wikis you name.** A wiki in `auto` is published seconds after a sync changes its pages, and only at an address your settings files give.
 
 ### Confluence's settings
 
@@ -264,7 +264,7 @@ auto = payments
 
 These files serve every collection on the machine. Where more than one collection has a wiki of the same name, name it with its collection, such as `watch.work/global`.
 
-`CONFLUENCE_URL`, `CONFLUENCE_EMAIL`, `CONFLUENCE_API_TOKEN`, `CONFLUENCE_SPACE` and `CONFLUENCE_AUTO` win over the file. `wiki confluence config` shows what is set, and `wiki confluence render <file.md>` prints one file as Confluence would be sent it.
+`CONFLUENCE_URL`, `CONFLUENCE_EMAIL`, `CONFLUENCE_API_TOKEN`, `CONFLUENCE_SPACE` and `CONFLUENCE_AUTO` win over the file. When `CONFLUENCE_URL`, or `ATLASSIAN_SITE` on Cloud, names an address your files don't give, no setting from the file is used there, nothing is published, nothing runs by itself, and `check --save` is refused, whatever `CONFLUENCE_SPACE` and `CONFLUENCE_AUTO` say. `wiki confluence config` shows what is set, and `wiki confluence render <file.md>` prints one file as Confluence would be sent it.
 
 It uses Confluence's first REST API, the only one Data Center has. Atlassian marks it deprecated on Cloud, where it still answers. A page's status exists on Cloud only.
 
@@ -373,9 +373,9 @@ It talks to Jenkins over its JSON API, with your address, user name and an API t
 
 - **On a Mac,** setup offers to keep the token in your keychain: `security add-generic-password -a "$USER" -s jenkins -U -w "$(pbpaste)"`.
 - **On Linux,** setup asks for a command that prints it, such as `pass show jenkins`.
-- **In CI,** set `JENKINS_URL`, `JENKINS_USER` and `JENKINS_API_TOKEN`, which win over the file.
+- **In CI,** set `JENKINS_URL`, `JENKINS_USER` and `JENKINS_API_TOKEN`, which win over the file. With `JENKINS_URL` naming an address the file doesn't give, a check names its job, and nothing runs by itself.
 
-The same rules as Atlassian's apply. The token `token_cmd` prints goes only to the `url` in the file: when `JENKINS_URL` names another address, nothing is sent unless `JENKINS_API_TOKEN` is set too. A plain `http://` address to another host is refused, because the token would cross the network in the clear. A redirect to another host is never followed. Every request has a timeout and a cap on what is read. `wiki extensions settings` never runs `token_cmd` and says only `set` or `not set`.
+The same rules as Atlassian's apply. The token `token_cmd` prints, and the `user` in the file, go only to the `url` in the file: when `JENKINS_URL` names another address, nothing is sent unless `JENKINS_API_TOKEN` is set too, and `JENKINS_USER` as well where the file sets a user. No other setting from the file is used there. A plain `http://` address to another host is refused, because the token would cross the network in the clear. A redirect to another host is never followed. Every request has a timeout and a cap on what is read. `wiki extensions settings` never runs `token_cmd` and says only `set` or `not set`.
 
 ### Naming the job
 

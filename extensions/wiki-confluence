@@ -122,9 +122,11 @@ https://, or http:// only on this machine, with no login, query or fragment in i
 The environment wins over the files: CONFLUENCE_URL, CONFLUENCE_EMAIL,
 CONFLUENCE_API_TOKEN, CONFLUENCE_SPACE, CONFLUENCE_AUTO, and for every Atlassian
 extension ATLASSIAN_SITE, ATLASSIAN_EMAIL and ATLASSIAN_API_TOKEN; ATLASSIAN_SITE only
-on Atlassian Cloud. The token token_cmd prints goes only to an address the files give: when
-CONFLUENCE_URL, or ATLASSIAN_SITE on Cloud, names another, nothing is sent unless the token
-is in the environment too.
+on Atlassian Cloud. The token token_cmd prints and the email in the files go only to an
+address the files give: when CONFLUENCE_URL, or ATLASSIAN_SITE on Cloud, names another,
+nothing is sent unless the token, and the email where one is set, are in the environment
+too. There no other setting from the files is used, nothing is published, whatever
+CONFLUENCE_SPACE and CONFLUENCE_AUTO say, and nothing runs by itself.
 
 Everyone who can read a space can read what you publish into it. Publish a wiki only
 to a space whose readers may see everything in it. Watching sends nothing anywhere.
@@ -205,7 +207,9 @@ def settings():
     """This extension's settings. The sign-in comes, for each value, from the first of:
     Confluence's environment, Atlassian's, Confluence's file, the file every Atlassian
     extension shares, and last the Jira extension's file, which it read before there was one."""
-    conf = read_conf(CONFIG)
+    # A key that starts with _ is never a setting: those names are this extension's own, below.
+    conf = {k: v for k, v in read_conf(CONFIG).items() if not k.startswith("_")}
+    own_keys = sorted(conf)
     shared = read_conf(SHARED)
     jira = read_conf(os.path.join(CONFIG_DIR, "jira"))
     env = os.environ.get
@@ -222,12 +226,25 @@ def settings():
                                                (jira.get("token_cmd"), "token_cmd in Jira's settings"))
     conf["_from"] = src
     # Every address the files give, without the environment: the places a token from token_cmd is for. The shared site
-    # counts on a server of your own too, and Jira's url where the token is Jira's.
+    # counts on a server of your own too, Jira's url where the token is Jira's, and whatever address the files alone
+    # would send this token to, such as Jira's url on Cloud with /wiki after it.
+    files_url = pick((own_url, "f"), (wiki_url(shared.get("site")), "f"), (wiki_url(jira.get("url")), "f"))[0]
     conf["_saved_urls"] = [u for u in (own_url, shared.get("site"),
-                                       jira.get("url") if src["token_cmd"] == "token_cmd in Jira's settings" else "") if u]
-    for k, name in (("space", "CONFLUENCE_SPACE"), ("auto", "CONFLUENCE_AUTO")):
-        if env(name):
-            conf[k] = env(name)
+                                       jira.get("url") if src["token_cmd"] == "token_cmd in Jira's settings" else "",
+                                       files_url) if u]
+    # At an address from the environment that is another place, no setting from the file is used, nothing is published,
+    # and nothing runs by itself, whatever CONFLUENCE_SPACE and CONFLUENCE_AUTO say. See elsewhere().
+    conf["_elsewhere"] = elsewhere(conf)
+    conf["_unused"] = []
+    if conf["_elsewhere"]:
+        for k in own_keys:
+            if k not in ("url", "email", "token_cmd") and conf.get(k):
+                conf["_unused"].append(k)
+                del conf[k]
+    else:
+        for k, name in (("space", "CONFLUENCE_SPACE"), ("auto", "CONFLUENCE_AUTO")):
+            if env(name):
+                conf[k] = env(name)
     conf["url"] = conf["url"].rstrip("/")
     return conf
 
@@ -253,6 +270,7 @@ def token(conf):
 
 TOKEN_ENV = ("CONFLUENCE_API_TOKEN", "ATLASSIAN_API_TOKEN", "JIRA_API_TOKEN")
 URL_ENV = ("CONFLUENCE_URL", "ATLASSIAN_SITE")
+EMAIL_ENV = ("CONFLUENCE_EMAIL", "ATLASSIAN_EMAIL")
 
 
 def place(url):
@@ -261,7 +279,8 @@ def place(url):
     try:
         u = urllib.parse.urlsplit((url or "").strip())
         scheme, host = u.scheme.lower(), (u.hostname or "").lower().rstrip(".")
-        port = u.port or {"https": 443, "http": 80}.get(scheme)
+        # Port 0 is a port of its own, not the default one: no server answers there.
+        port = u.port if u.port is not None else {"https": 443, "http": 80}.get(scheme)
     except ValueError:
         return None
     return (scheme, host, port) if scheme in ("http", "https") and host else None
@@ -276,26 +295,66 @@ def place_text(p):
     return f"{scheme}://{host}" + ("" if port == {"https": 443, "http": 80}[scheme] else f":{port}")
 
 
-def env_address_refusal(conf):
-    """The one line that stops a run before token_cmd is run, or nothing. A token from token_cmd is the user's own, and goes
-    only to the address the same settings give. The environment of a session can be set by a project or a tool the user
-    didn't write, so an address from there that is another place gets no token from the settings. An address and a token
-    both from the environment are the caller's own, as in a CI job, and go together."""
-    var = conf.get("_from", {}).get("url", "")
-    if var not in URL_ENV or not conf.get("token_cmd") or any(os.environ.get(n) for n in TOKEN_ENV):
-        return ""
-    here = place(conf["url"])
+def saved_places(conf):
+    """The places the addresses the files give send a request to, each once."""
     saved = []
     for p in (place(u) for u in conf.get("_saved_urls", [])):
         if p is not None and p not in saved:
             saved.append(p)
-    if here is not None and here in saved:
+    return saved
+
+
+def elsewhere(conf):
+    """The variable an address comes from when it is the environment's and another place than every address the files
+    give, or "". The environment of a session can be set by a project or a tool the user didn't write, and the user's own
+    settings are for the places their files give."""
+    var = conf.get("_from", {}).get("url", "")
+    if var not in URL_ENV:
         return ""
-    there = (f"the address{'' if len(saved) == 1 else 'es'} your settings give, {' or '.join(place_text(p) for p in saved)}" if saved
-             else "the address your settings give, and they give none")
-    return (f"{var} in the environment names {place_text(here) if here else 'an address'}, and the token in your settings is for "
-            f"{there}. Nothing was sent. Do: set {TOKEN_ENV[0]} in the environment too, or unset {var} and keep the address "
+    here = place(conf["url"])
+    return "" if here is not None and here in saved_places(conf) else var
+
+
+def env_place(conf):
+    """The address from the environment, as a place to show."""
+    here = place(conf["url"])
+    return place_text(here) if here else "an address"
+
+
+def saved_text(conf):
+    saved = saved_places(conf)
+    return (f"the address{'' if len(saved) == 1 else 'es'} your settings give, {' or '.join(place_text(p) for p in saved)}" if saved
+            else "the address your settings give, and they give none")
+
+
+def env_address_refusal(conf):
+    """The one line that stops a run before token_cmd is run and before anything is sent, or nothing. A token from token_cmd
+    and an email from the files are the user's own, and go only to the address the same settings give. An address from the
+    environment that is another place gets neither: an address, a token and an email all from the environment are the
+    caller's own, as in a CI job, and go together. The email's value is never in the line."""
+    var = elsewhere(conf)
+    if not var:
+        return ""
+    tok = bool(conf.get("token_cmd")) and not any(os.environ.get(n) for n in TOKEN_ENV)
+    mail = bool(conf.get("email")) and conf.get("_from", {}).get("email") not in EMAIL_ENV
+    if not tok and not mail:
+        return ""
+    what = ("the token and the email in your settings are" if tok and mail
+            else "the token in your settings is" if tok else "the email in your settings is")
+    need = " and ".join(([TOKEN_ENV[0]] if tok else []) + ([EMAIL_ENV[0]] if mail else []))
+    return (f"{var} in the environment names {env_place(conf)}, and {what} for {saved_text(conf)}. Nothing was sent. "
+            f"Do: set {need} in the environment too, or unset {var} and keep the address "
             f"in your settings, set in a terminal with: {CMD} extensions setup confluence")
+
+
+def keep_text(conf):
+    """The way out that keeps the user's own settings: the address back in the settings, and not in the environment."""
+    return f"unset {conf['_elsewhere']} and keep the address in your settings, set in a terminal with: {CMD} extensions setup confluence"
+
+
+def elsewhere_text(conf):
+    """Says that the address is the environment's, and another place than the settings give."""
+    return f"{conf['_elsewhere']} in the environment names {env_place(conf)}, another place than {saved_text(conf)}"
 
 
 # ---- talking to a person: docs/conventions.md ---------------------------------------
@@ -492,7 +551,7 @@ def atlassian_setup():
 
 def origin(url):
     u = urllib.parse.urlsplit(url)
-    port = u.port or (443 if u.scheme == "https" else 80)
+    port = u.port if u.port is not None else (443 if u.scheme == "https" else 80)
     return (u.scheme, (u.hostname or "").lower(), port)
 
 
@@ -580,6 +639,12 @@ def not_ready(conf):
     msg = sign_in_missing(conf)
     if msg:
         return msg
+    # A sign-in every run would refuse isn't ready, and neither is an address where nothing runs by itself.
+    refusal = env_address_refusal(conf)
+    if refusal:
+        return refusal
+    if conf["_elsewhere"]:
+        return f"{elsewhere_text(conf)}: nothing is published there, and nothing runs there by itself. Do: {keep_text(conf)}"
     if not watch_lists(conf) and not conf.get("space"):
         return "nothing chosen yet: no pages to watch, and no space to publish into"
     return ""
@@ -1592,6 +1657,12 @@ def cmd_check(args):
         die_usage(f"check takes --save and a wiki's name. {CMD} confluence --help")
     conf = settings()
     need_sign_in(conf)
+    if save and conf["_elsewhere"]:
+        # At such an address a command you type reads and prints, and never writes to a wiki on its answer. Before
+        # token_cmd, and before anything is sent.
+        die(f"--save notes in your wikis what Confluence answers, and isn't used at an address from the environment that your "
+            f"settings files don't give: {elsewhere_text(conf)}. Nothing was sent. Do: {keep_text(conf)}, "
+            f"or run {CMD} confluence check without --save to read only.")
     os.environ.get("WIKIS_DIR") or die("WIKIS_DIR isn't set. Run this as: wiki confluence")
     wiki_cmd = os.environ.get("LLM_WIKI") or die("LLM_WIKI isn't set. Run this as: wiki confluence")
     only = which_wiki(rest[0]) if rest else None
@@ -1740,7 +1811,11 @@ def cmd_check(args):
 
     n = sum(len(v) for v in found.values()) + sum(len(v) for v in closes.values())
     print()
-    if not named and not closes:
+    unwatched = [k for k in conf["_unused"] if k.startswith("watch.")]
+    if not named and not closes and unwatched:
+        print(f"{elsewhere_text(conf)}: {', '.join(unwatched)} in {CONFIG} {'is' if len(unwatched) == 1 else 'are'} not used there, "
+              f"so no page was read for {'it' if len(unwatched) == 1 else 'them'}. Do: {keep_text(conf)}.")
+    elif not named and not closes:
         print(f"No wiki watches a page yet. Run: {CMD} extensions setup confluence. {GUIDE}")
     if n == 0:
         if named:
@@ -1865,6 +1940,11 @@ def cmd_publish(args, target=None):
     root = os.path.join(wikis_dir, wiki)
     conf = settings()
     need_sign_in(conf)
+    if conf["_elsewhere"]:
+        # The environment is what a project or a tool the user didn't write can set, CONFLUENCE_SPACE and CONFLUENCE_AUTO
+        # with the rest: nothing is published at such an address. Before token_cmd, and before anything is sent.
+        die(f"{elsewhere_text(conf)}, and nothing is published there, whatever CONFLUENCE_SPACE and CONFLUENCE_AUTO say. "
+            f"Nothing was sent. Do: {keep_text(conf)}.")
     space, fault = per_wiki(conf, "space", coll, wiki)
     parent, fault2 = per_wiki(conf, "parent", coll, wiki)
     if fault or fault2:
@@ -2079,6 +2159,9 @@ def cmd_config(args):
                 print(warn(f"{k} names {wiki}, and {how_many(len(found))} collections have a wiki called {wiki}: {', '.join(found)}, "
                            f"so it counts for none of them. {which} {'is' if len(lacking) == 1 else 'are'} not published until you "
                            f"say which in {CONFIG}, such as {key}.{pick}/{wiki} = {conf[k]}."))
+    if conf["_elsewhere"]:
+        print(f"note      {elsewhere_text(conf)}: no setting from {CONFIG} is used there, nothing is published there, and nothing "
+              f"runs there by itself. Do: {keep_text(conf)}.")
     if not conf["url"] or not where:
         print(f"\nNot set up: {sign_in_missing(conf)}. Run: {CMD} extensions setup confluence. {GUIDE}")
         return 1
@@ -2292,6 +2375,10 @@ def on_event(args):
     global EVENT
     EVENT = True
     conf = settings()
+    if conf["_elsewhere"]:
+        # Nothing runs by itself at such an address: no request, no token_cmd, nothing written into a wiki.
+        print(f"{elsewhere_text(conf)}, so nothing runs there by itself: nothing was checked or published. Do: {keep_text(conf)}.")
+        return 0
     auto = auto_wikis(conf)
     worst = 0
     if args[:1] == ["tick"]:
@@ -2434,6 +2521,25 @@ def setting_rows():
             rows.append((k, own[k], "file", PUBLISH, "terminal"))
     if not own.get("parent"):
         rows.append(("parent", "", "default", PUBLISH, "terminal"))
+    # At an address from the environment that is another place, what the files give for the email, publishing and watching
+    # is not used, and the rows say so rather than show it as in use.
+    if conf["_elsewhere"]:
+        var = conf["_elsewhere"]
+        for i, (key, value, where, what, change) in enumerate(rows):
+            if key == "email" and value and src["email"] not in EMAIL_ENV:
+                why = f"so a request stops until {EMAIL_ENV[0]} is set too"
+            elif key == "token" and not tok_env and cmd:
+                why = f"so a request stops until {TOKEN_ENV[0]} is set too"
+            elif key == "token_cmd" and cmd:
+                why = "and token_cmd is never run for it"
+            elif key in ("site", "url") and value and where != f"environment ({var})":
+                why = f"and {var} is the address used"
+            elif key not in ("site", "url", "email", "token", "token_cmd") and value:
+                why = "and there no setting is used, nothing is published and nothing runs by itself"
+            else:
+                continue
+            rows[i] = (key, value, f"{where} (not used here)", f"{what}. Not used now: {var} in the environment names another "
+                       f"place than the address your settings give, {why}", change)
     return rows
 
 
@@ -2454,6 +2560,8 @@ def address_problem(url):
         return "isn't an address"
     if u.scheme not in ("http", "https") or not host:
         return "isn't an address: it starts with https:// and names a host"
+    if u.port == 0:
+        return "names port 0, which no server answers on"
     if "@" in u.netloc or u.username is not None or u.password is not None:
         return "has a login in it, which is never sent"
     if u.query or u.fragment or "?" in url or "#" in url:

@@ -5,6 +5,13 @@ What's new in llm-wiki outside the handbook, written for the person using it. Ha
 Format: one `## YYYY-MM-DD: title` section per entry, newest first. The date is the day the entry is written, in UTC, and several entries can share a day. Each title is different. Under it, one line starting `- ` for each change a user would notice, four at most, and nothing else. Leave out what they wouldn't notice: the pull request has that. Add a `- Do:` line only when there is something for them to do. `wiki update` prints these as they are, so a long entry is a long update.
 
 
+## 2026-12-02: Jira, Confluence and Jenkins keep your settings for your own site
+
+- With `JIRA_URL`, `CONFLUENCE_URL`, `ATLASSIAN_SITE` or `JENKINS_URL` naming a site your settings don't, your email or user from the files isn't sent there.
+- There no other setting from your files is used, Confluence publishes nothing, and nothing runs by itself, whatever the environment says.
+- Commands you type there only read, with the token and the email or user in the environment: `jira check --close` and `confluence check --save` are refused.
+- Do: keep the address in your settings to publish or to run by itself; a CI job that only reads sets the email in the environment too.
+
 ## 2026-12-02: A background compile reaches only your wikis, and syncs only what a compile writes
 
 - A background compile's agent reads only your wikis, edits only its wiki's pages, index and log, gets no tokens, and doesn't read your `settings.json`.
