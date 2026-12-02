@@ -9,7 +9,7 @@ Format: one `## YYYY-MM-DD: title` section per entry, newest first. The date is 
 
 - With `JIRA_URL`, `CONFLUENCE_URL`, `ATLASSIAN_SITE` or `JENKINS_URL` naming a site your settings don't, your email or user from the files isn't sent there.
 - There no other setting from your files is used, Confluence publishes nothing, and nothing runs by itself, whatever the environment says.
-- Commands you type that read still work there when the token and the email or user are in the environment. `config` says what isn't used.
+- Commands you type there only read, with the token and the email or user in the environment: `jira check --close` and `confluence check --save` are refused.
 - Do: keep the address in your settings to publish or to run by itself; a CI job that only reads sets the email in the environment too.
 
 ## 2026-12-02: A background compile reaches only your wikis, and syncs only what a compile writes

@@ -887,6 +887,12 @@ def cmd_check(args):
         die_usage(f"check takes --close and a wiki's name. {CMD} jira --help")
     conf = settings()
     need_sign_in(conf)
+    if close and conf["_elsewhere"]:
+        # At such an address a command you type reads and prints, and never writes to a wiki on its answer. Before
+        # token_cmd, and before anything is sent.
+        die(f"--close notes in your wikis what Jira answers, and isn't used at an address from the environment that your "
+            f"settings files don't give: {elsewhere_text(conf)}. Nothing was sent. Do: {keep_text(conf)}, "
+            f"or run {CMD} jira check without --close to read only.")
     wikis_dir = os.environ.get("WIKIS_DIR") or die("WIKIS_DIR isn't set. Run this as: wiki jira")
     wiki_cmd = os.environ.get("LLM_WIKI") or die("LLM_WIKI isn't set. Run this as: wiki jira")
     books = ledger(wiki_cmd, rest[0] if rest else None)

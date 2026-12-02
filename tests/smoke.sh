@@ -9691,6 +9691,9 @@ env ATLASSIAN_API_TOKEN=env-shared JIRA_API_TOKEN=env-own WIKIS_DIR="$JW" "$W" j
 check "and JIRA_API_TOKEN over that" grep -qxF "Basic $(printf 'own@example.com:env-own' | base64)" "$J/auth.log"
 rm "$HOME/.config/llm-wiki/jira" "$HOME/.config/llm-wiki/atlassian"
 expect "with neither file, jira names the one command that sets it up" "extensions setup jira" env WIKIS_DIR="$JW" "$W" jira
+# From here the settings give the stand-in's address, as a person's would, and JIRA_URL names the same one: at an address
+# only the environment gives, check --close is refused and nothing runs by itself.
+printf 'site = http://127.0.0.1:%s\n' "$(cat "$J/port")" > "$HOME/.config/llm-wiki/atlassian"
 expect "a sign-in Jira refuses is said plainly" "refused the sign-in" env WIKIS_DIR="$JW" JIRA_URL="http://127.0.0.1:$(cat "$J/port")" JIRA_API_TOKEN=bad "$W" jira
 refuse "and fails" env WIKIS_DIR="$JW" JIRA_URL="http://127.0.0.1:$(cat "$J/port")" JIRA_API_TOKEN=bad "$W" jira
 expect "projects limits which keys count, and says which it left out" "No open item names a ticket in OPS. 3 other key(s) are left out by projects" env JIRA_PROJECTS=OPS WIKIS_DIR="$JW" JIRA_URL="http://127.0.0.1:$(cat "$J/port")" JIRA_API_TOKEN=smoke-token "$W" jira
@@ -9924,13 +9927,10 @@ odd="$odd$out"
 case "$out" in *"can't reach http://127.0.0.1:"*) ok "a connection dropped in the middle of an answer is one that wasn't had" ;; *) bad "a connection dropped in the middle of an answer is one that wasn't had" "$out" ;; esac
 [ "$code" = 1 ] && ok "and fails" || bad "and fails" "exit $code"
 junread "Wait for DROP-1 and PROJ-1"
-# Nothing runs by itself at an address only the environment gives: the settings give the stand-in's address too.
-printf 'site = http://127.0.0.1:%s\n' "$(cat "$J/port")" > "$HOME/.config/llm-wiki/atlassian"
 out="$(env JIRA_AUTO_CLOSE=yes LLM_WIKI="$W" LLM_WIKI_CMD=wiki WIKIS_DIR="$JU" JIRA_URL="http://127.0.0.1:$(cat "$J/port")" JIRA_EMAIL=me@example.com JIRA_API_TOKEN=smoke-token "$REPO/extensions/wiki-jira" --wiki-event tick 2>&1)"
 code=$?
 odd="$odd$out"
 [ "$code" = 75 ] && ok "during a scheduled run it is for later (exit 75), as a network error is" || bad "during a scheduled run it is for later (exit 75), as a network error is" "exit $code: $out"
-rm "$HOME/.config/llm-wiki/atlassian"
 case "$odd" in *Traceback*) bad "none of these ends in a traceback" "$odd" ;; *) ok "none of these ends in a traceback" ;; esac
 case "$odd" in *smoke-token*|*"$(printf 'me@example.com:smoke-token' | base64)"*) bad "and no message holds the token or the sign-in header" "$odd" ;; *) ok "and no message holds the token or the sign-in header" ;; esac
 rm -rf "$JU"
@@ -10050,8 +10050,6 @@ out="$(printf 'n\nn\nn\nn\ny\nhttp://127.0.0.1:%s\nme@example.com\n\nn\n\nn\n6h\
 case "$out" in *"Turn on"*"jira?"*"share one Atlassian sign-in"*"Signed in to Jira as Smoke Tester."*"jira is set up."*"To go through this again:"*"extensions setup jira"*"tick: every 6h"*) ok "wiki setup turns it on, asks its questions, and carries on with its own" ;; *) bad "wiki setup turns it on, asks its questions, and carries on with its own" "$out" ;; esac
 # With auto_close, the tick event does the same with nobody asking.
 expect "jira asks for the tick event" "(runs on: tick)" "$W" extensions
-# Nothing runs by itself at an address only the environment gives: the settings give the stand-in's address too.
-printf 'site = http://127.0.0.1:%s\n' "$(cat "$J/port")" > "$HOME/.config/llm-wiki/atlassian"
 jtick() { WIKIS_DIR="$JW" JIRA_URL="http://127.0.0.1:$(cat "$J/port")" JIRA_EMAIL=me@example.com JIRA_API_TOKEN=smoke-token LLM_WIKI_EVENTS=wait "$W" extensions tick; }
 printf '\n## Announce PROJ-1\n- kind: waiting\n- who: user\n- status: open\n- from: 2026-11-10 raw/c.md\n' >> "$JW/jdemo/open.md"
 expect "with auto_close off, the tick does nothing" "jira: ok" jtick
@@ -10153,6 +10151,13 @@ case "$out" in *"projects  PROJ"*) ok "JIRA_PROJECTS still counts there, for a c
 rm -f "$J2/auth.log"
 out="$(je JIRA_URL="http://127.0.0.1:$(cat "$J2/port")" JIRA_API_TOKEN=env-tok JIRA_EMAIL=ci@example.com "$W" jira check 2>&1)"; code=$?
 case "$code $out" in "0 "*"PROJ-2"*) ok "a typed check reads there, and projects from the file isn't used" ;; *) bad "a typed check reads there, and projects from the file isn't used" "exit $code: $out" ;; esac
+# A command you type there never writes to a wiki on that address's answer: --close is refused before anything is sent.
+rm -f "$J2/auth.log" "$JE/ran"
+jnotes="$(find "$JW" -path '*/raw/*' -type f | wc -l | tr -d ' ')"
+out="$(je JIRA_URL="http://127.0.0.1:$(cat "$J2/port")" JIRA_API_TOKEN=env-tok JIRA_EMAIL=ci@example.com "$W" jira check --close 2>&1)"; code=$?
+want="error: --close notes in your wikis what Jira answers, and isn't used at an address from the environment that your settings files don't give: $jfar. Nothing was sent. Do: $jkeep, or run wiki jira check without --close to read only."
+[ "$code" = 1 ] && [ "$out" = "$want" ] && ok "a typed check --close there is refused with one line, exit 1" || bad "a typed check --close there is refused with one line, exit 1" "exit $code: $out"
+check "with no request, no token_cmd and no note" bash -c "test ! -e '$J2/auth.log' && test ! -e '$JE/ran' && test \"\$(find '$JW' -path '*/raw/*' -type f | wc -l | tr -d ' ')\" = '$jnotes'"
 out="$(je JIRA_URL="http://127.0.0.1:$(cat "$J2/port")" JIRA_API_TOKEN=env-tok "$REPO/extensions/wiki-jira" --wiki-settings 2>&1)"
 case "$out" in *"$(printf 'email\tme@example.com\tshared file (not used here)\t')"*"$(printf 'token_cmd\tcustom command\tshared file (not used here)\t')"*"$(printf 'projects\tOPS\tfile (not used here)\t')"*"$(printf 'auto_close\tyes\tfile (not used here)\t')"*"$(printf 'done_statuses\tShipped\tfile (not used here)\t')"*) ok "--wiki-settings marks the email, token_cmd and every setting from the files as not used there" ;; *) bad "--wiki-settings marks the email, token_cmd and every setting from the files as not used there" "$out" ;; esac
 out="$(je JIRA_URL="http://127.0.0.1:$(cat "$J2/port")" "$REPO/extensions/wiki-jira" --wiki-settings 2>&1)"
@@ -11242,6 +11247,17 @@ done
 # A command a person types that only reads still works there; the file's watches aren't read.
 out="$(cev "$REPO/extensions/wiki-confluence" check 2>&1)"; code=$?
 case "$code $out" in "0 "*"$cfar: watch.cdemo in $CE/home/.config/llm-wiki/confluence is not used there, so no page was read for it. Do: $ckeep."*) ok "a typed check reads there, and doesn't read the pages the file's watch.<wiki> names" ;; *) bad "a typed check reads there, and doesn't read the pages the file's watch.<wiki> names" "exit $code: $out" ;; esac
+# A command you type there never writes to a wiki on that address's answer: --save is refused before anything is sent.
+# An open item that links a page, which a check asks that address about.
+cp "$CW/cdemo/open.md" "$CE/open-before-save"
+printf '\n## Sign off http://127.0.0.1/wiki/spaces/ENG/pages/900/Team+home\n- kind: waiting\n- who: user\n- status: open\n- from: 2026-11-10 raw/c.md\n' >> "$CW/cdemo/open.md"
+rm -f "$C2/auth.log" "$CE/ran"
+cnotes="$(find "$CW" -path '*/raw/*' -type f | wc -l | tr -d ' ')"
+out2="$(cev "$REPO/extensions/wiki-confluence" check --save 2>&1)"; code2=$?
+want="error: --save notes in your wikis what Confluence answers, and isn't used at an address from the environment that your settings files don't give: $cfar. Nothing was sent. Do: $ckeep, or run wiki confluence check without --save to read only."
+[ "$code2" = 1 ] && [ "$out2" = "$want" ] && ok "a typed check --save there is refused with one line, exit 1" || bad "a typed check --save there is refused with one line, exit 1" "exit $code2: $out2"
+check "with no request, no token_cmd and no note" bash -c "test ! -e '$C2/auth.log' && test ! -e '$CE/ran' && test \"\$(find '$CW' -path '*/raw/*' -type f | wc -l | tr -d ' ')\" = '$cnotes'"
+mv "$CE/open-before-save" "$CW/cdemo/open.md"
 case "$out" in *"== cdemo"*) bad "and no page it names is read" "$out" ;; *) ok "and no page it names is read" ;; esac
 check "and nothing was written there" test ! -e "$C2/writes.log"
 out="$(cev CONFLUENCE_SPACE=CI "$REPO/extensions/wiki-confluence" --wiki-settings 2>&1)"
