@@ -569,6 +569,9 @@ def cmd_watch(args):
     if top in [os.path.realpath(p) for p in paths]:
         print(f"{top} is already watched.")
         return 0
+    # The tick reads a watched clone's runs with nobody watching, and notes them in a wiki once remember is on, so a
+    # person adds one. unwatch, which narrows, stays open to a session.
+    cc.person_only("watch has the tick read this clone's runs by itself, with nobody watching", f"{CMD} github watch {top}")
     write_watch(paths + [top])
     print(f"Watching {top}. The tick event looks at it with the other watched folders, once a day unless {CMD} extensions every github says otherwise.")
     print(f"To look now: {CMD} github check {top}")
@@ -2375,17 +2378,8 @@ def on_event(args):
 
 # ---- wiki github fix: turning it on, at a terminal -------------------------------------------------
 
-# An agent's shell can be a pseudo-terminal, where "is a terminal" is true. These say so, and fixing is
-# not turned on from one. A person can set one of them away, so this is a guard against a mistake, not a lock.
-AGENT_SHELLS = ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CODEX_SANDBOX", "CODEX_CI", "GEMINI_CLI", "CURSOR_AGENT")
-
-
-def at_a_terminal():
-    """Whether a person is typing here. Nothing stands in for a terminal: the smoke tests run this at a
-    pseudo-terminal, so no variable can answer the question for the person (code review M5)."""
-    if any(os.environ.get(v) for v in AGENT_SHELLS):
-        return False
-    return sys.stdin.isatty() and sys.stdout.isatty()
+# Fixing is not turned on from an agent's shell: ci_common's at_a_terminal says whether a person is here.
+at_a_terminal = cc.at_a_terminal
 
 
 def fix_write(paths):
@@ -2740,7 +2734,9 @@ def setting_rows():
         ("desktop", "yes" if conf["desktop"] else "no", source(own, "desktop"),
          "yes: with a notice, a run that starts failing also shows a desktop notification, if this machine can show one", "set"),
         ("comments", "yes" if conf["comments"] else "no", source(own, "comments"),
-         "yes: a new comment or review from someone else on one of your open pull requests is handed to the next session on that branch", "set"),
+         "yes: a new comment or review from someone else on one of your open pull requests is handed to the next session on that branch. "
+         + (f"A session may turn it off (no); the user turns it on, in a terminal: {term_setup}" if conf["comments"]
+            else f"The user turns it on, in a terminal: {term_setup}"), "set" if conf["comments"] else "terminal"),
         ("fix", ", ".join(conf["fix"]), source(own, "fix"),
          "Clones where an agent may fix a failing run with nobody watching, and llm-wiki pushes it. A person at a terminal only: wiki github fix on", "terminal"),
         ("fix_agent", conf["fix_agent"] if "fix_agent" in own else "", source(own, "fix_agent"),
@@ -2829,6 +2825,11 @@ def wiki_set(args):
         if key == "remember" and not clear and value.lower() == "yes":
             die_usage(f"remember saves notes in a wiki with nobody watching, so a session never turns it on. "
                       f"The user turns it on in a terminal: {CMD} extensions setup github. A session may turn it off: no")
+        # comments has the tick read other people's comments on the user's pull requests, with nobody watching, and hand
+        # who wrote them to the next session: a person turns it on in the same setup. Off is always safe.
+        if key == "comments" and not clear and value.lower() == "yes":
+            die_usage(f"comments has the tick read other people's comments with nobody watching, so a session never turns it on. "
+                      f"The user turns it on in a terminal: {CMD} extensions setup github. A session may turn it off: no")
         out = "" if clear else value.lower()
     set_conf(CONFIG, key, out)
     print(f"{key} {'cleared' if not out else 'set'} in {CONFIG}")
@@ -2850,8 +2851,9 @@ def main(argv):
             print(msg)
         return 1 if msg else 0
     if argv and argv[0] == "--wiki-setup":
-        # Its answers are saved as settings, a sign-in among them, which a session never sets.
-        if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        # Its answers are saved as settings, a sign-in among them, which a session never sets: so a person answers
+        # them, at a terminal and not from an agent's shell, run through wiki.sh or as this file.
+        if not cc.at_a_terminal():
             die(f"setup asks questions and saves what you answer, so a person answers them at a terminal. "
                 f"Agents: run {CMD} setup --guide github and follow it with the user in this session, "
                 f"or tell the user to run {CMD} extensions setup github in a terminal.")

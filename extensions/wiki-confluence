@@ -65,6 +65,18 @@ def _beside(name):
 
 
 tls_trust = _beside("tls_trust")
+# Whether a person is at a terminal is ci_common.py's, beside this file, which every extension that ships asks. A copy
+# of this file without it can't tell a person from an agent, so what only a person does is refused there.
+_ci_common = _beside("ci_common")
+
+
+def at_a_terminal():
+    if not _ci_common:
+        print(f"error: wiki-confluence needs ci_common.py in its own folder to tell a person from an agent, and it isn't there: it was "
+              f"copied without it. Do: turn it on with {CMD} extensions add confluence instead of copying it", file=sys.stderr)
+        sys.exit(1)
+    return _ci_common.at_a_terminal()
+
 
 CMD = os.environ.get("LLM_WIKI_CMD", "wiki")
 CONFIG_DIR = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "llm-wiki")
@@ -2506,13 +2518,17 @@ def setting_rows():
     url, url_from = own_value(own, "CONFLUENCE_URL", "url")
     rows.append(("url", url, url_from, "Confluence's own address, only where the site isn't on Atlassian Cloud. Part of that setup", "terminal"))
     watching = sorted(k for k in own if k.startswith("watch.") and own[k].strip())
-    watch_what = "Pages that wiki hears about when they change: page addresses or ids, or space:KEY for a whole space, which only the user sets, in a terminal. Watching only reads"
+    watch_what = ("Pages that wiki hears about when they change: page addresses or ids, or space:KEY for a whole space. Watching only reads. "
+                  f"A session may take one off; the user adds one, in a terminal: {CMD} extensions setup confluence")
     for k in watching:
         rows.append((k, own[k], "file", watch_what, "set"))
     if not watching:
         rows.append(("watch.<wiki>", "", "default", watch_what, "set"))
     value, where = own_value(own, "", "done_states")
-    rows.append(("done_states", value, where, "Page statuses that mean finished, which close an open item that links the page. Verified if unset", "set"))
+    watched_now = any(own[k].strip() for k in watching)
+    rows.append(("done_states", value, where, "Page statuses that mean finished, which close an open item that links the page. Verified if unset"
+                 + (f". While pages are watched, the user changes it in a terminal: {CMD} extensions setup confluence" if watched_now else ""),
+                 "terminal" if watched_now else "set"))
     for key, env_name in (("space", "CONFLUENCE_SPACE"), ("auto", "CONFLUENCE_AUTO")):
         value, where = own_value(own, env_name, key)
         rows.append((key, value, where, PUBLISH, "terminal"))
@@ -2627,6 +2643,12 @@ def wiki_set(args):
     path = CONFIG
     drop = ()
     if key == "done_states":
+        # What counts as finished decides what closes. While a page is watched, the tick closes open items with nobody
+        # watching, so a change is the user's, in a terminal, as Jira's done_statuses is while auto_close is on.
+        own = read_conf(CONFIG)
+        if any(k.startswith("watch.") and own[k].strip() for k in own):
+            die_usage(f"done_states decides what counts as finished, and pages are watched, so a change could close open items "
+                      f"with nobody watching. The user changes it in a terminal: {CMD} extensions setup confluence")
         out = "" if clear else value
     else:
         entry = key[len("watch."):]
@@ -2638,9 +2660,16 @@ def wiki_set(args):
         own = read_conf(CONFIG)
         out = ""
         if not clear:
-            # Watching a whole space saves every page in it as a note, from now on, so it takes a
-            # terminal. One already in this setting may stay; a session adds none.
-            had = [x.strip() for x in own.get(key, "").split(",") if x.strip()]
+            # A watched page is read by the tick with nobody watching, and each change to it saved as a note in the
+            # wiki, which sync carries off: a whole space, every page in it. So a page or a space is added by the user,
+            # in a terminal. One already in this setting, or in the same wiki's setting without its collection, which
+            # this one takes the place of, may stay: a session may take entries off, and adds none.
+            had = set()
+            for k in (key,) + bare_twin(own, entry):
+                for x in own.get(k, "").split(","):
+                    kind, ref = target(x) if x.strip() else (None, None)
+                    if kind:
+                        had.add(f"space:{ref}" if kind == "space" else ref)
             kept = []
             for t in [x.strip() for x in value.split(",") if x.strip()]:
                 kind, ref = target(t)
@@ -2649,6 +2678,9 @@ def wiki_set(args):
                 if kind == "space" and f"space:{ref}" not in had:
                     die_usage(f"space:{ref} watches a whole space, which saves every page in it as a note, so a session doesn't set it. "
                               f"The user sets it in a terminal: {CMD} extensions setup confluence")
+                if kind == "page" and ref not in had:
+                    die_usage(f"a session can only take pages off {key}, and {t} isn't watched yet. The tick reads a watched page "
+                              f"by itself and saves each change as a note, so the user adds one in a terminal: {CMD} extensions setup confluence")
                 kept.append(f"space:{ref}" if kind == "space" else ref)
             out = ", ".join(kept)
             drop = bare_twin(own, entry)
@@ -2680,8 +2712,9 @@ def main(argv):
             print(msg)
         return 1 if msg else 0
     if argv and argv[0] == "--wiki-setup":
-        # Its answers are saved as settings, a sign-in among them, which a session never sets.
-        if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        # Its answers are saved as settings, a sign-in among them, which a session never sets: so a person answers
+        # them, at a terminal and not from an agent's shell, run through wiki.sh or as this file.
+        if not at_a_terminal():
             die(f"setup asks questions and saves what you answer, so a person answers them at a terminal. "
                 f"Agents: run {CMD} setup --guide confluence and follow it with the user in this session, "
                 f"or tell the user to run {CMD} extensions setup confluence in a terminal.")

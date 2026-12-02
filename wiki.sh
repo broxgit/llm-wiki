@@ -5314,6 +5314,9 @@ cmd_compile() {
     esac
   done
   if [ "$clear" = 1 ]; then compile_clear "$wiki"; return 0; fi
+  # Turning it on has every session start run an agent on waiting notes, with nobody watching, so a
+  # person does it. off, and the status, stay open to a session.
+  [ "$wiki" != on ] || person_only "compile on has session start run an agent on waiting notes in the background, with nobody watching" "$WIKI_CMD compile on"
   # The time limit is checked before anything is started or taken.
   case "$wiki" in
     on | off | '') ;;
@@ -10168,7 +10171,7 @@ atl_offer_ok() {
 atl_offer_line() {
   local c="$WIKI_CMD" how
   if [ "$3" = off ]; then
-    how="with their yes, run \`$c extensions add $1\`, then \`$c setup --guide $1\` and follow it. Or they run \`$c extensions setup $1\` in a terminal"
+    how="it runs by itself once it is on, so with their yes they turn it on in a terminal: \`$c extensions add $1\`, then \`$c extensions setup $1\`"
   else
     how="run \`$c setup --guide $1\` and follow it. Or they run \`$c extensions setup $1\` in a terminal"
   fi
@@ -14503,6 +14506,17 @@ extension_names() {
 }
 # ext_events <file>: the events it asks for, space separated.
 ext_events() { head -n 10 "$1" 2>/dev/null | LC_ALL=C tr -d '\000' | LC_ALL=C sed -n 's/^[#\/ ]*wiki-events:[ ]*//p' | head -n 1 | tr ',' ' '; }
+# ext_unattended <file>: it asks for an event, tick or sync, so once it is on it runs with nobody
+# watching, and a person turns it on (person_only).
+ext_unattended() { case " $(ext_events "$1") " in *" tick "* | *" sync "*) return 0 ;; esac; return 1; }
+# ext_add_person <name>: stops, as person_only does, when turning that shipped extension on would
+# have it run by itself and no person is at a terminal. One already on, or with no event, passes.
+ext_add_person() {
+  local f
+  f="$(ext_shipped "$1")" || return 0
+  ! ext_on "$1" && [ ! -f "$EXT_DIR/wiki-$1" ] && ext_unattended "$f" || return 0
+  person_only "turning $1 on has it run by itself, with nobody watching" "$WIKI_CMD extensions add $1"
+}
 # ext_wanting <event>: the extensions `wiki <name>` would run that ask for it.
 ext_wanting() {
   local n f
@@ -15118,7 +15132,12 @@ offer_lines() {
     found="$(offer_found "$top" "$words")" || continue
     if [ "$on" = 0 ]; then
       about="$(ext_about "$f" | LC_ALL=C tr -d '[:cntrl:]' | cut -c 1-160 | sed 's/[. ]*$//')"
-      line="This repository $found, and the $n extension is off ($about). Offer it. On a yes: run $WIKI_CMD extensions add $n, then walk them through $WIKI_CMD setup --guide $n. On a no: run $WIKI_CMD extensions offer $n no, or never for every repository."
+      # One that runs by itself is turned on by a person, at a terminal (ext_add_person).
+      if ext_unattended "$f"; then
+        line="This repository $found, and the $n extension is off ($about). Offer it. It runs by itself once it is on, so on a yes they turn it on in a terminal: $WIKI_CMD extensions add $n, then $WIKI_CMD extensions setup $n. On a no: run $WIKI_CMD extensions offer $n no, or never for every repository."
+      else
+        line="This repository $found, and the $n extension is off ($about). Offer it. On a yes: run $WIKI_CMD extensions add $n, then walk them through $WIKI_CMD setup --guide $n. On a no: run $WIKI_CMD extensions offer $n no, or never for every repository."
+      fi
     else
       sw=0
       offer_watches "$f" "$dir" || sw=$?
@@ -15127,7 +15146,12 @@ offer_lines() {
         1) ;;
         *) continue ;;
       esac
-      line="This repository $found, and $n is on but doesn't watch this clone. Offer to watch it. On a yes: $WIKI_CMD $n --help has the watch command. On a no: run $WIKI_CMD extensions offer $n no, or never for every repository."
+      # A clone that ships extension watches is read by the tick with nobody watching, so the person adds it.
+      if ext_shipped "$n" >/dev/null && [ "$f" = "$(ext_shipped "$n")" ]; then
+        line="This repository $found, and $n is on but doesn't watch this clone. Offer to watch it. On a yes: they run its watch command in a terminal, since the tick then reads it with nobody watching: $WIKI_CMD $n --help has it. On a no: run $WIKI_CMD extensions offer $n no, or never for every repository."
+      else
+        line="This repository $found, and $n is on but doesn't watch this clone. Offer to watch it. On a yes: $WIKI_CMD $n --help has the watch command. On a no: run $WIKI_CMD extensions offer $n no, or never for every repository."
+      fi
     fi
     ( umask 077; mkdir -p "$OFFER_DIR" && echo $((state + 1)) > "$rec" ) 2>/dev/null || continue
     printf '%s\n' "$line"
@@ -15153,7 +15177,9 @@ offer_answer() {
     yes)
       # The user's yes: turn it on, as `extensions add` does, and say what comes next. The
       # count of times it was offered is cleared, so the offer to watch this clone can still
-      # follow: the two share it.
+      # follow: the two share it. One that runs by itself is turned on by a person, as add is:
+      # checked before anything is written.
+      ext_add_person "$n"
       rm -f "$OFFER_DIR/$n.$key" 2>/dev/null || true
       if ext_shipped "$n" >/dev/null && ! ext_on "$n" && [ ! -f "$EXT_DIR/wiki-$n" ]; then
         ext_set "$n" on
@@ -15281,6 +15307,17 @@ sched_log() { printf '%s/llm-wiki/schedule.log' "$(sched_state)"; }
 # sched_person: a person is at a terminal, in no agent's shell: what turning the schedule on takes,
 # as uninstall, compile --clear and feedback share do. An agent's shell can be a pseudo-terminal.
 sched_person() { ! un_agent_shell && [ -t 0 ] && [ -t 1 ]; }
+# person_only <what it switches on> <command>: stops, having written nothing, unless sched_person.
+# Anything that makes llm-wiki work with nobody watching, or widens what that work reaches, is
+# switched on by a person at a terminal, not by an agent's session: compile on, extensions add and
+# offer yes for one that runs by itself, a shorter extensions every. Not helper auto on, which turns
+# the default back on for a helper helper.lock pins, nor a journal setting, which AGENTS.md has a
+# session set when the user asks.
+# Turning each off stays open. A cron or CI job is no person either. The extensions ask the same,
+# with ci_common.py's at_a_terminal.
+person_only() {
+  sched_person || die "$1, so a person does it at a terminal, not an agent. Do: run this yourself in a terminal: $2"
+}
 # sched_cmd: sets SCHED_CMD to the wiki command the job runs, the physical path of a file that
 # survives a plugin update, or fails with SCHED_ERR. Never a path the environment names:
 # LLM_WIKI_CMD and LLM_WIKI_SHIM only decide how messages spell the command, and whatever a job's
@@ -15994,6 +16031,7 @@ cmd_extensions() {
         die "no extension called $2 ships with llm-wiki. $WIKI_CMD extensions lists them."
       fi
       if [ "$1" = add ]; then
+        ext_add_person "$2"
         ext_set "$2" on
         setup_mark "extension.$2"
         ui_item ok "on: $2. $WIKI_CMD $2 --help has its commands."
@@ -16105,6 +16143,9 @@ cmd_extensions() {
         [0-9]*)
           [ $# -eq 1 ] || die_usage "usage: $WIKI_CMD extensions every [<name>] [<time>]"
           dur_minutes "$1" >/dev/null || die "$1 isn't a length of time. $EXT_EVERY_HINT"
+          # A shorter time has extensions run by themselves more often: a person's choice. A longer one is open.
+          [ "$(dur_minutes "$1")" -ge "$(dur_minutes "$(ext_every)")" ] \
+            || person_only "a shorter time has extensions run by themselves more often, with nobody watching" "$WIKI_CMD extensions every $1"
           ext_every_set every "$((10#${1%[mhdw]}))${1#"${1%[mhdw]}"}"
           setup_mark extensions.every
           echo "tick: every $(ext_every)"
@@ -16112,11 +16153,19 @@ cmd_extensions() {
         *)
           if ext_shipped "$1" >/dev/null && ! ext_file "$1" >/dev/null; then die "$1 is off. Turn it on: $WIKI_CMD extensions add $1"; fi
           ext_file "$1" >/dev/null || die "$1 isn't a length of time, or an extension that is on. $EXT_EVERY_HINT"
+          # As for all of them: a shorter time is a person's choice, a longer one is open. default is
+          # the time for all of them, which can be the shorter one.
           case "${2:-}" in
             "") ;;
-            default) ext_every_set "every.$1" "" ;;
+            default)
+              [ "$(dur_minutes "$(ext_every)")" -ge "$(dur_minutes "$(ext_every "$1")")" ] \
+                || person_only "a shorter time has $1 run by itself more often, with nobody watching" "$WIKI_CMD extensions every $1 default"
+              ext_every_set "every.$1" ""
+              ;;
             *)
               dur_minutes "$2" >/dev/null || die "$2 isn't a length of time. $EXT_EVERY_HINT"
+              [ "$(dur_minutes "$2")" -ge "$(dur_minutes "$(ext_every "$1")")" ] \
+                || person_only "a shorter time has $1 run by itself more often, with nobody watching" "$WIKI_CMD extensions every $1 $2"
               ext_every_set "every.$1" "$((10#${2%[mhdw]}))${2#"${2%[mhdw]}"}"
               ;;
           esac
@@ -19150,9 +19199,9 @@ guide_entry() {
     theme) echo "The terminal's background, for colours. Change: $c setup theme <auto|dark|light>" ;;
     feedback) echo "Whether agents keep notes about llm-wiki itself: off, notes or share. Change: $c setup feedback <off|notes>. Share files notes on a public tracker, so only the user turns it on. Terminal only: $c setup feedback" ;;
     obsidian) echo "Starter settings so Obsidian can open the wikis as a vault. Change: $c obsidian --no-open" ;;
-    extensions) echo "Optional commands, such as Jira and Confluence. Change: $c extensions add|remove <name>, $c extensions every <time>" ;;
+    extensions) echo "Optional commands, such as Jira and Confluence. Change: $c extensions remove <name>, or a longer $c extensions every <time>. They run with nobody watching, so only the user turns one on or makes them run more often. Terminal only: $c extensions add <name>, a shorter time" ;;
     schedule) echo "Whether this machine checks on extensions by itself every few minutes, with no session open, so a failed CI run is noticed at once. It is off until the user turns it on. Change: $c extensions schedule off. It runs with nobody watching, so only the user turns it on. Terminal only: $c extensions schedule on" ;;
-    compile) echo "Whether session start compiles waiting notes in the background. Change: $c compile <on|off>" ;;
+    compile) echo "Whether session start compiles waiting notes in the background. Change: $c compile off. It runs an agent with nobody watching, so only the user turns it on. Terminal only: $c compile on" ;;
     helper) echo "A compiled helper that speeds up report and standup. Change: $c helper auto <on|off>" ;;
     chat) echo "The server for the Claude app's Chat tab. Terminal only, with the app closed: $c setup chat" ;;
     journal.*)
@@ -19171,9 +19220,13 @@ guide_entry() {
 
 # guide_ext <name> [mark]: the section for one extension.
 guide_ext() {
-  local n="$1" c="$WIKI_CMD" msg lines
+  local n="$1" c="$WIKI_CMD" msg lines f
   if ! ext_file "$n" >/dev/null; then
-    echo "- $n: off${2:+ [$2]}. Turn on: $c extensions add $n. Keep it off, and stop asking: $c extensions remove $n"
+    if f="$(ext_shipped "$n")" && ext_unattended "$f"; then
+      echo "- $n: off${2:+ [$2]}. Terminal only: $c extensions add $n. Keep it off, and stop asking: $c extensions remove $n"
+    else
+      echo "- $n: off${2:+ [$2]}. Turn on: $c extensions add $n. Keep it off, and stop asking: $c extensions remove $n"
+    fi
     return 0
   fi
   msg="$(ext_ready "$n")" && msg="" || msg="not ready (${msg%%. Run: *})"
@@ -20208,6 +20261,11 @@ EOF
   # setup tools asks nothing and writes nothing, so it needs no terminal: an agent may run it.
   # Nothing stands in for a terminal: the smoke tests answer at a pseudo-terminal.
   [ -n "${SETUP_YES:-}" ] || [ -t 0 ] || [ "$what" = tools ] || die "setup asks questions, so it needs a terminal. $WIKI_CMD setup --list prints the current values. Run: $WIKI_CMD setup --guide, and follow it with the user in this session."
+  # An agent's shell can be a pseudo-terminal. Some answers turn on what runs with nobody watching
+  # (an extension, the schedule, how often they run, compile), which a
+  # person does (person_only), so setup's questions are not answered from one.
+  [ -n "${SETUP_YES:-}" ] || [ "$what" = tools ] || ! un_agent_shell \
+    || die "setup's answers turn on work that runs with nobody watching, so a person answers them at a terminal, not an agent. Do: run this yourself in a terminal: $WIKI_CMD setup${what:+ $what}. Agents: run $WIKI_CMD setup --guide, and follow it with the user in this session."
   if [ -n "$fresh" ]; then
     [ -z "$what" ] && [ "$SETUP_MODE" != new ] || die_usage "--fresh goes through everything, so it takes no section and no --new"
     UN_FRESH=1 cmd_uninstall || die "the old set-up is only partly undone, so setup wasn't started. Do: see to the lines marked ! above, then run: $WIKI_CMD setup --fresh"

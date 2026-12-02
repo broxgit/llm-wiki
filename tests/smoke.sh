@@ -420,6 +420,20 @@ lk_reap() { local p; for p in "$@"; do [ -z "$p" ] || proc_gone "$p" || kill -9 
 # Inside a bash -c, or after env, it is "$TTYRUN".
 TTYRUN="$REPO/tests/tty_run.py"
 tty_run() { python3 -I "$TTYRUN" "$@"; }
+# person <command...>: run it as a person at a terminal, with no answers. What makes llm-wiki work
+# with nobody watching (an extension turned on, a clone watched, compile on...) is switched on only
+# by a person: wiki.sh's person_only and the extensions' at_a_terminal refuse an agent's shell and a
+# caller with no terminal, as cron would be. Its output and exit code are tty_run's.
+person() { tty_run "$@" </dev/null; }
+# snap <file>: its bytes, or "none" when it isn't there: taken before and after a refusal, to show
+# nothing was written.
+snap() { if [ -e "$1" ]; then od -An -c "$1"; else echo none; fi; }
+# conf_put <file> <key> <value>: the line a person's answer in an extension's setup leaves, for a
+# test that needs a setting only a person turns on, such as remember = yes.
+conf_put() {
+  mkdir -p "$(dirname "$1")"
+  { grep -v "^$2 *=" "$1" 2>/dev/null || true; printf '%s = %s\n' "$2" "$3"; } > "$1.new" && mv "$1.new" "$1"
+}
 # The name of the switch that once stood in for a terminal (code review M5), for the tests that
 # show it does nothing now. It is built here, so that a search for it finds no use in this file.
 OLD_TTY_SWITCH="LLM_WIKI_TEST""_TTY"
@@ -2779,7 +2793,15 @@ check "the background run finishes" bg_runs $((n + 1))
 expect "having compiled the note" "nothing waiting" "$W" pending bg
 expect "and freed the lock" "free" cat "$BG/.compile-lock"
 bg_note 4
-expect "compile on turns it on for session start" "compile: on" "$W" compile on
+# On, every session start runs an agent on waiting notes with nobody watching, so a person turns
+# it on, at a terminal: from an agent's shell, at a terminal or not, and with no terminal, as cron or a
+# script would run it, it is refused with the command to type, and the settings file isn't touched.
+before="$(snap "$BGC")"
+out="$(env CLAUDECODE=1 "$TTYRUN" "$W" compile on </dev/null 2>&1)"; code=$?
+[ "$code" = 1 ] && case "$out" in *"error: compile on has session start run an agent on waiting notes in the background, with nobody watching, so a person does it at a terminal, not an agent. Do: run this yourself in a terminal: "*" compile on"*) true ;; *) false ;; esac && ok "compile on from an agent's shell at a terminal is refused, with the command to type" || bad "compile on from an agent's shell at a terminal is refused, with the command to type" "exit $code: $out"
+refuse "and with no terminal" "$W" compile on
+check "and the settings file is as it was" test "$(snap "$BGC")" = "$before"
+expect "compile on turns it on for session start, for a person at a terminal" "compile: on" person "$W" compile on
 expect "setup --list says so" "in the background at session start" "$W" setup --list
 out="$(LLM_WIKI_BACKGROUND=1 hook "$T/projects/bg")"
 [ -z "$out" ] && ok "a background run's own session gets nothing from the hook" || bad "a background run's own session gets nothing from the hook" "$out"
@@ -2798,7 +2820,8 @@ expect "start says when another session holds the lock" "holds the compile lock.
 expect "and says which one, by the folder it is in" "and a session in " "$W" start bg
 lacks "and the hook starts nothing then" "in the background" bg_hook
 "$W" lock bg --release >/dev/null
-expect "compile off turns it off" "compile: off" "$W" compile off
+expect "compile off turns it off, from a session too" "compile: off" "$W" compile off
+expect "and the status is open to a session" "background compile at session start: off" "$W" compile
 expect "off, start leaves the notes to the session, after the request" "Answer the user's request first, then compile them" "$W" start bg
 refuse "compile rejects an unknown option" "$W" compile bg --nope
 printf 'auto=off\nagent=no-such-agent-here\n' > "$BGC"
@@ -2854,7 +2877,7 @@ case "$out" in *"Answer the user's request first, then compile them"*) ok "and l
 case "$out" in *"in the background now"*) bad "and doesn't say a run has them" "$out" ;; *) ok "and doesn't say a run has them" ;; esac
 lacks "the hook starts nothing either" "in the background" bg_hook
 out="$("$W" compile bg 2>&1)" && bad "compile says it can't run Claude Code" "$out" || case "$out" in *"claude can't be run from this shell"*) ok "compile says it can't run Claude Code" ;; *) bad "compile says it can't run Claude Code" "$out" ;; esac
-expect "and so does compile on" "can't be run from this shell" "$W" compile on
+expect "and so does compile on" "can't be run from this shell" person "$W" compile on
 check "no run was started or recorded" test "$(grep -c ',bg,' "$BGR")" = "$n"
 expect "and the lock is free" "free" cat "$BG/.compile-lock"
 if [ "$(id -u)" != 0 ]; then
@@ -9523,6 +9546,53 @@ rm "$XD/wiki-alien"
 expect "completion offers setup" "setup" "$W" __complete 2 extensions ""
 check "the docs give the contract's third version" grep -q 'wiki-setup' "$REPO/docs/extensions.md"
 rm -rf "$XD"
+# What makes llm-wiki work with nobody watching is switched on by a person at a terminal
+# (person_only): turning on an extension that ships and runs on tick or sync, and a shorter time
+# between ticks. From an agent's shell, at a terminal or not, and with no terminal at all, as cron
+# would run it, each is refused with the command to type, and nothing is written. remove, a longer
+# time, and an extension with no event to run on stay open to a session.
+EON="${XDG_CONFIG_HOME:-$HOME/.config}/llm-wiki/extensions-on"
+ETK="${XDG_CONFIG_HOME:-$HOME/.config}/llm-wiki/extensions-tick"
+"$W" extensions remove github >/dev/null 2>&1
+person "$W" extensions every 24h >/dev/null 2>&1
+before="$(snap "$EON")"
+out="$(env CLAUDECODE=1 "$TTYRUN" "$W" extensions add github </dev/null 2>&1)"; code=$?
+[ "$code" = 1 ] && case "$out" in *"error: turning github on has it run by itself, with nobody watching, so a person does it at a terminal, not an agent. Do: run this yourself in a terminal: "*" extensions add github"*) true ;; *) false ;; esac && ok "extensions add of one that runs by itself, from an agent's shell at a terminal, is refused with the command to type" || bad "extensions add of one that runs by itself, from an agent's shell at a terminal, is refused with the command to type" "exit $code: $out"
+refuse "and with no terminal, as cron or a script would run it" "$W" extensions add github
+check "and the list of extensions that are on is as it was" test "$(snap "$EON")" = "$before"
+expect "a person at a terminal turns it on" "on: github" person "$W" extensions add github
+expect "once it is on, a session adding it again is told so" "on: github" "$W" extensions add github
+expect "a session turns it off" "off: github" "$W" extensions remove github
+before="$(snap "$ETK")"
+out="$(env CLAUDECODE=1 "$TTYRUN" "$W" extensions every 1h </dev/null 2>&1)"; code=$?
+[ "$code" = 1 ] && case "$out" in *"a shorter time has extensions run by themselves more often, with nobody watching, so a person does it at a terminal, not an agent. Do: run this yourself in a terminal: "*" extensions every 1h"*) true ;; *) false ;; esac && ok "a shorter extensions every from an agent's shell is refused with the command to type" || bad "a shorter extensions every from an agent's shell is refused with the command to type" "exit $code: $out"
+refuse "and with no terminal" "$W" extensions every 1h
+check "and the file is as it was" test "$(snap "$ETK")" = "$before"
+expect "a longer time is a session's to set" "tick: every 2d" "$W" extensions every 2d
+expect "and so is the same time" "tick: every 2d" "$W" extensions every 2d
+expect "a person sets a shorter one" "tick: every 4h" person "$W" extensions every 4h
+person "$W" extensions add github >/dev/null 2>&1
+before="$(snap "$ETK")"
+refuse "one extension's own shorter time is refused from a session too" "$W" extensions every github 1h
+expect "a longer one is set" "github: every 8h" "$W" extensions every github 8h
+refuse "default, when the time for all is the shorter, is refused from a session" "$W" extensions every github default
+expect "and says why" "a shorter time has github run by itself more often" "$W" extensions every github default
+expect "a person gives it back" "github: every 4h, the same as the rest" person "$W" extensions every github default
+"$W" extensions remove github >/dev/null 2>&1
+person "$W" extensions every 24h >/dev/null 2>&1
+# One that ships with no event to run on runs only when asked, so a session turns it on.
+QR="$T/quiet-repo"
+copy_repo "$QR"
+printf '#!/bin/sh\n# wiki-extension: Runs only when asked.\necho quiet\n' > "$QR/extensions/wiki-quiet"
+chmod +x "$QR/extensions/wiki-quiet"
+expect "extensions add of one with no event is open to a session" "on: quiet" "$QR/wiki.sh" extensions add quiet
+"$QR/wiki.sh" extensions remove quiet >/dev/null 2>&1
+rm -rf "$QR"
+# The extensions ask the same question as wiki.sh: their list of agents' shells is wiki.sh's.
+py_shells="$(python3 -I -B -c 'import sys; sys.path.insert(0, sys.argv[1]); import ci_common; print(" ".join(ci_common.AGENT_SHELLS))' "$REPO/extensions" 2>&1)"
+sh_shells="$(sed -n 's/^UN_AGENT_SHELLS="\(.*\)"$/\1/p' "$REPO/wiki.sh")"
+[ -n "$sh_shells" ] && [ "$py_shells" = "$sh_shells" ] && ok "ci_common.py's AGENT_SHELLS are wiki.sh's UN_AGENT_SHELLS, in order" || bad "ci_common.py's AGENT_SHELLS are wiki.sh's UN_AGENT_SHELLS, in order" "python: $py_shells; wiki.sh: $sh_shells"
+check "and no extension keeps a list of its own" bash -c "! grep -l 'CLAUDE_CODE_ENTRYPOINT' '$REPO'/extensions/wiki-*"
 fi
 
 if section "Jira extension"; then
@@ -9538,9 +9608,9 @@ lacks "a no is remembered" "<- new" bash -c "'$W' setup --list | grep '^extensio
 refuse "it is still off" "$W" jira --help
 refuse "extensions add refuses a name that doesn't ship" "$W" extensions add nosuch
 refuse "and needs a name" "$W" extensions add
-expect "extensions add turns it on" "on: jira" "$W" extensions add jira
+expect "extensions add turns it on" "on: jira" person "$W" extensions add jira
 "$W" extensions remove jira >/dev/null
-expect "and says at once that it isn't set up, with the command that does it" "jira isn't set up yet: no Atlassian site yet. Run: " "$W" extensions add jira
+expect "and says at once that it isn't set up, with the command that does it" "jira isn't set up yet: no Atlassian site yet. Run: " person "$W" extensions add jira
 expect "status lists an extension that is on and not set up" "extension jira: on, but not ready: no Atlassian site yet. Run: " "$W" status
 expect "and so does the list of extensions" "not ready: no Atlassian site yet" "$W" extensions
 check "the extension says itself what it lacks, in one line" test "$(env WIKIS_DIR="$WIKIS_DIR" "$REPO/extensions/wiki-jira" --wiki-ready)" = "no Atlassian site yet"
@@ -10018,7 +10088,7 @@ rm -rf "$JN" "$T/jnfolder" "$T/jnshim"
 JH="$T/jhome"
 mkdir -p "$JH"
 jsetup() { env HOME="$JH" WIKIS_DIR="$JW" ATLASSIAN_API_TOKEN=smoke-token "$TTYRUN" "$W" extensions setup jira; }
-HOME="$JH" "$W" extensions add jira >/dev/null 2>&1
+HOME="$JH" person "$W" extensions add jira >/dev/null 2>&1
 out="$(printf 'http://127.0.0.1:%s\nme@example.com\nPROJ, OPS\ny\n' "$(cat "$J/port")" | jsetup 2>&1)"
 case "$out" in *"share one Atlassian sign-in"*"Site, such as"*"Email of your Atlassian account"*) ok "setup asks for the site and the email" ;; *) bad "setup asks for the site and the email" "$out" ;; esac
 case "$out" in *"Signed in to Jira as Smoke Tester."*) ok "then tests the sign-in and says who it signed in as" ;; *) bad "then tests the sign-in and says who it signed in as" "$out" ;; esac
@@ -10039,18 +10109,18 @@ check "which it was" grep -q "^site = http://127.0.0.1:" "$JH/.config/llm-wiki/a
 out="$(printf 'http://127.0.0.1:%s\nme@example.com\n' "$(cat "$J/port")" | env HOME="$T/jhome2" WIKIS_DIR="$JW" "$TTYRUN" "$W" extensions setup jira 2>&1 || true)"
 case "$out" in *"jira is off. Turn it on: "*"extensions add jira"*) ok "setup of an extension that is off says how to turn it on" ;; *) bad "setup of an extension that is off says how to turn it on" "$out" ;; esac
 mkdir -p "$T/jhome2"
-HOME="$T/jhome2" "$W" extensions add jira >/dev/null 2>&1
+HOME="$T/jhome2" person "$W" extensions add jira >/dev/null 2>&1
 out="$(printf 'http://127.0.0.1:%s\nme@example.com\n' "$(cat "$J/port")" | env HOME="$T/jhome2" WIKIS_DIR="$JW" "$TTYRUN" "$W" extensions setup jira 2>&1)"
 case "$out" in *"id.atlassian.com/manage-profile/security/api-tokens"*) ok "with no token anywhere, setup says where to make one" ;; *) bad "with no token anywhere, setup says where to make one" "$out" ;; esac
 case "$out" in *smoke-token*) bad "and never asks for the token itself" "$out" ;; *) ok "and never asks for the token itself" ;; esac
 mkdir -p "$T/jhome3"
-HOME="$T/jhome3" "$W" extensions add jira >/dev/null 2>&1
+HOME="$T/jhome3" person "$W" extensions add jira >/dev/null 2>&1
 out="$(printf 'http://127.0.0.1:%s\n\n\n\n' "$(cat "$J/port")" | env HOME="$T/jhome3" WIKIS_DIR="$JW" ATLASSIAN_API_TOKEN=bad "$TTYRUN" "$W" extensions setup jira 2>&1)"
 case "$out" in *"refused the sign-in"*"The sign-in didn't work."*) ok "a sign-in Jira refuses is said during setup, and setup carries on" ;; *) bad "a sign-in Jira refuses is said during setup, and setup carries on" "$out" ;; esac
 case "$out" in *"Close open items by themselves?"*) ok "to Jira's own questions" ;; *) bad "to Jira's own questions" "$out" ;; esac
 # With no answer about the token, nothing is written that would look like one is set.
 mkdir -p "$T/jhome5"
-HOME="$T/jhome5" "$W" extensions add jira >/dev/null 2>&1
+HOME="$T/jhome5" person "$W" extensions add jira >/dev/null 2>&1
 printf 'http://127.0.0.1:%s\nme@example.com\n' "$(cat "$J/port")" | env HOME="$T/jhome5" WIKIS_DIR="$JW" "$TTYRUN" "$W" extensions setup jira >/dev/null 2>&1
 lacks "setup cut short before the token leaves no token command behind" "token_cmd" cat "$T/jhome5/.config/llm-wiki/atlassian"
 expect "so the extension still says it has no token" "no API token yet" env HOME="$T/jhome5" WIKIS_DIR="$JW" "$W" status
@@ -10097,7 +10167,7 @@ for var in JIRA_URL ATLASSIAN_SITE; do
   check "nor the settings' own" test ! -s "$J/auth.log"
   check "and token_cmd wasn't run" test ! -e "$JE/ran"
 done
-je "$W" extensions add jira >/dev/null 2>&1
+je "$TTYRUN" "$W" extensions add jira </dev/null >/dev/null 2>&1
 rm -f "$JE/ran" "$J2/auth.log"; : > "$J/auth.log"
 out="$(je JIRA_URL="http://127.0.0.1:$(cat "$J2/port")" "$W" jira show PROJ-1 2>&1)"; code=$?
 case "$code $out" in "1 "*"JIRA_URL in the environment names"*) ok "so does a command that asks Jira, through wiki" ;; *) bad "so does a command that asks Jira, through wiki" "exit $code: $out" ;; esac
@@ -10238,7 +10308,7 @@ fi
 
 if section "Confluence extension"; then
 expect "the Confluence extension ships turned off" "confluence     off." "$W" extensions
-"$W" extensions add confluence >/dev/null
+person "$W" extensions add confluence >/dev/null
 expect "and runs once it is on" "Usage: " "$W" confluence --help
 refuse "with no command it fails, with the usage" "$W" confluence
 refuse "and refuses a command it doesn't know" "$W" confluence delete
@@ -10487,7 +10557,7 @@ rm -rf "$T/cready"
 printf 'site = http://127.0.0.1:%s\n' "$(cat "$C/port")" > "$HOME/.config/llm-wiki/atlassian"
 CH="$T/chome"
 mkdir -p "$CH"
-HOME="$CH" "$W" extensions add confluence >/dev/null 2>&1
+HOME="$CH" person "$W" extensions add confluence >/dev/null 2>&1
 expect "status lists confluence while it has no sign-in" "extension confluence: on, but not ready: no Confluence address yet. Run: " env HOME="$CH" WIKIS_DIR="$CW" "$W" status
 out="$(printf 'http://127.0.0.1:%s\nme@example.com\nhttp://127.0.0.1:%s\n\n\ny\nENG\ncdemo\n' "$(cat "$C/port")" "$(cat "$C/port")" | env -u CONFLUENCE_SPACE HOME="$CH" WIKIS_DIR="$CW" ATLASSIAN_API_TOKEN=smoke-token "$TTYRUN" "$W" extensions setup confluence 2>&1)"
 case "$out" in *"Confluence's own address is needed"*"Signed in to Confluence as Smoke Tester."*"Key of the space to publish into"*"confluence is set up."*) ok "confluence's setup asks for its address where the site isn't Cloud, the space, and tests the sign-in" ;; *) bad "confluence's setup asks for its address where the site isn't Cloud, the space, and tests the sign-in" "$out" ;; esac
@@ -10950,7 +11020,7 @@ expect "and that publishing is off" "Publishing is off: no space is set." wch co
 # The guided setup says what each choice does, checks each page as it is named, and ends with what is set.
 WH="$T/whome"
 mkdir -p "$WH"
-HOME="$WH" "$W" extensions add confluence >/dev/null 2>&1
+HOME="$WH" person "$W" extensions add confluence >/dev/null 2>&1
 out="$(printf 'http://127.0.0.1:%s\n\nhttp://127.0.0.1:%s\nwdemo\n900, 99999, nope, space:ENG\nn\n\nn\n' "$cport" "$cport" | env -u CONFLUENCE_SPACE HOME="$WH" WIKIS_DIR="$WW" ATLASSIAN_API_TOKEN=smoke-token "$TTYRUN" "$W" extensions setup confluence 2>&1)"
 case "$out" in *"It can do two separate things. Neither happens until you choose it here."*"Watch "*"Reads Confluence."*"Publish "*"Writes to Confluence."*) ok "setup opens by saying the two things it can do, and that neither happens unasked" ;; *) bad "setup opens by saying the two things it can do" "$out" ;; esac
 case "$out" in *"== Step 1 of 3: sign in"*"== Step 2 of 3: watch pages"*"== Step 3 of 3: publish (optional)"*) ok "in three numbered steps" ;; *) bad "in three numbered steps" "$out" ;; esac
@@ -11021,6 +11091,7 @@ printf 'watch.global = 900\n' > "$M21C"
 expect "a bare watch.global is checked in neither collection" "watch.global names global, and two collections have a wiki called global: default, work." m21 confluence check
 expect "config says so" "watch.global names global, and two collections have a wiki called global" m21 confluence config
 expect "a session can't set a bare watch.global either, and is told which to write" "such as watch.default/global" m21 extensions set confluence watch.global 900
+printf 'watch.global = 900\nwatch.work/global = 900, 901\n' > "$M21C"
 out="$(m21 --collection work extensions set confluence watch.work/global 900 2>&1)"
 check "setting watch.work/global writes it" grep -qx "watch.work/global = 900" "$M21C"
 check "and leaves a bare watch.global, which named neither wiki" grep -qx "watch.global = 900" "$M21C"
@@ -11033,18 +11104,26 @@ check "clearing watch.work/team leaves watch.team" grep -qx "watch.team = 900" "
 out="$(m21 extensions set confluence watch.work/team 900 2>&1)"
 check "setting it takes out watch.team, which named the same wiki" test "$(grep '^watch' "$M21C")" = "watch.work/team = 900"
 case "$out" in *"watch.team taken out: watch.work/team names the same wiki with its collection"*) ok "and says so" ;; *) bad "and says so" "$out" ;; esac
-# A whole space is watched only from a terminal; one page stays a session's to set.
+# A whole space is watched only from a terminal, and so is a page: a session takes pages off.
 expect "a session can't watch a whole space" "space:ENG watches a whole space, which saves every page in it as a note, so a session doesn't set it. The user sets it in a terminal: " m21 extensions set confluence watch.work/team "900, space:ENG"
 check "and nothing was written" test "$(grep '^watch' "$M21C")" = "watch.work/team = 900"
-printf 'watch.work/team = 900, space:ENG\n' > "$M21C"
-check "a space the user set stays when a session changes the pages beside it" m21 extensions set confluence watch.work/team "901, space:ENG"
+printf 'watch.work/team = 900, 901, space:ENG\n' > "$M21C"
+check "a space the user set stays when a session takes a page beside it off" m21 extensions set confluence watch.work/team "901, space:ENG"
 check "as written" grep -qx "watch.work/team = 901, space:ENG" "$M21C"
+# A page is read by the tick with nobody watching, and each change saved as a note: a session adds
+# none, and nothing is written.
+before="$(snap "$M21C")"
+expect "a session can't add a page" "a session can only take pages off watch.work/team, and 902 isn't watched yet. The tick reads a watched page by itself and saves each change as a note, so the user adds one in a terminal: " m21 extensions set confluence watch.work/team "901, 902, space:ENG"
+refuse "and it fails" m21 extensions set confluence watch.work/team "901, 902, space:ENG"
+check "and nothing was written" test "$(snap "$M21C")" = "$before"
+check "a page given as its address is the page that is watched, so it may stay" m21 extensions set confluence watch.work/team "https://acme.atlassian.net/wiki/spaces/ENG/pages/901/Title"
+check "kept as its id" grep -qx "watch.work/team = 901" "$M21C"
 # Say which collection: a wiki of another collection is shown with its name, though no other has one of that name.
 printf 'watch.work/team = 900\n' > "$M21C"
 expect "check from the default collection shows work/team as work/team" "== work/team" m21 confluence check
 M21H="$T/m21home"
 mkdir -p "$M21H/.config/llm-wiki"
-HOME="$M21H" "$W" extensions add confluence >/dev/null 2>&1
+HOME="$M21H" person "$W" extensions add confluence >/dev/null 2>&1
 printf 'work %s\n' "$MK" > "$M21H/.config/llm-wiki/collections"
 printf 'watch.global = 900\n' > "$M21H/.config/llm-wiki/confluence"
 out="$(printf 'http://127.0.0.1:%s\n\nhttp://127.0.0.1:%s\nglobal\ny\nwork/global\n900\nn\n\nn\n' "$cport" "$cport" | env -u WIKIS_DIR -u CONFLUENCE_SPACE HOME="$M21H" LLM_WIKI_DEFAULT_DIR="$MD" ATLASSIAN_API_TOKEN=smoke-token "$TTYRUN" "$W" extensions setup confluence 2>&1)"
@@ -11162,7 +11241,7 @@ check "and the other host had no request" test ! -e "$C2/auth.log"
 check "nor the settings' own" test ! -s "$C/auth.log"
 check "and token_cmd wasn't run" test ! -e "$CE/ran"
 case "$out" in *s3cr3t*) bad "and no part of the token in what it says" "$out" ;; *) ok "and no part of the token in what it says" ;; esac
-ce "$W" extensions add confluence >/dev/null 2>&1
+ce "$TTYRUN" "$W" extensions add confluence </dev/null >/dev/null 2>&1
 : > "$C/auth.log"
 out="$(ce CONFLUENCE_URL="http://127.0.0.1:$(cat "$C2/port")" CONFLUENCE_SPACE=ENG "$W" confluence publish cdemo 2>&1)"; code=$?
 case "$code $out" in "1 "*"CONFLUENCE_URL in the environment names"*) ok "so does a publish, through wiki" ;; *) bad "so does a publish, through wiki" "exit $code: $out" ;; esac
@@ -11471,6 +11550,8 @@ fail_run() {
   } > "$GX/fx/log-$1.txt"
 }
 ghw() { WIKIS_DIR="$GW" "$W" github "$@"; }
+# ghwp: the same, as a person at a terminal: a clone is added to watch by a person only.
+ghwp() { WIKIS_DIR="$GW" person "$W" github "$@"; }
 gtick() { env LLM_WIKI_EVENTS=wait "$W" extensions tick; }
 # ncount: how many notices are waiting or handed over and not yet swept.
 ncount() { find "$GST/notices" -maxdepth 1 -name '*.notice' 2>/dev/null | wc -l | tr -d ' '; }
@@ -11502,10 +11583,10 @@ out="$("$GEXT" --wiki-ready 2>&1)"; code=$?
 [ "$code" = 0 ] && [ -z "$out" ] && ok "with gh and its hosts file it is ready" || bad "with gh and its hosts file it is ready" "exit $code: $out"
 check "--wiki-ready never ran gh" test ! -e "$GX/fx/calls"
 rm -f "$XDG_CONFIG_HOME/gh/hosts.yml"
-expect "extensions add says at once that it isn't ready" "github isn't set up yet: gh isn't signed in yet. Run: " "$W" extensions add github
+expect "extensions add says at once that it isn't ready" "github isn't set up yet: gh isn't signed in yet. Run: " person "$W" extensions add github
 "$W" extensions remove github >/dev/null 2>&1
 printf 'github.com:\n    user: smoke\n' > "$XDG_CONFIG_HOME/gh/hosts.yml"
-expect "extensions add turns it on" "on: github" "$W" extensions add github
+expect "extensions add turns it on" "on: github" person "$W" extensions add github
 expect "and it runs" "Usage: " "$W" github --help
 expect "extensions lists the event it runs on" "(runs on: tick)" "$W" extensions
 lacks "and it isn't offered a sync" "sync, tick" "$W" extensions
@@ -11636,7 +11717,17 @@ check "and a call that wasn't a call of the contract's exits 2" gexits 2 "$GEXT"
 
 # watch and unwatch.
 expect "watch with no folder says how to look at a clone" "No folders are watched. Run: " ghw watch --list
-out="$(cd "$GX/clone" && ghw watch 2>&1)"
+# The tick reads a watched clone's runs with nobody watching, so a person adds one, at a terminal:
+# from an agent's shell, at a terminal or not, and with no terminal, as a script or cron would run it,
+# it is refused with the command to type, and the settings file isn't touched.
+GCONF0="$XDG_CONFIG_HOME/llm-wiki/github"
+before="$(snap "$GCONF0")"
+out="$(cd "$GX/clone" && env CLAUDECODE=1 WIKIS_DIR="$GW" "$TTYRUN" "$W" github watch </dev/null 2>&1)"; code=$?
+[ "$code" = 1 ] && case "$out" in *"error: watch has the tick read this clone's runs by itself, with nobody watching, so a person does it at a terminal, not an agent. Do: run this yourself in a terminal: "*" github watch $GX/clone"*) true ;; *) false ;; esac && ok "watch from an agent's shell at a terminal is refused, with the command to type" || bad "watch from an agent's shell at a terminal is refused, with the command to type" "exit $code: $out"
+refuse "and with no terminal" ghw watch "$GX/clone"
+refuse "and run as the file itself, from an agent's shell" env CLAUDECODE=1 "$TTYRUN" "$GEXT" watch "$GX/clone"
+check "and the settings file is as it was" test "$(snap "$GCONF0")" = "$before"
+out="$(cd "$GX/clone" && ghwp watch 2>&1)"
 case "$out" in "Watching $GX/clone."*"To look now: "*" github check $GX/clone") ok "watch adds the current folder's clone, and says what that means" ;; *) bad "watch adds the current folder's clone, and says what that means" "$out" ;; esac
 check "and it is kept in the settings file" grep -qx "watch = $GX/clone" "$XDG_CONFIG_HOME/llm-wiki/github"
 expect "watch --list prints it" "$GX/clone" ghw watch --list
@@ -11660,7 +11751,7 @@ check "and the setting is gone from the file" bash -c "! grep -q '^watch' '$XDG_
 expect "a tick with no folder watched says so" "github: ok" gtick
 check "and said so in its log" grep -q "No folder is watched" "$GST/extensions/github/tick.log"
 check "and asked GitHub nothing" test ! -s "$GX/fx/calls"
-ghw watch "$GX/clone" >/dev/null
+ghwp watch "$GX/clone" >/dev/null
 # A new failure: the tick leaves a notice, and the session hooks hand it over once.
 expect "a tick with a failing run in a watched clone runs fine" "github: ok" gtick
 check "and writes one notice" test "$(ncount)" = 1
@@ -12083,7 +12174,7 @@ out="$(env LLM_WIKI="$W" WIKIS_DIR="$GW" "$GEXT" --wiki-event tick 2>&1)"; code=
 rm -f "$GX/fx/signedout"
 # A watched folder that is gone is skipped.
 mkdir -p "$GX/gone/.git"
-ghw watch "$GX/clone" >/dev/null
+ghwp watch "$GX/clone" >/dev/null
 printf 'watch = %s, %s\n' "$GX/gone" "$GX/clone" > "$XDG_CONFIG_HOME/llm-wiki/github"
 rm -rf "$GX/gone"
 out="$(env LLM_WIKI="$W" WIKIS_DIR="$GW" "$GEXT" --wiki-event tick 2>&1)"; code=$?
@@ -12105,9 +12196,9 @@ printf 'watch = %s\n' "$GX/clone" > "$XDG_CONFIG_HOME/llm-wiki/github"
 
 # Settings, as a session sees and changes them.
 out="$("$GEXT" --wiki-settings 2>&1)"
-check "--wiki-settings lists twelve settings: four a session sets, remember, which a session only turns off, and seven only a terminal sets" test "$(printf '%s\n' "$out" | wc -l | tr -d ' ')" = 12
+check "--wiki-settings lists twelve settings: three a session sets, remember and comments, which a session only turns off, and seven only a terminal sets" test "$(printf '%s\n' "$out" | wc -l | tr -d ' ')" = 12
 check "each with five tab-separated fields" bash -c "printf '%s\n' \"\$1\" | awk -F '\t' 'NF != 5 { exit 1 }'" _ "$out"
-case "$out" in "watch	$GX/clone	file	"*"	set"$'\n'"remember	no	default	"*"	terminal"$'\n'"notice	yes	default	"*"	set"$'\n'"desktop	yes	default	"*"	set"$'\n'"fix	"*"	terminal"$'\n'"fix_agent	"*"	terminal"$'\n'"fix_model	"*"	terminal"$'\n'"fix_allow	"*"	terminal"$'\n'"fix_max_files	"*"	terminal"$'\n'"fix_max_lines	"*"	terminal"$'\n'"fix_build	"*"	terminal") ok "the settings are watch, remember (terminal while it is off), notice and desktop, then the seven fix settings marked terminal, with what they are and where from" ;; *) bad "the settings are watch, remember (terminal while it is off), notice and desktop, then the seven fix settings marked terminal, with what they are and where from" "$out" ;; esac
+case "$out" in "watch	$GX/clone	file	"*"	set"$'\n'"remember	no	default	"*"	terminal"$'\n'"notice	yes	default	"*"	set"$'\n'"desktop	yes	default	"*"	set"$'\n'"comments	no	default	"*"	terminal"$'\n'"fix	"*"	terminal"$'\n'"fix_agent	"*"	terminal"$'\n'"fix_model	"*"	terminal"$'\n'"fix_allow	"*"	terminal"$'\n'"fix_max_files	"*"	terminal"$'\n'"fix_max_lines	"*"	terminal"$'\n'"fix_build	"*"	terminal") ok "the settings are watch, remember (terminal while it is off), notice and desktop, then the seven fix settings marked terminal, with what they are and where from" ;; *) bad "the settings are watch, remember (terminal while it is off), notice and desktop, then the seven fix settings marked terminal, with what they are and where from" "$out" ;; esac
 CF="$XDG_CONFIG_HOME/llm-wiki/github"
 cp "$CF" "$GX/github.keep"
 # remember has the tick write notes into a wiki with nobody watching: a session never turns it on,
@@ -12122,6 +12213,14 @@ check "and says so in a line" test "$("$GEXT" --wiki-set remember no)" = "rememb
 check "a - clears a setting" bash -c "'$GEXT' --wiki-set remember - >/dev/null && ! grep -q '^remember' '$CF'"
 printf 'remember = yes\n' >> "$CF"
 check "while it is on, a session may turn it off" bash -c "'$GEXT' --wiki-settings | grep -q '^remember	yes	file	.*A session may turn it off (no).*	set\$' && '$GEXT' --wiki-set remember no >/dev/null && grep -qx 'remember = no' '$CF'"
+cp "$GX/github.keep" "$CF"
+# comments has the tick read other people's comments with nobody watching: the same.
+check "--wiki-set never turns comments on" gexits 2 "$GEXT" --wiki-set comments yes
+check "nor comments in an agent's shell at a terminal" bash -c "env CLAUDECODE=1 '$TTYRUN' '$GEXT' --wiki-set comments yes </dev/null >/dev/null 2>&1; [ \$? -eq 2 ]"
+expect "the refusal says the user turns it on in a terminal" "comments has the tick read other people's comments with nobody watching, so a session never turns it on. The user turns it on in a terminal: " "$GEXT" --wiki-set comments yes
+check "and the file is as it was" cmp -s "$CF" "$GX/github.keep"
+printf 'comments = yes\n' >> "$CF"
+check "while comments is on, a session may turn it off" bash -c "'$GEXT' --wiki-settings | grep -q '^comments	yes	file	.*A session may turn it off (no).*	set\$' && '$GEXT' --wiki-set comments no >/dev/null && grep -qx 'comments = no' '$CF'"
 cp "$GX/github.keep" "$CF"
 # watch says which clones that is done for: a session may take one off, never add one.
 mkdir -p "$HOME/ghw-folder"
@@ -12476,7 +12575,7 @@ fnotice() { sed -n 3p "$(ls "$GST/notices"/*.notice 2>/dev/null | head -n 1)" 2>
 fdone() { test ! -e "$GLOGX/fix/acme__ghdemo/$1" && test "$(git -C "$FC" worktree list | wc -l | tr -d ' ')" = 1; }
 rm -f "$GCONF" "$GSTATE"
 rm -rf "$GST/notices"
-ghw watch "$FC" >/dev/null
+ghwp watch "$FC" >/dev/null
 printf 'fix_agent = %s\n' "$GX/agent.sh" >> "$GCONF"
 
 # Turning it on: a person, at a terminal, for a clone that is watched.
@@ -12530,7 +12629,7 @@ expect "the refusal says why, and where a person sets it" "only a person at a te
 expect "fix is turned on only by fix on" "github fix on" "$GEXT" --wiki-set fix "$FC"
 out="$("$GEXT" --wiki-settings)"
 check "--wiki-settings marks each of the seven terminal" test "$(printf '%s\n' "$out" | awk -F '\t' '$1 ~ /^fix/ && $5 == "terminal"' | wc -l | tr -d ' ')" = 7
-check "and of the other five, four set, and remember terminal while it is off" test "$(printf '%s\n' "$out" | awk -F '\t' '$1 !~ /^fix/ && $5 == "set" { s++ } $1 == "remember" && $2 == "no" && $5 == "terminal" { r++ } END { print s "/" r }')" = 4/1
+check "and of the other five, three set, and remember and comments terminal while they are off" test "$(printf '%s\n' "$out" | awk -F '\t' '$1 !~ /^fix/ && $5 == "set" { s++ } ($1 == "remember" || $1 == "comments") && $2 == "no" && $5 == "terminal" { r++ } END { print s "/" r }')" = 3/2
 expect "and the guide says each is a terminal's" "Terminal only." "$W" setup --guide github
 # Setup, at a terminal, asks after the existing questions, and keeps what is there on Enter.
 fixon off "$FC" >/dev/null
@@ -12540,10 +12639,12 @@ check "and keeps the answers: on, the one command, five files, the agent as it w
 out="$(cd "$FC" && printf 'n\n\n' | fixenv "$TTYRUN" "$W" extensions setup github 2>&1)"
 case "$out" in *"Keep fixing on for $FC? [Y/n]: "*) ok "run again, setup asks whether to keep it, and Enter keeps it" ;; *) bad "run again, setup asks whether to keep it, and Enter keeps it" "$out" ;; esac
 check "so it is still on" grep -qx "fix = $FC" "$GCONF"
-# wiki extensions setup refuses an agent's shell outright, so the extension's own guard is run directly.
-out="$(cd "$FC" && printf 'n\nn\n' | env CLAUDECODE=1 "$TTYRUN" "$GEXT" --wiki-setup 2>&1)"
-case "$out" in *"offered at a terminal only"*) ok "setup from an agent's shell, at a terminal, doesn't ask about fixing, and says to do it in one" ;; *) bad "setup from an agent's shell, at a terminal, doesn't ask about fixing, and says to do it in one" "$out" ;; esac
-check "and the file is as it was" bash -c "grep -qx 'fix = $FC' '$GCONF'"
+# wiki extensions setup refuses an agent's shell outright, and so does the extension itself, run as
+# the file: its answers turn on what runs with nobody watching.
+cp "$GCONF" "$GX/gconf.keep"
+out="$(cd "$FC" && printf 'n\nn\n' | env CLAUDECODE=1 "$TTYRUN" "$GEXT" --wiki-setup 2>&1)"; code=$?
+[ "$code" = 1 ] && case "$out" in *"setup asks questions and saves what you answer, so a person answers them at a terminal."*) true ;; *) false ;; esac && ok "setup run as the file from an agent's shell, at a terminal, is refused, and asks nothing" || bad "setup run as the file from an agent's shell, at a terminal, is refused, and asks nothing" "exit $code: $out"
+check "and the file is as it was" cmp -s "$GCONF" "$GX/gconf.keep"
 printf 'fix_agent = %s\n' "$GX/agent.sh" > "$GCONF"
 printf 'watch = %s\n' "$FC" >> "$GCONF"
 printf 'y\n\n' | fixon on "$FC" >/dev/null 2>&1
@@ -13039,7 +13140,7 @@ printf 'y\n\n' | fixon on "$FC" >/dev/null 2>&1
 check "fix is on" grep -qx "fix = $FC" "$GCONF"
 ghw unwatch "$FC" >/dev/null
 check "unwatch takes the clone out of fix as well" bash -c "! grep -q '^fix = ' '$GCONF' && ! grep -q '^watch = ' '$GCONF'"
-ghw watch "$FC" >/dev/null
+ghwp watch "$FC" >/dev/null
 check "and watching it again doesn't turn fixing back on" bash -c "! grep -q '^fix = ' '$GCONF'"
 printf 'y\n\n' | fixon on "$FC" >/dev/null 2>&1
 # The environments.
@@ -13380,7 +13481,8 @@ ghcs ic 7 "$(ghc 2026-11-17T09:00:00Z alice 'An old comment.')"
 gtick >/dev/null
 check "with comments off, a tick never asks for a pull request's comments" bash -c "! grep -q 'api --method GET' '$GX/fx/calls'"
 check "comments takes yes or no only" gexits 2 "$W" extensions set github comments maybe
-check "a session turns comments on" "$W" extensions set github comments yes
+refuse "a session doesn't turn comments on" "$W" extensions set github comments yes
+conf_put "$XDG_CONFIG_HOME/llm-wiki/github" comments yes
 gtick >/dev/null
 [ "$(ncount)" = 0 ] && ok "the first look at a pull request leaves no line: its old comments are not news" || bad "the first look at a pull request leaves no line: its old comments are not news" "$(cnote)"
 : > "$GX/fx/calls"
@@ -13673,6 +13775,8 @@ glfail() {
   } > "$GL/fx/trace-7001.txt"
 }
 glw() { WIKIS_DIR="$GLW" "$W" gitlab "$@"; }
+# glwp: the same, as a person at a terminal: a clone is added to watch by a person only.
+glwp() { WIKIS_DIR="$GLW" person "$W" gitlab "$@"; }
 gltick() { env LLM_WIKI_EVENTS=wait "$W" extensions tick; }
 glncount() { find "$GLST/notices" -maxdepth 1 -name '*.notice' 2>/dev/null | wc -l | tr -d ' '; }
 glexits() { local want="$1"; shift; "$@" >/dev/null 2>&1; [ "$?" -eq "$want" ]; }
@@ -13713,10 +13817,10 @@ out="$("$GLEXT" --wiki-ready 2>&1)"; code=$?
 [ "$code" = 0 ] && [ -z "$out" ] && ok "with glab and a host in its config file it is ready" || bad "with glab and a host in its config file it is ready" "exit $code: $out"
 check "--wiki-ready never ran glab" test ! -e "$GL/fx/calls"
 rm -f "$XDG_CONFIG_HOME/glab-cli/config.yml"
-expect "extensions add says at once that it isn't ready" "gitlab isn't set up yet: glab isn't signed in yet. Run: " "$W" extensions add gitlab
+expect "extensions add says at once that it isn't ready" "gitlab isn't set up yet: glab isn't signed in yet. Run: " person "$W" extensions add gitlab
 "$W" extensions remove gitlab >/dev/null 2>&1
 printf 'hosts:\n    gitlab.example.com:\n        api_protocol: https\n' > "$XDG_CONFIG_HOME/glab-cli/config.yml"
-expect "extensions add turns it on" "on: gitlab" "$W" extensions add gitlab
+expect "extensions add turns it on" "on: gitlab" person "$W" extensions add gitlab
 expect "and it runs" "Usage: " "$W" gitlab --help
 expect "extensions lists the event it runs on" "(runs on: tick)" "$W" extensions
 lacks "the list of extensions never names ci_common" "ci_common" "$W" extensions
@@ -13844,7 +13948,15 @@ check "there is no fix command: it is a word that is no command" glexits 2 glw f
 
 # watch and unwatch.
 expect "watch with no folder says how to look at a clone" "No folders are watched. Run: " glw watch --list
-out="$(cd "$GL/clone" && glw watch 2>&1)"
+# The tick reads a watched clone's pipelines with nobody watching, so a person adds one, at a
+# terminal: from an agent's shell, or with no terminal, it is refused and nothing is written.
+GLCONF0="$XDG_CONFIG_HOME/llm-wiki/gitlab"
+before="$(snap "$GLCONF0")"
+out="$(cd "$GL/clone" && env CLAUDECODE=1 WIKIS_DIR="$GLW" "$TTYRUN" "$W" gitlab watch </dev/null 2>&1)"; code=$?
+[ "$code" = 1 ] && case "$out" in *"error: watch has the tick read this clone's pipelines by itself, with nobody watching, so a person does it at a terminal, not an agent. Do: run this yourself in a terminal: wiki gitlab watch $GL/clone"*) true ;; *) false ;; esac && ok "watch from an agent's shell at a terminal is refused, with the command to type" || bad "watch from an agent's shell at a terminal is refused, with the command to type" "exit $code: $out"
+refuse "and with no terminal" glw watch "$GL/clone"
+check "and the settings file is as it was" test "$(snap "$GLCONF0")" = "$before"
+out="$(cd "$GL/clone" && glwp watch 2>&1)"
 case "$out" in "Watching $GL/clone."*"To look now: "*" gitlab check $GL/clone") ok "watch adds the current folder's clone, and says what that means" ;; *) bad "watch adds the current folder's clone, and says what that means" "$out" ;; esac
 check "and it is kept in the settings file" grep -qx "watch = $GL/clone" "$XDG_CONFIG_HOME/llm-wiki/gitlab"
 expect "watch --list prints it" "$GL/clone" glw watch --list
@@ -13867,7 +13979,7 @@ check "and the setting is gone from the file" bash -c "! grep -q '^watch' '$XDG_
 expect "a tick with no folder watched says so" "gitlab: ok" gltick
 check "and said so in its log" grep -q "No folder is watched" "$GLST/extensions/gitlab/tick.log"
 check "and asked GitLab nothing" test ! -s "$GL/fx/calls"
-glw watch "$GL/clone" >/dev/null
+glwp watch "$GL/clone" >/dev/null
 # A new failure: the tick leaves a notice, and the session hooks hand it over once.
 expect "a tick with a failing pipeline in a watched clone runs fine" "gitlab: ok" gltick
 check "and writes one notice" test "$(glncount)" = 1
@@ -13966,7 +14078,7 @@ gltick >/dev/null
 check "a failing pipeline that passes clears its notice" test "$(glncount)" = 0
 check "with remember off (the default) no note is saved" test "$(find "$GLW/gldemo/raw" -name '*ci-*' | wc -l | tr -d ' ')" = 0
 expect "remember is off unless turned on" "remember	no	default" "$GLEXT" --wiki-settings
-"$W" extensions set gitlab remember yes >/dev/null 2>&1
+conf_put "$XDG_CONFIG_HOME/llm-wiki/gitlab" remember yes
 plruns feat-x "$(plrow 1007 failed push abc1234def00)"
 glfail 1007
 gltick >/dev/null
@@ -14008,7 +14120,7 @@ plruns feat-x "$(plrow 1061 success push "$GLSHA")"
 gltick >/dev/null
 check "with remember = no a fixed failure leaves no note" test "$(ls "$GLW"/gldemo/raw | wc -l | tr -d ' ')" = "$before"
 check "and the log says it passes again" grep -q "pipeline (push) on feat-x passes again" "$GLST/extensions/gitlab/tick.log"
-"$W" extensions set gitlab remember yes >/dev/null 2>&1
+conf_put "$XDG_CONFIG_HOME/llm-wiki/gitlab" remember yes
 # With no wiki that covers the project, the note is skipped, and the log says so.
 rm -f "$GLSTATE"
 printf '{"id":43,"path_with_namespace":"acme/nowiki","default_branch":"main","web_url":"https://gitlab.com/acme/nowiki"}\n' > "$GL/fx/repo.json"
@@ -14107,15 +14219,34 @@ printf 'watch = %s\n' "$GL/clone" > "$XDG_CONFIG_HOME/llm-wiki/gitlab"
 
 # Settings, as a session sees and changes them.
 out="$("$GLEXT" --wiki-settings 2>&1)"
-check "--wiki-settings lists five settings, all of them set by a session" test "$(printf '%s\n' "$out" | wc -l | tr -d ' ')" = 5
-check "each with five tab-separated fields" bash -c "printf '%s\n' \"\$1\" | awk -F '\t' 'NF != 5 || \$5 != \"set\" { exit 1 }'" _ "$out"
-case "$out" in "watch	$GL/clone	file	"*"	set"$'\n'"remember	"*"	set"$'\n'"notice	yes	"*"	set"$'\n'"desktop	yes	"*"	set") ok "the settings are watch, remember, notice and desktop, with what they are and where from" ;; *) bad "the settings are watch, remember, notice and desktop, with what they are and where from" "$out" ;; esac
+check "--wiki-settings lists five settings" test "$(printf '%s\n' "$out" | wc -l | tr -d ' ')" = 5
+check "each with five tab-separated fields" bash -c "printf '%s\n' \"\$1\" | awk -F '\t' 'NF != 5 { exit 1 }'" _ "$out"
+case "$out" in "watch	$GL/clone	file	"*"	set"$'\n'"remember	no	"*"	terminal"$'\n'"notice	yes	"*"	set"$'\n'"desktop	yes	"*"	set"$'\n'"comments	no	"*"	terminal") ok "the settings are watch, notice and desktop, which a session sets, and remember and comments, which it only turns off" ;; *) bad "the settings are watch, notice and desktop, which a session sets, and remember and comments, which it only turns off" "$out" ;; esac
 GCF="$XDG_CONFIG_HOME/llm-wiki/gitlab"
 cp "$GCF" "$GL/gitlab.keep"
-check "--wiki-set sets remember" bash -c "'$GLEXT' --wiki-set remember yes >/dev/null && grep -qx 'remember = yes' '$GCF'"
+# remember and comments widen what the tick does with nobody watching, and watch says which clones
+# it looks at: a session turns the first two off and takes clones off, and the user does the rest,
+# in a terminal, as in wiki-github.
+for k in remember comments; do
+  check "--wiki-set never turns $k on" glexits 2 "$GLEXT" --wiki-set $k yes
+  check "nor does it in an agent's shell at a terminal, for $k" bash -c "env CLAUDECODE=1 '$TTYRUN' '$GLEXT' --wiki-set $k yes </dev/null >/dev/null 2>&1; [ \$? -eq 2 ]"
+  expect "the refusal for $k says the user turns it on in a terminal" "so a session never turns it on. The user turns it on in a terminal: wiki extensions setup gitlab. A session may turn it off: no" "$GLEXT" --wiki-set $k yes
+done
+check "and the file is as it was after each" cmp -s "$GCF" "$GL/gitlab.keep"
+expect "the settings say who turns remember on while it is off" "The user turns it on, in a terminal: " "$GLEXT" --wiki-settings
 check "and says so in a line" test "$("$GLEXT" --wiki-set remember no)" = "remember set in $GCF"
 check "a - clears a setting" bash -c "'$GLEXT' --wiki-set remember - >/dev/null && ! grep -q '^remember' '$GCF'"
-check "watch takes folders that exist, with ~ for home" bash -c "mkdir -p '$HOME/glw-folder' && '$GLEXT' --wiki-set watch '~/glw-folder, $GL/clone' >/dev/null && grep -qx 'watch = $HOME/glw-folder, $GL/clone' '$GCF'"
+printf 'remember = yes\ncomments = yes\n' >> "$GCF"
+check "while they are on, a session may turn them off" bash -c "'$GLEXT' --wiki-settings | grep -q '^comments	yes	file	.*A session may turn it off (no).*	set\$' && '$GLEXT' --wiki-set remember no >/dev/null && '$GLEXT' --wiki-set comments no >/dev/null && grep -qx 'remember = no' '$GCF' && grep -qx 'comments = no' '$GCF'"
+cp "$GL/gitlab.keep" "$GCF"
+mkdir -p "$HOME/glw-folder"
+check "--wiki-set watch adds no clone" glexits 2 "$GLEXT" --wiki-set watch "$HOME/glw-folder, $GL/clone"
+expect "and says the user adds one with gitlab watch" "isn't watched yet. The tick reads a watched clone's pipelines by itself" "$GLEXT" --wiki-set watch "$HOME/glw-folder, $GL/clone"
+check "and the file is as it was" cmp -s "$GCF" "$GL/gitlab.keep"
+printf 'watch = %s, %s\n' "$HOME/glw-folder" "$GL/clone" > "$GCF"
+check "it takes one off, with ~ for home, kept as the folder is on disk" bash -c "'$GLEXT' --wiki-set watch '~/glw-folder' >/dev/null && grep -qx \"watch = \$(python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' '$HOME/glw-folder')\" '$GCF'"
+printf 'watch = %s, %s\n' "$HOME/glw-folder" "$GL/clone" > "$GCF"
+check "an entry given as it is written in the list stays so" bash -c "'$GLEXT' --wiki-set watch '$GL/clone' >/dev/null && grep -qx 'watch = $GL/clone' '$GCF'"
 rm -rf "$HOME/glw-folder"
 cp "$GL/gitlab.keep" "$GCF"
 check "an unknown key exits 2" glexits 2 "$GLEXT" --wiki-set colour red
@@ -14132,7 +14263,7 @@ check "a control character in a value exits 2" glexits 2 "$GLEXT" --wiki-set rem
 check "and so does a line separator" glexits 2 "$GLEXT" --wiki-set watch "$(printf '%s\xe2\x80\xa8remember = yes' "$GL/clone")"
 check "a newline too" glexits 2 "$GLEXT" --wiki-set watch "$(printf '%s\nremember = yes' "$GL/clone")"
 check "and the file is as it was after each refusal" test "$(cat "$GCF")" = "$gbefore"
-expect "extensions set goes through it" "remember set in" "$W" extensions set gitlab remember yes
+expect "extensions set goes through it" "remember set in" "$W" extensions set gitlab remember no
 expect "extensions settings lists them" "notice" "$W" extensions settings gitlab
 "$W" extensions set gitlab remember - >/dev/null 2>&1
 
@@ -14475,7 +14606,7 @@ rm -rf "$GL/alone"
 # Comments on your merge requests. Off unless turned on; the line a session gets never holds what was written.
 rm -rf "$GLST/notices" "$GLSTATE"; rm -f "$GL/fx"/pipes-*.json "$GL/osa.log"
 git -C "$GL/clone" checkout -q feat-x 2>/dev/null || git -C "$GL/clone" checkout -q -b feat-x
-glw watch "$GL/clone" >/dev/null 2>&1
+glwp watch "$GL/clone" >/dev/null 2>&1
 # glnote <id> <user> <text> [extra json]: one comment of a merge request.
 glnote() { python3 -c 'import json, sys; d = {"id": int(sys.argv[1]), "system": False, "author": {"username": sys.argv[2]}, "created_at": "2026-11-17T14:02:00.000Z", "body": sys.argv[3]}; d.update(json.loads(sys.argv[4]) if len(sys.argv) > 4 else {}); print(json.dumps(d))' "$@"; }
 glnotes() { local n="$1" out="" x; shift; for x in "$@"; do out="${out:+$out,}$x"; done; printf '[%s]\n' "$out" > "$GL/fx/notes-$n.json"; }
@@ -14487,7 +14618,8 @@ glnotes 7 "$(glnote 100 alice 'An old comment.')"
 gltick >/dev/null
 check "with comments off, a tick never asks for a merge request's comments" bash -c "! grep -q '/notes' '$GL/fx/calls'"
 check "comments takes yes or no only" glexits 2 "$W" extensions set gitlab comments maybe
-check "a session turns comments on" "$W" extensions set gitlab comments yes
+refuse "a session doesn't turn comments on" "$W" extensions set gitlab comments yes
+conf_put "$XDG_CONFIG_HOME/llm-wiki/gitlab" comments yes
 gltick >/dev/null
 [ "$(glncount)" = 0 ] && ok "the first look at a merge request leaves no line: its old comments are not news" || bad "the first look at a merge request leaves no line: its old comments are not news" "$(cat "$GLST"/notices/*.notice 2>/dev/null)"
 : > "$GL/fx/calls"
@@ -14829,6 +14961,8 @@ jkfail() {
 }
 printf 'url = %s\nuser = smoke-user\ntoken_cmd = cat %s\n' "$JKURL" "$JK/token" > "$JKCF"
 jkw() { WIKIS_DIR="$JKW" "$W" jenkins "$@"; }
+# jkwp: the same, as a person at a terminal: a job is added to watch by a person only.
+jkwp() { WIKIS_DIR="$JKW" person "$W" jenkins "$@"; }
 jktick() { env LLM_WIKI_EVENTS=wait "$W" extensions tick; }
 jkncount() { find "$JKST/notices" -maxdepth 1 -name '*.notice' 2>/dev/null | wc -l | tr -d ' '; }
 jkexits() { local want="$1"; shift; "$@" >/dev/null 2>&1; [ "$?" -eq "$want" ]; }
@@ -14865,10 +14999,10 @@ out="$("$JKEXT" --wiki-ready 2>&1)"
 rm -f "$JKCF"
 out="$("$JKEXT" --wiki-ready 2>&1)"
 [ "$out" = "no Jenkins address yet" ] && ok "and with nothing set it names the address first" || bad "and with nothing set it names the address first" "$out"
-expect "extensions add says at once that it isn't ready" "jenkins isn't set up yet: no Jenkins address yet. Run: " "$W" extensions add jenkins
+expect "extensions add says at once that it isn't ready" "jenkins isn't set up yet: no Jenkins address yet. Run: " person "$W" extensions add jenkins
 "$W" extensions remove jenkins >/dev/null 2>&1
 printf 'url = %s\nuser = smoke-user\ntoken_cmd = cat %s\n' "$JKURL" "$JK/token" > "$JKCF"
-expect "extensions add turns it on" "on: jenkins" "$W" extensions add jenkins
+expect "extensions add turns it on" "on: jenkins" person "$W" extensions add jenkins
 expect "and it runs" "Usage: " "$W" jenkins --help
 expect "the help says it only reads, and starts no agent" "READS ONLY" "$W" jenkins --help
 expect "extensions lists the event it runs on" "(runs on: tick)" "$W" extensions
@@ -15005,7 +15139,7 @@ out="$(jkw check "$JK/jkdemo" 'Platform/grp%2Fsub%2Fapp' 2>&1)"; code=$?
 check "a job whose name holds %2F is asked for with the % encoded again: /job/Platform/job/grp%252Fsub%252Fapp" grep -q '^GET /job/Platform/job/grp%252Fsub%252Fapp/api/json' "$JK/requests.log"
 case "$out" in "== Platform/grp%2Fsub%2Fapp  (Jenkins)"*) ok "and check names it as it was given" ;; *) bad "and check names it as it was given" "exit $code: $out" ;; esac
 cp "$JKCF" "$JK/jenkins.enc"
-jkw watch "$JK/jkdemo" "$JKURL/job/Platform/job/grp%252Fsub%252Fapp/" >/dev/null 2>&1
+jkwp watch "$JK/jkdemo" "$JKURL/job/Platform/job/grp%252Fsub%252Fapp/" >/dev/null 2>&1
 check "its address from the browser is turned into that path" grep -q "=Platform/grp%2Fsub%2Fapp" "$JKCF"
 cp "$JK/jenkins.enc" "$JKCF"
 : > "$JK/requests.log"
@@ -15023,15 +15157,15 @@ git -C "$JK/patother" remote add origin https://elsewhere.example.com/grp/sub/ap
 git -C "$JK/patnofile" remote add origin git@gitlab.example.com:grp/sub/app.git
 : > "$JK/pat/Jenkinsfile"; : > "$JK/patother/Jenkinsfile"
 PATTOP="$(cd "$JK/pat" && pwd -P)"
-out="$(jkw watch "$JK/pat" 'Platform/grp%2Fsub%2Fapp' 2>&1)"
+out="$(jkwp watch "$JK/pat" 'Platform/grp%2Fsub%2Fapp' 2>&1)"
 case "$out" in *"This job is named after the clone's remote."*"wiki extensions set jenkins job_pattern 'Platform/{path}'"*) ok "a job watched by hand that is named after the remote's path suggests the pattern" ;; *) bad "a job watched by hand that is named after the remote's path suggests the pattern" "$out" ;; esac
 jkw unwatch "$JK/pat" >/dev/null 2>&1
-out="$(jkw watch "$JK/pat" 'Platform/grp/sub/app' 2>&1)"
+out="$(jkwp watch "$JK/pat" 'Platform/grp/sub/app' 2>&1)"
 case "$out" in *"job_pattern 'Platform/{folders}'"*) ok "one that is the path as folders suggests {folders}" ;; *) bad "one that is the path as folders suggests {folders}" "$out" ;; esac
 jkw unwatch "$JK/pat" >/dev/null 2>&1
-lacks "a job that isn't named after the remote suggests nothing" "job_pattern" jkw watch "$JK/pat" team/app
+lacks "a job that isn't named after the remote suggests nothing" "job_pattern" jkwp watch "$JK/pat" team/app
 jkw unwatch "$JK/pat" >/dev/null 2>&1
-check "watch with no job and no pattern is a usage error" jkexits 2 jkw watch "$JK/pat"
+check "watch with no job and no pattern is a usage error" jkexits 2 jkwp watch "$JK/pat"
 check "a pattern with no placeholder is refused: it would name one job for every clone" jkexits 2 "$W" extensions set jenkins job_pattern Platform/app
 check "so is one with .. in it" jkexits 2 "$W" extensions set jenkins job_pattern '../{path}'
 check "one with a placeholder there isn't" jkexits 2 "$W" extensions set jenkins job_pattern 'Platform/{branch}'
@@ -15039,28 +15173,28 @@ check "and one with a character no job path has" jkexits 2 "$W" extensions set j
 check "job_remote with a character no address has is refused" jkexits 2 "$W" extensions set jenkins job_remote 'gitlab.example.com/grp;x'
 check "a session sets the pattern" "$W" extensions set jenkins job_pattern 'Platform/{path}'
 check "and it is kept as written" grep -qx 'job_pattern = Platform/{path}' "$JKCF"
-lacks "with a pattern set, a job watched by hand suggests nothing more" "job_pattern" jkw watch "$JK/pat" team/app
+lacks "with a pattern set, a job watched by hand suggests nothing more" "job_pattern" jkwp watch "$JK/pat" team/app
 jkw unwatch "$JK/pat" >/dev/null 2>&1
 : > "$JK/requests.log"
 out="$(jkw check "$JK/pat" 2>&1)"
 case "$out" in "== Platform/grp%2Fsub%2Fapp  (Jenkins)"*) ok "check in an unwatched clone with a Jenkinsfile uses the job the pattern names" ;; *) bad "check in an unwatched clone with a Jenkinsfile uses the job the pattern names" "$out" ;; esac
 check "and asks Jenkins for exactly that job" grep -q '^GET /job/Platform/job/grp%252Fsub%252Fapp/api/json' "$JK/requests.log"
 check "a clone with no Jenkinsfile gets no job from the pattern" bash -c "! WIKIS_DIR='$JKW' '$W' jenkins check '$JK/patnofile' >/dev/null 2>&1"
-out="$(jkw watch "$JK/pat" 2>&1)"
+out="$(jkwp watch "$JK/pat" 2>&1)"
 case "$out" in "Watching $PATTOP for the Jenkins job Platform/grp%2Fsub%2Fapp."*) ok "watch with no job watches the one the pattern names" ;; *) bad "watch with no job watches the one the pattern names" "$out" ;; esac
 jkw unwatch "$JK/pat" >/dev/null 2>&1
 "$W" extensions set jenkins job_pattern 'ci/{folders}/{name}' >/dev/null 2>&1
-expect "{folders} and {name} are the path as folders and its last part" "for the Jenkins job ci/grp/sub/app/app." jkw watch "$JK/pat"
+expect "{folders} and {name} are the path as folders and its last part" "for the Jenkins job ci/grp/sub/app/app." jkwp watch "$JK/pat"
 jkw unwatch "$JK/pat" >/dev/null 2>&1
 "$W" extensions set jenkins job_pattern 'Platform/{path}' >/dev/null 2>&1
 # job_remote: which remotes the pattern is for.
 "$W" extensions set jenkins job_remote gitlab.example.com/grp >/dev/null 2>&1
-check "a remote under job_remote gets a job" jkw watch "$JK/pat"
+check "a remote under job_remote gets a job" jkwp watch "$JK/pat"
 jkw unwatch "$JK/pat" >/dev/null 2>&1
-out="$(jkw watch "$JK/patother" 2>&1)"; code=$?
+out="$(jkwp watch "$JK/patother" 2>&1)"; code=$?
 [ "$code" = 1 ] && case "$out" in *"names no job for"*"a remote under gitlab.example.com/grp. Do: name the job:"*) true ;; *) false ;; esac && ok "a remote on another host gets none, with what to do" || bad "a remote on another host gets none, with what to do" "exit $code: $out"
 "$W" extensions set jenkins job_remote gitlab.example.com/gr >/dev/null 2>&1
-check "job_remote is whole parts of the address: gr is not grp" bash -c "! WIKIS_DIR='$JKW' '$W' jenkins watch '$JK/pat' >/dev/null 2>&1"
+check "job_remote is whole parts of the address: gr is not grp" bash -c "! WIKIS_DIR='$JKW' '$TTYRUN' '$W' jenkins watch '$JK/pat' </dev/null >/dev/null 2>&1"
 "$W" extensions set jenkins job_remote - >/dev/null 2>&1
 # A remote can't put anything into a job's name but letters, digits and ._-
 for u in 'git@gitlab.example.com:grp/..%2f../app.git' 'https://gitlab.example.com/grp/a%2Fb.git' 'https://gitlab.example.com/grp/a b.git' 'https://gitlab.example.com/grp/../app.git' 'file:///tmp/x' 'git@gitlab.example.com:grp/a;b.git' "https://gitlab.example.com/grp/a?x=1"; do
@@ -15070,14 +15204,14 @@ for u in 'git@gitlab.example.com:grp/..%2f../app.git' 'https://gitlab.example.co
   [ "$code" != 0 ] && [ ! -s "$JK/requests.log" ] && ok "a remote of $u names no job, and nothing is asked of Jenkins" || bad "a remote of $u names no job, and nothing is asked of Jenkins" "exit $code: $(cat "$JK/requests.log")"
 done
 git -C "$JK/pat" remote set-url origin ssh://git@gitlab.example.com:2222/grp/sub/app.git
-expect "an ssh:// remote with a port is read the same way" "for the Jenkins job Platform/grp%2Fsub%2Fapp." jkw watch "$JK/pat"
+expect "an ssh:// remote with a port is read the same way" "for the Jenkins job Platform/grp%2Fsub%2Fapp." jkwp watch "$JK/pat"
 jkw unwatch "$JK/pat" >/dev/null 2>&1
 git -C "$JK/pat" remote set-url origin git@gitlab.example.com:grp/sub/app.git
 # job_auto: a session starting in such a clone is enough.
 check "with job_auto off, the clone isn't watched by being asked: exit 1" bash -c "'$JKEXT' --wiki-watches '$JK/pat'; [ \$? = 1 ]"
 check "and nothing was added" bash -c "! grep -q '^watch = .*pat=' '$JKCF'"
 check "job_auto takes yes or no only" jkexits 2 "$W" extensions set jenkins job_auto maybe
-"$W" extensions set jenkins job_auto yes >/dev/null 2>&1
+conf_put "$JKCF" job_auto yes
 # From a review of the extensions: a session starting in a clone while a watch typed elsewhere is changing the list
 # waits for it, and adds to what it wrote: neither is lost.
 cat > "$JK/hold.py" <<'PYH'
@@ -15109,7 +15243,7 @@ check "a clone the pattern doesn't fit still isn't watched: exit 1" bash -c "'$J
 out="$(jkw unwatch "$JK/pat" 2>&1)"
 case "$out" in *"and job_auto won't watch it again. wiki jenkins watch $PATTOP undoes that."*) ok "unwatch says job_auto won't watch it again, and how to undo that" ;; *) bad "unwatch says job_auto won't watch it again, and how to undo that" "$out" ;; esac
 check "so the next session doesn't put it back: exit 1" bash -c "'$JKEXT' --wiki-watches '$JK/pat'; [ \$? = 1 ]"
-jkw watch "$JK/pat" >/dev/null 2>&1
+jkwp watch "$JK/pat" >/dev/null 2>&1
 check "watching it by hand forgets that" bash -c "! grep -q '^job_skip = .*pat' '$JKCF'"
 # What the review found: a work tree of a clone taken off stays off, and taking off one job of two isn't for good.
 git -C "$JK/pat" -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m one
@@ -15117,22 +15251,22 @@ git -C "$JK/pat" worktree add -q "$JK/pattree" 2>/dev/null
 : > "$JK/pattree/Jenkinsfile"
 jkw unwatch "$JK/pat" >/dev/null 2>&1
 check "a work tree of a clone that unwatch took off isn't watched by a session starting in it" bash -c "'$JKEXT' --wiki-watches '$JK/pattree'; [ \$? = 1 ]"
-jkw watch "$JK/pat" >/dev/null 2>&1
-jkw watch "$JK/pat" team/app >/dev/null 2>&1
+jkwp watch "$JK/pat" >/dev/null 2>&1
+jkwp watch "$JK/pat" team/app >/dev/null 2>&1
 out="$(jkw unwatch "$JK/pat" team/app 2>&1)"
 case "$out" in *"job_auto won't watch it again"*) bad "taking off one job of two doesn't take the clone off for good" "$out" ;; *) ok "taking off one job of two doesn't take the clone off for good" ;; esac
 jkw unwatch "$JK/pat" >/dev/null 2>&1
-jkw watch "$JK/pat" team/app >/dev/null 2>&1
-jkw watch "$JK/pat" team/app >/dev/null 2>&1
+jkwp watch "$JK/pat" team/app >/dev/null 2>&1
+jkwp watch "$JK/pat" team/app >/dev/null 2>&1
 check "watching a clone that is already watched still forgets that it was taken off" bash -c "! grep -q '^job_skip = .*pat' '$JKCF'"
 check "a pattern with a % right before a placeholder is refused" jkexits 2 "$W" extensions set jenkins job_pattern '%2{name}'
 git -C "$JK/patother" remote set-url origin https://gitlab.example.com/grp/app..git
-check "a remote whose last part ends with a dot names no job" bash -c "! WIKIS_DIR='$JKW' '$W' jenkins watch '$JK/patother' >/dev/null 2>&1"
+check "a remote whose last part ends with a dot names no job" bash -c "! WIKIS_DIR='$JKW' '$TTYRUN' '$W' jenkins watch '$JK/patother' </dev/null >/dev/null 2>&1"
 printf 'job_pattern = Platform/app\n' >> "$JKCF"
 sed -i.bak '/^job_pattern = Platform\/{path}$/d' "$JKCF"
-out="$(jkw watch "$JK/patnofile" 2>&1)"
+out="$(jkwp watch "$JK/patnofile" 2>&1)"
 case "$out" in *"job_pattern in $JKCF has none of {path}, {folders} and {name}"*"Do: set it again"*) ok "a pattern in the file that isn't one is named as the trouble, not the clone" ;; *) bad "a pattern in the file that isn't one is named as the trouble, not the clone" "$out" ;; esac
-"$W" extensions set jenkins job_pattern 'Platform/{path}' >/dev/null 2>&1
+conf_put "$JKCF" job_pattern 'Platform/{path}'
 expect "config shows the pattern" "pattern   Platform/{path}, watched as sessions start (job_auto)" jkw config
 out="$("$W" extensions settings jenkins 2>&1)"
 case "$out" in *job_pattern*"Platform/{path}"*job_remote*job_auto*yes*) ok "the three settings are listed for a session" ;; *) bad "the three settings are listed for a session" "$out" ;; esac
@@ -15236,9 +15370,9 @@ check "with three arguments exits 2" jkexits 2 jkw check "$JK/jkdemo" team/app e
 check "with a folder that isn't there exits 2" jkexits 2 jkw check "$JK/nowhere" team/app
 expect "and says what it was given isn't a command or a folder" "nowhere isn't a command or a folder" jkw check "$JK/nowhere" team/app
 check "a word that is no command exits 2" jkexits 2 jkw frobnicate
-check "watch with an option it doesn't know exits 2" jkexits 2 jkw watch --bogus
-check "watch with no job exits 2" jkexits 2 jkw watch "$JK/jkdemo"
-expect "and says what it takes" "wiki jenkins watch ~/dev/app team/app" jkw watch "$JK/jkdemo"
+check "watch with an option it doesn't know exits 2" jkexits 2 jkwp watch --bogus
+check "watch with no job exits 2" jkexits 2 jkwp watch "$JK/jkdemo"
+expect "and says what it takes" "wiki jenkins watch ~/dev/app team/app" jkwp watch "$JK/jkdemo"
 check "config with an argument exits 2" jkexits 2 jkw config extra
 check "and a call that wasn't a call of the contract's exits 2" jkexits 2 "$JKEXT" --wiki-set watch
 check "there is no fix command: it is a word that is no command" jkexits 2 jkw fix on
@@ -15246,26 +15380,33 @@ check "there is no fix command: it is a word that is no command" jkexits 2 jkw f
 # watch and unwatch.
 printf 'url = %s\nuser = smoke-user\ntoken_cmd = cat %s\n' "$JKURL" "$JK/token" > "$JKCF"
 expect "watch --list with nothing says how to watch one" "No folders are watched. Run: " jkw watch --list
-out="$(jkw watch "$JK/jkdemo" team/app 2>&1)"
+# The tick reads a watched job's builds with nobody watching, so a person adds one, at a terminal:
+# from an agent's shell, or with no terminal, it is refused and nothing is written.
+before="$(snap "$JKCF")"
+out="$(env CLAUDECODE=1 WIKIS_DIR="$JKW" "$TTYRUN" "$W" jenkins watch "$JK/jkdemo" team/app </dev/null 2>&1)"; code=$?
+[ "$code" = 1 ] && case "$out" in *"error: watch has the tick read this job's builds by itself, with nobody watching, so a person does it at a terminal, not an agent. Do: run this yourself in a terminal: wiki jenkins watch $JK/jkdemo team/app"*) true ;; *) false ;; esac && ok "watch from an agent's shell at a terminal is refused, with the command to type" || bad "watch from an agent's shell at a terminal is refused, with the command to type" "exit $code: $out"
+refuse "and with no terminal" jkw watch "$JK/jkdemo" team/app
+check "and the settings file is as it was" test "$(snap "$JKCF")" = "$before"
+out="$(jkwp watch "$JK/jkdemo" team/app 2>&1)"
 case "$out" in "Watching $JK/jkdemo for the Jenkins job team/app."*"To look now: "*" jenkins check $JK/jkdemo") ok "watch names the clone and the job, and says what that means" ;; *) bad "watch names the clone and the job, and says what that means" "$out" ;; esac
 check "and keeps them as folder=job in the settings file" grep -qx "watch = $JK/jkdemo=team/app" "$JKCF"
 expect "watch --list prints both" "$JK/jkdemo  team/app" jkw watch --list
-expect "watching it again says so" "is already watched, for team/app" jkw watch "$JK/jkdemo" team/app
+expect "watching it again says so" "is already watched, for team/app" jkwp watch "$JK/jkdemo" team/app
 check "and adds nothing" test "$(grep -c '^watch' "$JKCF")" = 1
 mkdir -p "$JK/jkdemo/sub" "$JK/plain"
-expect "a folder inside a clone watches the clone" "is already watched" jkw watch "$JK/jkdemo/sub" team/app
-refuse "a folder that isn't in a clone can't be watched" jkw watch "$JK/plain" team/app
-expect "and the error says what to do" "Do: run this in a clone, or name one" jkw watch "$JK/plain" team/app
-expect "the job's own address on the Jenkins that is set is turned into its path" "for the Jenkins job my team/app" jkw watch "$JK/jkdemo" "$JKURL/job/my%20team/job/app/"
+expect "a folder inside a clone watches the clone" "is already watched" jkwp watch "$JK/jkdemo/sub" team/app
+refuse "a folder that isn't in a clone can't be watched" jkwp watch "$JK/plain" team/app
+expect "and the error says what to do" "Do: run this in a clone, or name one" jkwp watch "$JK/plain" team/app
+expect "the job's own address on the Jenkins that is set is turned into its path" "for the Jenkins job my team/app" jkwp watch "$JK/jkdemo" "$JKURL/job/my%20team/job/app/"
 check "stored as the path" grep -q "$JK/jkdemo=my team/app" "$JKCF"
 expect "a second job for a clone is kept as well" "$JK/jkdemo  my team/app" jkw watch --list
-check "an address on another Jenkins is refused with exit 2" jkexits 2 jkw watch "$JK/jkdemo" "$JKOTHER/job/x/"
-check "so is an address that isn't a job's" jkexits 2 jkw watch "$JK/jkdemo" "$JKURL/job/team/job/app/12/console"
-check "and a job path with .. in it" jkexits 2 jkw watch "$JK/jkdemo" "../etc"
+check "an address on another Jenkins is refused with exit 2" jkexits 2 jkwp watch "$JK/jkdemo" "$JKOTHER/job/x/"
+check "so is an address that isn't a job's" jkexits 2 jkwp watch "$JK/jkdemo" "$JKURL/job/team/job/app/12/console"
+check "and a job path with .. in it" jkexits 2 jkwp watch "$JK/jkdemo" "../etc"
 expect "unwatch with a job takes that one off" "No longer watching $JK/jkdemo." jkw unwatch "$JK/jkdemo" "my team/app"
 check "and only that one" bash -c "grep -qx 'watch = $JK/jkdemo=team/app' '$JKCF'"
 # From a review of the extensions: unwatch takes a job's own address, as watch does.
-jkw watch "$JK/jkdemo" "my team/app" >/dev/null 2>&1
+jkwp watch "$JK/jkdemo" "my team/app" >/dev/null 2>&1
 expect "unwatch takes the job's own address too, as watch does" "No longer watching $JK/jkdemo." jkw unwatch "$JK/jkdemo" "$JKURL/job/my%20team/job/app/"
 check "and takes that job off, and only that one" bash -c "! grep -q 'my team/app' '$JKCF' && grep -qx 'watch = $JK/jkdemo=team/app' '$JKCF'"
 expect "config says what is set" "watch     $JK/jkdemo=team/app" jkw config
@@ -15282,7 +15423,7 @@ check "and the setting is gone from the file" bash -c "! grep -q '^watch' '$JKCF
 expect "a tick with no folder watched says so" "jenkins: ok" jktick
 check "and said so in its log" grep -q "No folder is watched" "$JKST/extensions/jenkins/tick.log"
 check "and asked Jenkins nothing" test ! -s "$JK/requests.log"
-jkw watch "$JK/jkdemo" team/app >/dev/null
+jkwp watch "$JK/jkdemo" team/app >/dev/null
 jkplain 12 FAILURE abc1234def00
 jkfail 12
 # A new failure: the tick leaves a notice, and the session hooks hand it over once.
@@ -15374,7 +15515,7 @@ jktick >/dev/null
 check "a failing build that passes clears its notice" test "$(jkncount)" = 0
 check "with remember off (the default) no note is saved" test "$(find "$JKW/jkdemo/raw" -name '*ci-*' | wc -l | tr -d ' ')" = 0
 expect "remember is off unless turned on" "remember	no	default" "$JKEXT" --wiki-settings
-"$W" extensions set jenkins remember yes >/dev/null 2>&1
+conf_put "$JKCF" remember yes
 jkplain 32 FAILURE abc1234def00
 jkfail 32
 jktick >/dev/null
@@ -15478,14 +15619,14 @@ rm -f "$JKST/notices"/*
 
 # A job on a multibranch project is watched too, and a notice is for the branch.
 jkw unwatch "$JK/jkdemo" >/dev/null
-jkw watch "$JK/jkdemo" shop/web >/dev/null
+jkwp watch "$JK/jkdemo" shop/web >/dev/null
 rm -f "$JKSTATE"
 jktick >/dev/null
 GN2="$(ls "$JKST/notices"/*.notice | head -n 1)"
 check "a failure of the clone's branch on a multibranch job leaves a notice for that branch" test "$(sed -n 2p "$GN2")" = feat-x
 case "$(sed -n 3p "$GN2")" in "CI failed on feat-x: \"shop/web #8 (failure) / "*) ok "and its line names the branch and the build" ;; *) bad "and its line names the branch and the build" "$(sed -n 3p "$GN2")" ;; esac
 jkw unwatch "$JK/jkdemo" >/dev/null
-jkw watch "$JK/jkdemo" team/app >/dev/null
+jkwp watch "$JK/jkdemo" team/app >/dev/null
 rm -f "$JKST/notices"/* "$JKSTATE"
 
 # Jenkins out of reach during an event is for later: stopped for real.
@@ -15657,7 +15798,7 @@ rm -f "$JK/fx/job__team__job__app__12__consoleText.huge"
 jkfail 12
 
 # The token: never printed, logged, stored or put in an error.
-jkw watch "$JK/jkdemo" team/app >/dev/null 2>&1
+jkwp watch "$JK/jkdemo" team/app >/dev/null 2>&1
 : > "$JK/all.out"
 {
   jkw check "$JK/jkdemo" team/app
@@ -15690,7 +15831,7 @@ rm -f "$MARK"
 raw_out="$(env JENKINS_API_TOKEN="$JKFAKE" WIKIS_DIR="$JKW" "$JKEXT" --wiki-settings 2>&1)"
 settings_out="$("$W" extensions settings jenkins 2>&1)"
 guide_out="$(env JENKINS_API_TOKEN="$JKFAKE" "$W" setup --guide 2>&1)"
-"$JKEXT" --wiki-set remember yes >/dev/null 2>&1
+"$JKEXT" --wiki-set remember no >/dev/null 2>&1
 "$JKEXT" --wiki-ready >/dev/null 2>&1
 [ ! -e "$MARK" ] && ok "settings, the guide, --wiki-set and --wiki-ready never run token_cmd" || bad "settings, the guide, --wiki-set and --wiki-ready never run token_cmd"
 case "$raw_out$settings_out$guide_out" in *"$JKFAKE"*) bad "and print no token value, even with JENKINS_API_TOKEN set" "$raw_out" ;; *) ok "and print no token value, even with JENKINS_API_TOKEN set" ;; esac
@@ -15730,13 +15871,49 @@ check "a value that would start a comment is refused" jkexits 2 jkset user 'me #
 check "a watch entry needs folder=job" jkexits 2 jkset watch "$JK/jkdemo"
 check "a watch entry with a job path that isn't one is refused" jkexits 2 jkset watch "$JK/jkdemo=../x"
 check "and one for a folder that isn't there" jkexits 2 jkset watch "$JK/nowhere=team/app"
-check "a valid watch entry is written" bash -c "'$JKEXT' --wiki-set watch '$JK/jkdemo=team/app' >/dev/null && grep -qx 'watch = $JK/jkdemo=team/app' '$JKCF'"
+# The tick reads a watched job's builds with nobody watching: a session takes entries off, and
+# adds none, as in wiki-github.
+jkbefore="$(cat "$JKCF")"
+check "a valid watch entry that isn't watched yet is refused: exit 2" jkexits 2 jkset watch "$JK/jkdemo=team/app"
+expect "and says the user adds one with jenkins watch" "isn't watched yet. The tick reads a watched job's builds by itself" jkset watch "$JK/jkdemo=team/app"
+check "and nothing is written" test "$(cat "$JKCF")" = "$jkbefore"
+printf 'watch = %s, %s\n' "$JK/jkdemo=team/app" "$JK/jkdemo=team/other" >> "$JKCF"
+check "a session takes one off, and the rest is written" bash -c "'$JKEXT' --wiki-set watch '$JK/jkdemo=team/app' >/dev/null && grep -qx 'watch = $JK/jkdemo=team/app' '$JKCF'"
 jkbefore="$(cat "$JKCF")"
 check "a control character in a value exits 2" jkexits 2 jkset user "$(printf 'me\001')"
 check "and so does a line separator" jkexits 2 jkset user "$(printf 'me\xe2\x80\xa8x')"
 check "and a newline" jkexits 2 jkset user "$(printf 'me\nx')"
 check "and the file is as it was after each refusal" test "$(cat "$JKCF")" = "$jkbefore"
-expect "extensions set goes through it" "remember set in" "$W" extensions set jenkins remember yes
+expect "extensions set goes through it" "remember set in" "$W" extensions set jenkins remember no
+for k in remember job_auto; do
+  before="$(cat "$JKCF")"
+  check "--wiki-set never turns $k on: exit 2" jkexits 2 jkset $k yes
+  check "nor does it in an agent's shell at a terminal, for $k" bash -c "env CLAUDECODE=1 WIKIS_DIR='$JKW' '$TTYRUN' '$JKEXT' --wiki-set $k yes </dev/null >/dev/null 2>&1; [ \$? -eq 2 ]"
+  expect "the refusal for $k says the user turns it on in a terminal" "so a session never turns it on. The user turns it on in a terminal: wiki extensions setup jenkins. A session may turn it off: no" jkset $k yes
+  check "and nothing is written for $k" test "$(cat "$JKCF")" = "$before"
+done
+# While job_auto is on, what it reaches is the user's: a session may clear job_pattern, which stops
+# it, and turn job_auto off, and nothing else.
+conf_put "$JKCF" job_pattern 'Platform/{path}'
+conf_put "$JKCF" job_auto yes
+before="$(cat "$JKCF")"
+check "with job_auto on, a session doesn't change job_pattern: exit 2" jkexits 2 jkset job_pattern 'Other/{path}'
+expect "and says the user does, in a terminal" "job_pattern decides which clones job_auto watches with nobody asking, and job_auto is on, so a session doesn't change it. The user turns job_auto off" jkset job_pattern 'Other/{path}'
+check "nor job_remote, set or cleared" bash -c "env WIKIS_DIR='$JKW' '$JKEXT' --wiki-set job_remote gitlab.example.com >/dev/null 2>&1; [ \$? -eq 2 ] && env WIKIS_DIR='$JKW' '$JKEXT' --wiki-set job_remote - >/dev/null 2>&1; [ \$? -eq 2 ]"
+check "and nothing is written" test "$(cat "$JKCF")" = "$before"
+check "the settings say so: job_remote is marked terminal while job_auto is on" bash -c "'$JKEXT' --wiki-settings | awk -F '\t' '\$1 == \"job_remote\" { exit !(\$5 == \"terminal\") }'"
+check "a session clears job_pattern, which stops job_auto" bash -c "'$JKEXT' --wiki-set job_pattern - >/dev/null && ! grep -q '^job_pattern' '$JKCF'"
+conf_put "$JKCF" job_pattern 'Platform/{path}'
+check "and turns job_auto off" bash -c "'$JKEXT' --wiki-set job_auto no >/dev/null && grep -qx 'job_auto = no' '$JKCF'"
+check "after which it sets job_pattern again" bash -c "'$JKEXT' --wiki-set job_pattern 'Other/{path}' >/dev/null && grep -qx 'job_pattern = Other/{path}' '$JKCF'"
+# Turning job_auto on is the person's answer in the setup, asked whenever there is a pattern.
+out="$(cd "$T" && printf '\n\n\n\n\n\n\n\n\n\n' | env WIKIS_DIR="$JKW" "$TTYRUN" "$W" extensions setup jenkins 2>&1)"
+case "$out" in *"Watch a clone job_pattern (Other/{path}) fits when a session starts in it, without asking each time? [y/N]"*) ok "with a pattern, the setup asks whether to watch such a clone as a session starts" ;; *) bad "with a pattern, the setup asks whether to watch such a clone as a session starts" "$out" ;; esac
+check "and Enter keeps job_auto off" bash -c "! grep -qx 'job_auto = yes' '$JKCF'"
+conf_put "$JKCF" job_auto yes
+out="$(cd "$T" && printf '\n\n\n\n\n\n\n\n\n\n' | env WIKIS_DIR="$JKW" "$TTYRUN" "$W" extensions setup jenkins 2>&1)"
+case "$out" in *"without asking each time? [Y/n]"*) ok "and asked again, it offers to keep it on" ;; *) bad "and asked again, it offers to keep it on" "$out" ;; esac
+check "and Enter keeps it on" grep -qx 'job_auto = yes' "$JKCF"
 "$W" extensions set jenkins remember - >/dev/null 2>&1
 
 # Sign-in settings are never a session's, whatever they hold: set, change or clear is refused, with nothing written.
@@ -16069,6 +16246,8 @@ WIKIS_DIR="$EW" "$W" new edemo >/dev/null 2>&1
 # The name of a sync run's files for edemo: no collection names $EW, so its real path tells it apart.
 EK="sync-edemo@dir-$(cd "$EW" && pwd -P | cksum | cut -d ' ' -f 1)"
 ew() { WIKIS_DIR="$EW" LLM_WIKI_EVENTS=wait "$W" "$@"; }
+# ewp: the same, as a person at a terminal, who alone sets a shorter time between ticks.
+ewp() { WIKIS_DIR="$EW" LLM_WIKI_EVENTS=wait person "$W" "$@"; }
 ew sync edemo -m "start" >/dev/null 2>&1
 cat > "$XD/wiki-rec" <<EXT
 #!/bin/sh
@@ -16120,17 +16299,17 @@ expect "extensions tick runs it now" "rec: ok" ew extensions tick
 check "whatever the interval" test "$(grep -c . "$REC/log")" = 2
 # How often the tick comes is a setting: one for all extensions, and one of its own for any.
 expect "the tick comes every 24 hours unless set" "tick: every 24h" ew extensions every
-expect "extensions every sets it, as a length of time" "tick: every 4h" ew extensions every 4h
-expect "in days" "tick: every 2d" ew extensions every 2d
-expect "or weeks" "tick: every 3w" ew extensions every 3w
-expect "or minutes" "tick: every 90m" ew extensions every 90m
-refuse "it wants a number and a unit" ew extensions every soon
-expect "and says so for a bare number" "such as 4h or 2d" ew extensions every 4
-refuse "which fails" ew extensions every 4
-refuse "no less than five minutes" ew extensions every 2m
-refuse "and no more than a year" ew extensions every 99w
+expect "extensions every sets it, as a length of time" "tick: every 4h" ewp extensions every 4h
+expect "in days" "tick: every 2d" ewp extensions every 2d
+expect "or weeks" "tick: every 3w" ewp extensions every 3w
+expect "or minutes" "tick: every 90m" ewp extensions every 90m
+refuse "it wants a number and a unit" ewp extensions every soon
+expect "and says so for a bare number" "such as 4h or 2d" ewp extensions every 4
+refuse "which fails" ewp extensions every 4
+refuse "no less than five minutes" ewp extensions every 2m
+refuse "and no more than a year" ewp extensions every 99w
 expect "a refused value changes nothing" "tick: every 90m" ew extensions every
-ew extensions every 4h >/dev/null
+ewp extensions every 4h >/dev/null
 age() { python3 -c "import os, sys, time; t = time.time() - float(sys.argv[2]) * 3600; os.utime(sys.argv[1], (t, t))" "$XS/rec/tick.stamp" "$1"; }
 age 3
 ew start >/dev/null 2>&1
@@ -16138,34 +16317,34 @@ check "at every 4h, a tick 3 hours old isn't due" test "$(grep -c . "$REC/log")"
 age 5
 ew start >/dev/null 2>&1
 check "and one 5 hours old is" test "$(grep -c . "$REC/log")" = 3
-ew extensions every 24h >/dev/null
+ewp extensions every 24h >/dev/null
 age 5
 ew start >/dev/null 2>&1
 check "back at every 24h, it isn't" test "$(grep -c . "$REC/log")" = 3
 # One extension's own interval wins over the one for all.
-expect "an extension can have an interval of its own" "rec: every 1h" ew extensions every rec 1h
+expect "an extension can have an interval of its own" "rec: every 1h" ewp extensions every rec 1h
 age 2
 ew start >/dev/null 2>&1
 check "and it wins: at 1h, a tick 2 hours old is due though the rest wait 24h" test "$(grep -c . "$REC/log")" = 4
-out="$(ew extensions every 2>&1)"
+out="$(ewp extensions every 2>&1)"
 case "$out" in *"tick: every 24h"*"rec: every 1h"*) ok "extensions every lists the one for all and each of its own" ;; *) bad "extensions every lists the one for all and each of its own" "$out" ;; esac
-expect "and one extension's on request" "rec: every 1h" ew extensions every rec
+expect "and one extension's on request" "rec: every 1h" ewp extensions every rec
 expect "setup --list shows both" "every 24h; rec 1h" bash -c "WIKIS_DIR='$EW' '$W' setup --list | grep '^extensions'"
 expect "and so does the list of extensions" "every 24h; rec 1h" ew extensions
-ew extensions every 2d >/dev/null
-expect "changing the one for all leaves an extension's own alone" "rec: every 1h" ew extensions every rec
-ew extensions every 24h >/dev/null
-expect "default gives an extension back the one for all" "rec: every 24h, the same as the rest" ew extensions every rec default
+ewp extensions every 2d >/dev/null
+expect "changing the one for all leaves an extension's own alone" "rec: every 1h" ewp extensions every rec
+ewp extensions every 24h >/dev/null
+expect "default gives an extension back the one for all" "rec: every 24h, the same as the rest" ewp extensions every rec default
 age 2
 ew start >/dev/null 2>&1
 check "and then a tick 2 hours old isn't due" test "$(grep -c . "$REC/log")" = 4
-refuse "an interval needs an extension that is on" ew extensions every nosuch 4h
-refuse "and a length of time it can read" ew extensions every rec often
+refuse "an interval needs an extension that is on" ewp extensions every nosuch 4h
+refuse "and a length of time it can read" ewp extensions every rec often
 out="$(printf 'n\nn\nn\nn\nn\n6h\n' | WIKIS_DIR="$EW" tty_run "$W" setup extensions 2>&1)"
 case "$out" in *"Time between runs"*"tick: every 6h"*) ok "setup asks how often, and keeps the answer" ;; *) bad "setup asks how often, and keeps the answer" "$out" ;; esac
 out="$(printf 'n\nn\nn\nn\nn\nsoon\n' | WIKIS_DIR="$EW" tty_run "$W" setup extensions 2>&1)"
 case "$out" in *"isn't a length of time"*"tick: every 6h"*) ok "an answer that isn't a length of time changes nothing" ;; *) bad "an answer that isn't a length of time changes nothing" "$out" ;; esac
-ew extensions every 24h >/dev/null
+ewp extensions every 24h >/dev/null
 expect "completion offers every" "every" "$W" __complete 2 extensions ""
 expect "and the extensions that are on, after it" "rec" "$W" __complete 3 extensions every ""
 # How a run ends.
@@ -16535,9 +16714,9 @@ expect "naming it" "extensions every stk 10m" sx extensions schedule on
 check "installing again leaves one job" bash -c "[ \$(ls '$HOME/Library/LaunchAgents' | wc -l) -eq 1 ]"
 check "after taking the old one away first" bash -c "grep -c '^bootout gui/$(id -u)/io.github.llm-wiki.tick' '$SXB/launchctl.calls' | grep -qv '^0'"
 check "and loading the new one" bash -c "[ \$(grep -c '^bootstrap ' '$SXB/launchctl.calls') -ge 2 ]"
-"$W" extensions every stk 10m >/dev/null
+person "$W" extensions every stk 10m >/dev/null
 lacks "an extension that checks every 10 minutes gets no hint" "To check sooner" sx extensions schedule on
-"$W" extensions every stk default >/dev/null
+person "$W" extensions every stk default >/dev/null
 # A value with markup in it is escaped, never written as it is.
 out="$(env LLM_WIKI_TEST_OS=darwin WIKIS_DIR="$SXSYS/w&<x>\"y'z" "$TTYRUN" "$W" extensions schedule on </dev/null 2>&1)"
 check "a collection path with markup characters still gives a plist that parses" plist_has 'assert d["EnvironmentVariables"]["WIKIS_DIR"] == sys.argv[3]' "$SXSYS/w&<x>\"y'z"
@@ -16940,7 +17119,11 @@ env LLM_WIKI_TEST_OS=darwin XDG_CONFIG_HOME="$SX/cfg-yes" "$TTYRUN" "$W" extensi
 lacks "it is not asked when a schedule is already on" "Check in the background" bash -c "printf 'n\ny\nn\n\n' | env LLM_WIKI_TEST_OS=darwin XDG_CONFIG_HOME='$SX/cfg-yes' '$TTYRUN' '$W' setup extensions 2>&1"
 sx extensions schedule off >/dev/null 2>&1
 reset_calls
-lacks "nor in an agent's shell at a terminal" "Check in the background" bash -c "printf 'n\ny\ny\nn\n\n' | env CLAUDECODE=1 LLM_WIKI_TEST_OS=darwin XDG_CONFIG_HOME='$SX/cfg-agent' '$TTYRUN' '$W' setup extensions 2>&1"
+# Nor in an agent's shell at a terminal: its answers turn on work that runs with nobody watching, so
+# setup isn't answered from one at all, and says what the user types instead.
+out="$(printf 'n\ny\ny\nn\n\n' | env CLAUDECODE=1 LLM_WIKI_TEST_OS=darwin XDG_CONFIG_HOME="$SX/cfg-agent" "$TTYRUN" "$W" setup extensions 2>&1)"; code=$?
+[ "$code" = 1 ] && case "$out" in *"Check in the background"*) false ;; *"error: setup's answers turn on work that runs with nobody watching, so a person answers them at a terminal, not an agent. Do: run this yourself in a terminal: "*" setup extensions."*) true ;; *) false ;; esac && ok "nor in an agent's shell at a terminal: setup is refused there, with the command to type" || bad "nor in an agent's shell at a terminal: setup is refused there, with the command to type" "exit $code: $out"
+check "and it wrote no settings" test ! -e "$SX/cfg-agent/llm-wiki"
 check "and nothing was installed from there" test ! -e "$PLIST" -a -z "$(calls launchctl)"
 
 # tick --due: only what is due, in the foreground, and nothing said when nothing was.
@@ -16961,14 +17144,14 @@ check "23 hours on, at the default 24h, still nothing" test "$(grep -c tick "$SX
 old 25
 expect "25 hours on, it is due" "stk: ok" "$W" extensions tick --due
 check "and ran" test "$(grep -c tick "$SX/stk.log")" = 2
-"$W" extensions every stk 2h >/dev/null
+person "$W" extensions every stk 2h >/dev/null
 old 1
 "$W" extensions tick --due >/dev/null 2>&1
 check "with an interval of 2h of its own, a tick an hour old is not due" test "$(grep -c tick "$SX/stk.log")" = 2
 old 3
 "$W" extensions tick --due >/dev/null 2>&1
 check "and one 3 hours old is" test "$(grep -c tick "$SX/stk.log")" = 3
-"$W" extensions every stk default >/dev/null
+person "$W" extensions every stk default >/dev/null
 # A run that fails: exit 1, and status says why.
 echo 3 > "$SX/stk.exit"
 old 25
@@ -17099,7 +17282,7 @@ mkdir -p "$OX/repo/.github/workflows"
 oxage() { find "$OXO" -type f -exec touch -t 202001010000 {} +; }
 out="$("$W" __offer "$OX/repo" 2>&1)"
 case "$out" in *"This repository has Jenkinsfile in it, and the jenkins extension is off (Say what failed in a Jenkins job and why, and note in the wiki when it is fixed). Offer it."*) ok "a clone with a Jenkinsfile gets the Jenkins extension offered, with what it does" ;; *) bad "a clone with a Jenkinsfile gets the Jenkins extension offered, with what it does" "$out" ;; esac
-case "$out" in *"On a yes: run wiki extensions add jenkins, then walk them through wiki setup --guide jenkins. On a no: run wiki extensions offer jenkins no, or never for every repository."*) ok "the line says what to run on a yes and on a no" ;; *) bad "the line says what to run on a yes and on a no" "$out" ;; esac
+case "$out" in *"It runs by itself once it is on, so on a yes they turn it on in a terminal: wiki extensions add jenkins, then wiki extensions setup jenkins. On a no: run wiki extensions offer jenkins no, or never for every repository."*) ok "the line says what to run on a yes and on a no: on a yes the user turns it on, in a terminal, as it runs by itself" ;; *) bad "the line says what to run on a yes and on a no: on a yes the user turns it on, in a terminal, as it runs by itself" "$out" ;; esac
 case "$out" in *"This repository has a remote on gitlab, and the gitlab extension is off"*) ok "a clone whose remote is on GitLab gets the GitLab extension offered" ;; *) bad "a clone whose remote is on GitLab gets the GitLab extension offered" "$out" ;; esac
 case "$out" in *github*) bad "workflows in a clone that isn't on GitHub don't offer the GitHub extension" "$out" ;; *) ok "workflows in a clone that isn't on GitHub don't offer the GitHub extension" ;; esac
 [ "$(printf '%s\n' "$out" | grep -c .)" = 2 ] && ok "one line for each extension, and nothing else" || bad "one line for each extension, and nothing else" "$out"
@@ -17130,20 +17313,28 @@ expect "a no is for one repository: another one with a Jenkinsfile still gets th
 # A yes: agents reach for it beside no, so it is an answer too.
 "$W" extensions remove jenkins >/dev/null 2>&1
 yesbefore="$(for f in "$OXO"/jenkins.*; do [ -e "$f" ] && printf '%s %s\n' "${f##*/}" "$(cat "$f")"; done)"
-out="$("$W" extensions offer jenkins yes "$OX/other" 2>&1)"; code=$?
+# jenkins runs by itself once it is on, so a yes is a person's, at a terminal, as extensions add is:
+# from an agent's shell, at a terminal or not, it is refused with the command to type, and nothing changes.
+cp "$XDG_CONFIG_HOME/llm-wiki/extensions-on" "$OX/on.keep" 2>/dev/null || : > "$OX/on.keep"
+out="$(env CLAUDECODE=1 "$TTYRUN" "$W" extensions offer jenkins yes "$OX/other" </dev/null 2>&1)"; code=$?
+[ "$code" = 1 ] && case "$out" in *"turning jenkins on has it run by itself, with nobody watching, so a person does it at a terminal, not an agent. Do: run this yourself in a terminal: wiki extensions add jenkins"*) true ;; *) false ;; esac && ok "offer <name> yes from an agent's shell, for one that runs by itself, is refused with the command to type" || bad "offer <name> yes from an agent's shell, for one that runs by itself, is refused with the command to type" "exit $code: $out"
+refuse "and with no terminal, as cron would run it" "$W" extensions offer jenkins yes "$OX/other"
+check "and the list of extensions that are on is as it was" bash -c "cmp -s '$OX/on.keep' '$XDG_CONFIG_HOME/llm-wiki/extensions-on' || { [ ! -s '$OX/on.keep' ] && [ ! -s '$XDG_CONFIG_HOME/llm-wiki/extensions-on' ]; }"
+[ "$(for f in "$OXO"/jenkins.*; do [ -e "$f" ] && printf '%s %s\n' "${f##*/}" "$(cat "$f")"; done)" = "$yesbefore" ] && ok "and so are the offer's records" || bad "and so are the offer's records"
+out="$(person "$W" extensions offer jenkins yes "$OX/other" 2>&1)"; code=$?
 [ "$code" = 0 ] && case "$out" in *"on: jenkins."*"jenkins isn't set up yet: "*"Next: walk the user through wiki setup --guide jenkins"*) true ;; *) false ;; esac && ok "extensions offer <name> yes turns it on, says it isn't set up yet, and what comes next" || bad "extensions offer <name> yes turns it on, says it isn't set up yet, and what comes next" "exit $code: $out"
 expect "and it is on, as extensions add would leave it" "jenkins        Say what failed" "$W" extensions
 [ "$(for f in "$OXO"/jenkins.*; do [ -e "$f" ] && printf '%s %s\n' "${f##*/}" "$(cat "$f")"; done)" = "$yesbefore" ] && ok "a yes records no answer, so watching the clone can still be offered" || bad "a yes records no answer, so watching the clone can still be offered"
-expect "a second yes says it is already on" "jenkins is already on." "$W" extensions offer jenkins yes "$OX/other"
+expect "a second yes says it is already on, even from a session" "jenkins is already on." "$W" extensions offer jenkins yes "$OX/other"
 check "a yes for an extension there isn't is refused" bash -c "! '$W' extensions offer nothere yes '$OX/other' >/dev/null 2>&1"
 "$W" extensions remove jenkins >/dev/null 2>&1
 check "a word that is no answer is refused with exit 2" bash -c "'$W' extensions offer jenkins maybe '$OX/other' >/dev/null 2>&1; [ \$? = 2 ]"
 check "so is an extension there isn't" bash -c "! '$W' extensions offer nothere no '$OX/other' >/dev/null 2>&1"
 # On, and not watching this clone.
-"$W" extensions add gitlab >/dev/null 2>&1
+person "$W" extensions add gitlab >/dev/null 2>&1
 "$W" extensions offer gitlab again "$OX/repo" >/dev/null 2>&1
 out="$("$W" __offer "$OX/repo" 2>&1)"
-case "$out" in "This repository has a remote on gitlab, and gitlab is on but doesn't watch this clone. Offer to watch it. On a yes: wiki gitlab --help has the watch command. On a no: run wiki extensions offer gitlab no, or never for every repository.") ok "an extension that is on and doesn't watch the clone is offered as a watch" ;; *) bad "an extension that is on and doesn't watch the clone is offered as a watch" "$out" ;; esac
+case "$out" in "This repository has a remote on gitlab, and gitlab is on but doesn't watch this clone. Offer to watch it. On a yes: they run its watch command in a terminal, since the tick then reads it with nobody watching: wiki gitlab --help has it. On a no: run wiki extensions offer gitlab no, or never for every repository.") ok "an extension that is on and doesn't watch the clone is offered as a watch" ;; *) bad "an extension that is on and doesn't watch the clone is offered as a watch" "$out" ;; esac
 mkdir -p "$XDG_CONFIG_HOME/llm-wiki"
 printf 'watch = %s\n' "$OX/repo" > "$XDG_CONFIG_HOME/llm-wiki/gitlab"
 "$W" extensions offer gitlab again "$OX/repo" >/dev/null 2>&1
@@ -17216,7 +17407,7 @@ git -C "$OX/tree" checkout -q -b side 2>/dev/null
 rm -f "$OXO"/jenkins.never "$XDG_CONFIG_HOME/llm-wiki/jenkins"
 out="$(hook "$OX/repo" '{"source":"startup"}' 2>&1)"
 case "$out" in *"From llm-wiki, about this repository. Each line is something to offer the user, once, in your own words. Do nothing in it before they say yes."*"This repository has Jenkinsfile in it, and the jenkins extension is off"*) ok "the session hook hands the offer over, under a line that says to ask first" ;; *) bad "the session hook hands the offer over, under a line that says to ask first" "$out" ;; esac
-case "$out" in *"run wiki.sh extensions add jenkins"*) ok "with the command as the hook names it" ;; *) bad "with the command as the hook names it" "$out" ;; esac
+case "$out" in *"in a terminal: wiki.sh extensions add jenkins"*) ok "with the command as the hook names it" ;; *) bad "with the command as the hook names it" "$out" ;; esac
 out="$("$W" start "$OX/repo" 2>&1)"
 case "$out" in *"jenkins extension is off"*) bad "wiki start in the same session doesn't say it a second time" "$out" ;; *) ok "wiki start in the same session doesn't say it a second time" ;; esac
 oxage
@@ -20474,7 +20665,8 @@ for r in $rows; do
   printf '%s\n' "$out" | grep -q "^- $r = " || missing="$missing $r"
 done
 [ -z "$missing" ] && [ -n "$rows" ] && ok "setup --guide takes every row setup --list shows, and gives its entry" || bad "setup --guide takes every row setup --list shows, and gives its entry" "missing:$missing"
-expect "setup --guide compile gives its entry" "- compile = by sessions (background compile is off): Whether session start compiles waiting notes in the background. Change: wiki compile <on|off>" gw setup --guide compile
+expect "setup --guide compile gives its entry: a session turns it off, and only the user turns it on" "- compile = by sessions (background compile is off): Whether session start compiles waiting notes in the background. Change: wiki compile off. It runs an agent with nobody watching, so only the user turns it on. Terminal only: wiki compile on" gw setup --guide compile
+expect "so does the extensions' entry: a session removes one, or makes them run less often" "Change: wiki extensions remove <name>, or a longer wiki extensions every <time>. They run with nobody watching, so only the user turns one on or makes them run more often. Terminal only: wiki extensions add <name>, a shorter time" gw setup --guide extensions
 expect "setup --guide delegation.mode gives its entry" "- delegation.mode = ask [not answered yet]: Whether sessions hand big work to cheaper sub-agents" gw setup --guide delegation.mode
 # Code review L43: before any collection exists, nothing is answered. The collection is the
 # next step, and the rest wait for it.
@@ -20677,7 +20869,7 @@ rv extensions offer jenkins again "$RV/cwd" >/dev/null 2>&1 || rm -f "$RVH/.loca
 git -C "$RV/cwd" init -q; git -C "$RV/cwd" remote add origin https://gitlab.example.com/team/app.git
 rv __offer "$RV/cwd" >/dev/null 2>&1
 check "an offer leaves its count" bash -c "ls '$RVH/.local/state/llm-wiki/offers' | grep -q '^gitlab\.'"
-rv extensions offer gitlab yes "$RV/cwd" >/dev/null 2>&1
+rvt extensions offer gitlab yes "$RV/cwd" </dev/null >/dev/null 2>&1
 check "a yes clears it, so the offer to watch this clone can still follow" bash -c "! ls '$RVH/.local/state/llm-wiki/offers' | grep -q '^gitlab\.'"
 # Capture.
 printf 'the note itself\n' > "$RV/cwd/-n"
@@ -20852,7 +21044,7 @@ rm "$GXD/wiki-old"
 MARK="$GH/token-ran"
 FAKE="FAKE-TOKEN-VALUE-4f9c1"
 expect "settings for an extension that is off says so and gives extensions add" "extensions add jira" gw extensions settings jira
-gw extensions add jira >/dev/null 2>&1
+gwtty extensions add jira </dev/null >/dev/null 2>&1
 expect "jira says, with nothing set, that it isn't set up, and names the guide" 'Or ask an agent: "run wiki setup --guide jira and walk me through it"' gw jira config
 expect "so does the status line for it" 'extension jira: on, but not ready: no Atlassian site yet. Run: wiki extensions setup jira. Or ask an agent: "run wiki setup --guide jira and walk me through it"' gw status
 expect "and the list of extensions" 'not ready: no Atlassian site yet. Run: wiki extensions setup jira. Or ask an agent: "run wiki setup --guide jira' gw extensions
@@ -21117,7 +21309,7 @@ check "an address with a space in front is a fault, not passed over" bash -c "pr
 rm -f "$GCFG/atlassian" "$T/cfg-token.sh" "$T/cfg-token-ran" "$T/redir.py" "$T/space.py"
 
 # Confluence has more settings, and anything that publishes is for a terminal.
-gw extensions add confluence >/dev/null 2>&1
+gwtty extensions add confluence </dev/null >/dev/null 2>&1
 expect "confluence says, with nothing set, that it isn't set up, and names the guide" 'Or ask an agent: "run wiki setup --guide confluence and walk me through it"' gw confluence config
 cout="$(gw setup --guide confluence)"
 for k in site email token token_cmd url watch.\<wiki\> done_states space auto parent; do
@@ -21136,16 +21328,27 @@ check "and a custom token_cmd" test "$(code_of cset token_cmd 'echo x')" = 2
 check "and a watch for a wiki that isn't here" test "$(code_of cset watch.nowiki 12345)" = 2
 check "and a watch that names nothing a page is" test "$(code_of cset watch.gdemo nonsense)" = 2
 # A whole space saves every page in it as a note, so a session doesn't set one (decided
-# 2026-11-16, code review M21). A page it can.
-out="$(gw extensions set confluence watch.gdemo "https://acme.atlassian.net/wiki/spaces/ENG/pages/12345/Title, space:ENG" 2>&1)"
+# 2026-11-16, code review M21), nor, since 2026-12-02, a page: it takes pages off.
+out="$(gw extensions set confluence watch.gdemo "space:ENG" 2>&1)"
 case "$out" in *"space:ENG watches a whole space"*"The user sets it in a terminal"*) ok "a watch on a whole space is refused from a session" ;; *) bad "a watch on a whole space is refused from a session" "$out" ;; esac
 check "and nothing is written for it" test ! -e "$GCFG/confluence"
 out="$(gw extensions set confluence watch.gdemo "https://acme.atlassian.net/wiki/spaces/ENG/pages/12345/Title" 2>&1)"
-case "$out" in "watch.gdemo set in $GCFG/confluence"*) ok "a watch for a wiki that is here is set, without asking the site" ;; *) bad "a watch for a wiki that is here is set, without asking the site" "$out" ;; esac
+case "$out" in *"a session can only take pages off watch.gdemo, and https://acme.atlassian.net/wiki/spaces/ENG/pages/12345/Title isn't watched yet."*"Do: "*|*"so the user adds one in a terminal: wiki extensions setup confluence"*) ok "a page a wiki doesn't watch yet is refused from a session, with the command for the user" ;; *) bad "a page a wiki doesn't watch yet is refused from a session, with the command for the user" "$out" ;; esac
+check "and nothing is written for it either" test ! -e "$GCFG/confluence"
+printf 'watch.gdemo = 12345, 678\n' > "$GCFG/confluence"
+out="$(gw extensions set confluence watch.gdemo "https://acme.atlassian.net/wiki/spaces/ENG/pages/12345/Title" 2>&1)"
+case "$out" in "watch.gdemo set in $GCFG/confluence"*) ok "a session takes a page off a wiki that is here, naming what stays by its address, without asking the site" ;; *) bad "a session takes a page off a wiki that is here, naming what stays by its address, without asking the site" "$out" ;; esac
 check "as a page id, as the interactive setup keeps it" grep -qx 'watch.gdemo = 12345' "$GCFG/confluence"
 expect "settings lists it" "watch.gdemo" gw extensions settings confluence
+# done_states decides what the tick closes while pages are watched: the user's, as Jira's
+# done_statuses is while auto_close is on.
+before="$(snap "$GCFG/confluence")"
+expect "while pages are watched, a session doesn't change done_states" "done_states decides what counts as finished, and pages are watched, so a change could close open items with nobody watching. The user changes it in a terminal: wiki extensions setup confluence" gw extensions set confluence done_states "Verified, Done"
+check "and nothing is written" test "$(snap "$GCFG/confluence")" = "$before"
+check "the settings mark it terminal then" bash -c "env HOME='$GH' WIKIS_DIR='$GH/wikis' '$REPO/extensions/wiki-confluence' --wiki-settings | awk -F '\t' '\$1 == \"done_states\" { exit !(\$5 == \"terminal\") }'"
+check "a session takes the last page off" gw extensions set confluence watch.gdemo -
 gw extensions set confluence done_states "Verified, Done" >/dev/null 2>&1
-check "done_states is set" grep -qx 'done_states = Verified, Done' "$GCFG/confluence"
+check "with no page watched, done_states is a session's to set" grep -qx 'done_states = Verified, Done' "$GCFG/confluence"
 raw_c="$(env CONFLUENCE_API_TOKEN="$FAKE" HOME="$GH" WIKIS_DIR="$GH/wikis" "$CX" --wiki-settings 2>&1)"
 case "$raw_c" in *"$FAKE"*) bad "confluence prints no token value either" ;; *) ok "confluence prints no token value either" ;; esac
 [ ! -e "$MARK" ] && ok "and runs no token_cmd" || bad "and runs no token_cmd"
@@ -21242,7 +21445,7 @@ printf 'notes\n' | gwtty setup feedback >/dev/null 2>&1
 check "and one that was written is" grep -qx feedback "$GCFG/setup"
 # A token command that is only set has not been checked.
 printf 'site = https://acme.atlassian.net\ntoken_cmd = pass show atlassian\n' > "$GCFG/atlassian"
-gw extensions add jira >/dev/null 2>&1
+gwtty extensions add jira </dev/null >/dev/null 2>&1
 expect "settings doesn't show a token as set when only token_cmd is" "token          not checked (token_cmd is set)" gw extensions settings jira
 expect "and the guide says the same" "token = not checked (token_cmd is set) [shared file]" gw setup --guide jira
 expect "an environment token is still set" "token = set [environment (JIRA_API_TOKEN)]" env JIRA_API_TOKEN="$STR" HOME="$GH" WIKIS_DIR="$GH/wikis" LLM_WIKI_CMD=wiki "$W" setup --guide jira
@@ -21537,7 +21740,7 @@ git -C "$BR" switch -q -c feature/RECALL-42-again
 STAND='This session is on RECALL-42 (from the folder'
 lacks "with the Jira extension off, wiki start says nothing of where the ticket stands" "jira show" env -C "$RC" "$W" start
 lacks "and neither does the hook" "jira show" hook "$RC" '{"source":"startup"}'
-"$W" extensions add jira >/dev/null 2>&1
+person "$W" extensions add jira >/dev/null 2>&1
 lacks "on but not set up, wiki start still says nothing" "jira show" env -C "$RC" "$W" start
 lacks "and neither does the hook" "jira show" hook "$RC" '{"source":"startup"}'
 printf 'site = https://smoke.invalid\ntoken_cmd = touch %s/token-ran\n' "$T" > "$HOME/.config/llm-wiki/atlassian"
@@ -21827,7 +22030,7 @@ AP="$T/tickets/plain"
 ALL=""
 out="$(atl "$AP" at-1 'Please look at VID-74003 for me')"
 ALL="$ALL$out"
-case "$out" in "The user's message names a Jira ticket (VID-74003). llm-wiki has a Jira extension that isn't set up on this machine. Offer once, in one line, to walk them through it: with their yes, run \`wiki extensions add jira\`, then \`wiki setup --guide jira\` and follow it. Or they run \`wiki extensions setup jira\` in a terminal. If they say no, run \`wiki tips --mute ext-jira\` so it isn't offered again.") ok "a ticket key with the Jira extension off gets one offer line, naming the key" ;; *) bad "a ticket key with the Jira extension off gets one offer line, naming the key" "$out" ;; esac
+case "$out" in "The user's message names a Jira ticket (VID-74003). llm-wiki has a Jira extension that isn't set up on this machine. Offer once, in one line, to walk them through it: it runs by itself once it is on, so with their yes they turn it on in a terminal: \`wiki extensions add jira\`, then \`wiki extensions setup jira\`. If they say no, run \`wiki tips --mute ext-jira\` so it isn't offered again.") ok "a ticket key with the Jira extension off gets one offer line, naming the key" ;; *) bad "a ticket key with the Jira extension off gets one offer line, naming the key" "$out" ;; esac
 check "the same session, asked again, gets nothing" test -z "$(atl "$AP" at-1 'And again VID-74003, and VID-5')"
 check "a second session within the week gets nothing" test -z "$(atl "$AP" at-2 'VID-74003 is blocked')"
 check "the offer is remembered with the tips, to the day" grep -q "^shown:ext-jira $(date -u +%Y-%m-%d)\$" "$ATIPS"
@@ -21845,7 +22048,7 @@ expect "tips --mute completes the offers" "ext-confluence" atlw __complete 3 tip
 atlw tips --unmute ext-jira >/dev/null 2>&1
 rm -f "$ATIPS"
 # On, and nothing set.
-atlw extensions add jira >/dev/null 2>&1
+env HOME="$AH" LLM_WIKI_CMD=wiki "$TTYRUN" "$W" extensions add jira </dev/null >/dev/null 2>&1
 out="$(atl "$AP" at-7 'Please look at VID-74003 for me')"
 ALL="$ALL$out"
 case "$out" in "The user's message names a Jira ticket (VID-74003). llm-wiki has a Jira extension that isn't set up on this machine. Offer once, in one line, to walk them through it: run \`wiki setup --guide jira\` and follow it. Or they run \`wiki extensions setup jira\` in a terminal. If they say no, run \`wiki tips --mute ext-jira\` so it isn't offered again.") ok "with it on and not set up, the offer is to run setup, with no add" ;; *) bad "with it on and not set up, the offer is to run setup, with no add" "$out" ;; esac
@@ -21900,7 +22103,7 @@ out="$(AHOME="$T/atlneg23" atl "$AP" atn-23 'Is NTE-9 in the same state?')"
 case "$out" in "The user's message names a Jira ticket (NTE-9)."*) ok "a key of a project a waiting note holds is a ticket" ;; *) bad "a key of a project a waiting note holds is a ticket" "$out" ;; esac
 # Rule 4, the extension is ready and its settings name projects.
 mkdir -p "$T/atlneg24/.config/llm-wiki"
-env HOME="$T/atlneg24" "$W" extensions add jira >/dev/null 2>&1
+env HOME="$T/atlneg24" "$TTYRUN" "$W" extensions add jira </dev/null >/dev/null 2>&1
 printf 'site = https://acme.atlassian.net\ntoken_cmd = touch %s/token-ran4; echo x\n' "$T" > "$T/atlneg24/.config/llm-wiki/atlassian"
 check "ready, with no projects named, an unknown project's key is nothing" test -z "$(AHOME="$T/atlneg24" atl "$AP" atn-24 'OPS-5 failed')"
 printf 'projects = ops, PLT\n' > "$T/atlneg24/.config/llm-wiki/jira"
@@ -21923,10 +22126,10 @@ rm -f "$AH/.config/llm-wiki/jira"
 # Confluence.
 out="$(atl "$AP" at-17 'Read https://acme.atlassian.net/wiki/spaces/ENG/pages/123/Plan?token=pagetoken_77abc first')"
 ALL="$ALL$out"
-case "$out" in "The user's message links to a Confluence page. llm-wiki has a Confluence extension that isn't set up on this machine. Offer once, in one line, to walk them through it: with their yes, run \`wiki extensions add confluence\`, then \`wiki setup --guide confluence\` and follow it. Or they run \`wiki extensions setup confluence\` in a terminal. If they say no, run \`wiki tips --mute ext-confluence\` so it isn't offered again.") ok "a Confluence link gets the Confluence offer and not the Jira one" ;; *) bad "a Confluence link gets the Confluence offer and not the Jira one" "$out" ;; esac
+case "$out" in "The user's message links to a Confluence page. llm-wiki has a Confluence extension that isn't set up on this machine. Offer once, in one line, to walk them through it: it runs by itself once it is on, so with their yes they turn it on in a terminal: \`wiki extensions add confluence\`, then \`wiki extensions setup confluence\`. If they say no, run \`wiki tips --mute ext-confluence\` so it isn't offered again.") ok "a Confluence link gets the Confluence offer and not the Jira one" ;; *) bad "a Confluence link gets the Confluence offer and not the Jira one" "$out" ;; esac
 check "the offer never repeats the link" test -z "$(printf '%s' "$ALL" | grep pagetoken_77abc)"
 check "a second Confluence offer in the week gets nothing" test -z "$(atl "$AP" at-18 'And https://acme.atlassian.net/wiki/spaces/ENG/pages/124/Notes')"
-atlw extensions add confluence >/dev/null 2>&1
+env HOME="$AH" LLM_WIKI_CMD=wiki "$TTYRUN" "$W" extensions add confluence </dev/null >/dev/null 2>&1
 rm -f "$ATIPS"
 printf 'space = ENG\n' > "$AH/.config/llm-wiki/confluence"
 out="$(atl "$AP" at-19 'Read https://acme.atlassian.net/wiki/spaces/ENG/pages/123/Plan first')"
@@ -21961,7 +22164,7 @@ mkdir -p "$AH/.config/llm-wiki"
 out="$(atl "$AP" at-24 'MSG-55 and MSG-77 and MSG-99 and MSG-88 in https://acme.atlassian.net/wiki/spaces/E/pages/1/P')"
 case "$out" in "The user's message names Jira tickets (MSG-55, MSG-77, MSG-99). llm-wiki has a Jira extension"*"A search of your wikis"*"- tfmsg wiki"*) ok "the line comes before the list found" ;; *) bad "the line comes before the list found" "$out" ;; esac
 check "and the whole stays under 1,200 bytes" test "${#out}" -lt 1200 -a "${#out}" -gt 500
-atlw extensions add jira >/dev/null 2>&1
+env HOME="$AH" LLM_WIKI_CMD=wiki "$TTYRUN" "$W" extensions add jira </dev/null >/dev/null 2>&1
 printf 'site = https://acme.atlassian.net\ntoken_cmd = echo x\n' > "$AH/.config/llm-wiki/atlassian"
 out="$(atl "$AP" at-25 'MSG-55 and MSG-77 and MSG-99 and MSG-88 in https://acme.atlassian.net/wiki/spaces/E/pages/1/P')"
 check "set up, too" test "${#out}" -lt 1200 -a "${#out}" -gt 400

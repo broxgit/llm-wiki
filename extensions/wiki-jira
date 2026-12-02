@@ -58,6 +58,18 @@ def _beside(name):
 
 
 tls_trust = _beside("tls_trust")
+# Whether a person is at a terminal is ci_common.py's, beside this file, which every extension that ships asks. A copy
+# of this file without it can't tell a person from an agent, so what only a person does is refused there.
+_ci_common = _beside("ci_common")
+
+
+def at_a_terminal():
+    if not _ci_common:
+        print(f"error: wiki-jira needs ci_common.py in its own folder to tell a person from an agent, and it isn't there: it was "
+              f"copied without it. Do: turn it on with {CMD} extensions add jira instead of copying it", file=sys.stderr)
+        sys.exit(1)
+    return _ci_common.at_a_terminal()
+
 
 CMD = os.environ.get("LLM_WIKI_CMD", "wiki")
 CONFIG_DIR = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "llm-wiki")
@@ -1423,8 +1435,9 @@ def main(argv):
             print(msg)
         return 1 if msg else 0
     if argv and argv[0] == "--wiki-setup":
-        # Its answers are saved as settings, a sign-in among them, which a session never sets.
-        if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        # Its answers are saved as settings, a sign-in among them, which a session never sets: so a person answers
+        # them, at a terminal and not from an agent's shell, run through wiki.sh or as this file.
+        if not at_a_terminal():
             die(f"setup asks questions and saves what you answer, so a person answers them at a terminal. "
                 f"Agents: run {CMD} setup --guide jira and follow it with the user in this session, "
                 f"or tell the user to run {CMD} extensions setup jira in a terminal.")

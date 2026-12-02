@@ -7,7 +7,8 @@ and the paths that differ from one extension to the next (its settings file, its
 What is here: cleaning text that came from outside, cutting a long log down to an excerpt and finding the line that
 names the error, keeping excerpts in a private folder, the settings file, the notice and desktop notification a new
 failure leaves, the note in a wiki when a failure is fixed, which collection that wiki is in, the state file and the
-list of watched folders, and running gh or glab with a cap on how much of what they say is read.
+list of watched folders, and running gh or glab with a cap on how much of what they say is read. And, for every
+extension that ships, wiki-jira and wiki-confluence among them, whether a person is at a terminal (at_a_terminal).
 
 Nothing here talks to GitHub, GitLab or Jenkins, and nothing here writes to them.
 """
@@ -50,6 +51,31 @@ def die(msg, code=1):
 def die_usage(msg):
     """Called wrongly: an unknown command or option, a missing argument. Exits 2."""
     die(msg, 2)
+
+
+# ---- a person at a terminal ----------------------------------------------------------------------
+# What makes llm-wiki work with nobody watching, or widens what that work reaches, is switched on by a person
+# at a terminal, not from an agent's shell. An agent's shell can be a pseudo-terminal, where "is a terminal" is
+# true, and these variables say it is one. They are wiki.sh's UN_AGENT_SHELLS, and a test holds the two lists
+# equal. A person can set one away, so this guards against a mistake: it is no lock. Every extension that
+# ships asks this, wiki-jira and wiki-confluence too, from this file beside them.
+AGENT_SHELLS = ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CODEX_SANDBOX", "CODEX_CI", "GEMINI_CLI", "CURSOR_AGENT")
+
+
+def at_a_terminal():
+    """Whether a person is typing here: no agent's shell, and standard input and output a terminal, as wiki.sh's
+    sched_person asks. Nothing stands in for a terminal: the smoke tests answer at a pseudo-terminal, so no
+    variable can answer the question for the person (code review M5). A cron job or a CI job is no person either."""
+    if any(os.environ.get(v) for v in AGENT_SHELLS):
+        return False
+    return sys.stdin.isatty() and sys.stdout.isatty()
+
+
+def person_only(what, command):
+    """Stops, writing nothing, unless a person is at a terminal. `what` says what it switches on, `command` is
+    what the person types."""
+    if not at_a_terminal():
+        die(f"{what}, so a person does it at a terminal, not an agent. Do: run this yourself in a terminal: {command}")
 
 
 def clean(text, limit=300):

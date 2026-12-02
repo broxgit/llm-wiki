@@ -998,6 +998,10 @@ def cmd_watch(args):
                 + (f" under {conf['job_remote']}" if conf["job_remote"] else "") + f". Do: name the job: {CMD} jenkins watch {top} <job>")
     if "," in top or "#" in top or "=" in top:
         die(f"{top} has a comma, a = or a # in its path, which the settings file can't hold. Do: watch a clone whose path has none")
+    # The tick reads a watched job's builds with nobody watching, and notes them in a wiki once remember is on, so a
+    # person adds one. unwatch, which narrows, stays open to a session.
+    if (top, job) not in [(os.path.realpath(f), j) for f, j in conf["watch"]]:
+        cc.person_only("watch has the tick read this job's builds by itself, with nobody watching", f"{CMD} jenkins watch {top} {job}")
     with settings_lock():
         conf = settings(raw=True)
         entries = conf["watch"]
@@ -1012,8 +1016,8 @@ def cmd_watch(args):
     hint = "" if conf["job_pattern"] else pattern_from(top, job)
     if hint:
         print(f"This job is named after the clone's remote. If your other jobs are too, say so once and none needs naming: "
-              f"{CMD} extensions set jenkins job_pattern '{hint}'. With {CMD} extensions set jenkins job_auto yes as well, "
-              f"such a clone is watched when a session starts in it.")
+              f"{CMD} extensions set jenkins job_pattern '{hint}'. To have such a clone watched when a session starts in it, "
+              f"say yes to that in a terminal: {CMD} extensions setup jenkins")
     return 0
 
 
@@ -1450,6 +1454,7 @@ def setup():
     cwd = clone_top(os.getcwd())
     entries = conf["watch"]
     found = derived_job(cwd, conf) if cwd else ""
+    asked_auto = False
     if cwd and not path_fits_file(cwd):
         # Never asked about, and never shown: the settings file couldn't hold it, and it may hold a control character.
         print("  This clone's path has a comma, a =, a # or a control character in it, which the settings file can't hold,")
@@ -1471,6 +1476,7 @@ def setup():
                         print(f"  That job is named after the clone's remote: {hint}")
                         if ask_yn("  Are your other jobs named the same way, so that none of them needs naming?", True):
                             set_conf(CONFIG, "job_pattern", hint)
+                            asked_auto = True
                             if ask_yn("  Watch a clone like this when a session starts in it, without asking each time?", False):
                                 set_conf(CONFIG, "job_auto", "yes")
                 except SystemExit:
@@ -1479,6 +1485,12 @@ def setup():
         print(f"  {cwd} is already watched.")
     else:
         print(f"  This folder isn't in a clone. To watch one later: {CMD} jenkins watch <folder> <job>")
+    # Turning job_auto on is a person's answer, so it is asked here whenever there is a pattern for it to use: a
+    # session can't turn it on.
+    conf = settings(raw=True)
+    if conf["job_pattern"] and not asked_auto:
+        set_conf(CONFIG, "job_auto", "yes" if ask_yn(f"Watch a clone job_pattern ({conf['job_pattern']}) fits when a session starts in it, without asking each time?",
+                                                     conf["job_auto"]) else "")
     print()
     print("== Step 3 of 3: notes in the wiki")
     print("When a failure the tick saw is fixed, it can save a note in the wiki that covers the clone: what")
@@ -1538,18 +1550,28 @@ def setting_rows():
     shown = "keychain" if cmd == KEYCHAIN_CMD else ("custom command" if cmd else "")
     what = "Where the token comes from: the keychain command the setup offers, or a command of your own. Part of that setup"
     rows.append(("token_cmd", shown, "file" if cmd else "default", what, "terminal"))
+    # What the tick and session start do with nobody watching is widened by a person, at a terminal: a clone added to
+    # watch, remember and job_auto turned on, and what job_auto reaches changed while it is on (wiki_set). A session
+    # may narrow each, as in wiki-github.
+    # The texts are short: the guide prints every row, and marks the user's own Terminal only, after the
+    # setup command its url row names.
+    auto_change = "the user turns job_auto off, changes it, and turns it on again"
+
+    def on_off(key, what):
+        return (key, "yes" if conf[key] else "no", "file" if key in own else "default",
+                what + (". A session may turn it off (no)" if conf[key] else ""), "set" if conf[key] else "terminal")
     rows += [
         ("watch", ", ".join(f"{f}={j}" for f, j in conf["watch"]), "file" if "watch" in own else "default",
-         "folder=job pairs the tick looks at, separated by commas", "set"),
+         "folder=job pairs the tick looks at, separated by commas. A session only takes one off", "set"),
         ("job_pattern", conf["job_pattern"], "file" if "job_pattern" in own else "default",
          "How jobs are named after a clone's remote, such as Platform/{path} ({path}: the path with %2F; {folders}: as folders; "
-         "{name}: its last part). A clone with a Jenkinsfile then needs no job named", "set"),
+         "{name}: its last part). A clone with a Jenkinsfile then needs no job named"
+         + (f". While job_auto is on, a session may only clear it: {auto_change}" if conf["job_auto"] else ""), "set"),
         ("job_remote", conf["job_remote"], "file" if "job_remote" in own else "default",
-         "The start of the remotes job_pattern is for, such as gitlab.com/yourgroup. Empty: any", "set"),
-        ("job_auto", "yes" if conf["job_auto"] else "no", "file" if "job_auto" in own else "default",
-         "yes: such a clone is watched when a session starts in it, without asking", "set"),
-        ("remember", "yes" if conf["remember"] else "no", "file" if "remember" in own else "default",
-         "yes: save a note when a failure is fixed (the error's first line, never the log)", "set"),
+         "The start of the remotes job_pattern is for, such as gitlab.com/yourgroup. Empty: any"
+         + (f". While job_auto is on, {auto_change}" if conf["job_auto"] else ""), "terminal" if conf["job_auto"] else "set"),
+        on_off("job_auto", "yes: such a clone is watched when a session starts in it, without asking"),
+        on_off("remember", "yes: save a note when a failure is fixed (the error's first line, never the log)"),
         ("notice", "yes" if conf["notice"] else "no", "file" if "notice" in own else "default",
          "yes: a build that starts failing is handed to the next session in that clone", "set"),
         ("desktop", "yes" if conf["desktop"] else "no", "file" if "desktop" in own else "default",
@@ -1616,11 +1638,17 @@ def wiki_set(args):
         die_usage(f"{key} can't hold a #, which starts a comment in the settings file")
     clear = value == "-"
     out = ""
+    conf = settings(raw=True)
+    term_setup = f"{CMD} extensions setup jenkins"
     if key == "watch":
         if not clear:
             parts = [p.strip() for p in value.split(",") if p.strip()]
             if not parts:
                 die_usage("watch takes folder=job entries separated by commas, such as ~/dev/app=team/app")
+            # Taking an entry off is always safe. One that isn't watched yet is looked at with nobody watching, and
+            # noted in a wiki once remember is on, so a person adds it, as in wiki-github: an entry is compared as its
+            # folder on disk, every link followed, and its job.
+            have = [(os.path.realpath(os.path.expanduser(f)), j) for f, j in conf["watch"]]
             entries = []
             for p in parts:
                 if "=" not in p:
@@ -1634,6 +1662,9 @@ def wiki_set(args):
                 why = job_problem(j.strip())
                 if why:
                     die_usage(f"the job {clean(j, 60)!r} {why}")
+                if (os.path.realpath(full), j.strip()) not in have:
+                    die_usage(f"a session can only take entries off watch, and {clean(p, 120)} isn't watched yet. The tick reads a watched job's "
+                              f"builds by itself, and notes them in a wiki once remember is on, so the user adds one: {CMD} jenkins watch <folder> <job>")
                 if (full, j.strip()) not in entries:
                     entries.append((full, j.strip()))
             out = ", ".join(f"{f}={j}" for f, j in entries)
@@ -1651,7 +1682,23 @@ def wiki_set(args):
     else:
         if not clear and value.lower() not in ("yes", "no"):
             die_usage(f"{key} takes yes or no")
+        # Turning remember or job_auto off is always safe. Turning one on widens what runs with nobody watching: notes
+        # written into a wiki, or clones watched as sessions start in them. The setter is run with no terminal, so the
+        # user does it in the terminal setup.
+        if key == "remember" and not clear and value.lower() == "yes":
+            die_usage(f"remember saves notes in a wiki with nobody watching, so a session never turns it on. "
+                      f"The user turns it on in a terminal: {term_setup}. A session may turn it off: no")
+        if key == "job_auto" and not clear and value.lower() == "yes":
+            die_usage(f"job_auto watches a clone when a session starts in it, with nobody asking, so a session never turns it on. "
+                      f"The user turns it on in a terminal: {term_setup}. A session may turn it off: no")
         out = "" if clear else value.lower()
+    # job_auto watches a clone job_pattern fits when a session starts in it, with nobody asking. While it is on, what it
+    # reaches is the user's to change, in a terminal: a session may clear job_pattern, which stops it, or turn job_auto
+    # off, and nothing else. Checked once the value is known to be one.
+    if conf["job_auto"] and ((key == "job_pattern" and out) or key == "job_remote"):
+        die_usage(f"{key} decides which clones job_auto watches with nobody asking, and job_auto is on, so a session doesn't change it. "
+                  f"The user turns job_auto off ({CMD} extensions set jenkins job_auto no), changes {key}, and turns job_auto on again in a terminal: "
+                  f"{term_setup}")
     with settings_lock():
         set_conf(CONFIG, key, out)
     line = f"{key} {'cleared' if not out else 'set'} in {CONFIG}"
@@ -1679,8 +1726,9 @@ def main(argv):
             print(msg)
         return 1 if msg else 0
     if argv and argv[0] == "--wiki-setup":
-        # Its answers are saved as settings, a sign-in among them, which a session never sets.
-        if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        # Its answers are saved as settings, a sign-in among them, which a session never sets: so a person answers
+        # them, at a terminal and not from an agent's shell, run through wiki.sh or as this file.
+        if not cc.at_a_terminal():
             die(f"setup asks questions and saves what you answer, so a person answers them at a terminal. "
                 f"Agents: run {CMD} setup --guide jenkins and follow it with the user in this session, "
                 f"or tell the user to run {CMD} extensions setup jenkins in a terminal.")

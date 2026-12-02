@@ -14,12 +14,12 @@ hook: a ticket folder with pages that mention it	1668
 hook: a ticket folder, the Jira extension set up	1770
 hook: a ticket folder, two wikis, no pattern	1401
 hook: a ticket folder, two wikis, pattern recorded	1190
-hook: a ticket key, the Jira extension not set up	431
+hook: a ticket key, the Jira extension not set up	416
 hook: a ticket key, the Jira extension set up	129
 list: the fixture wikis	68
 mcp: INSTRUCTIONS	1559
 setup: the guide for Jira, on and not set up	2004
-setup: the whole guide	5749
+setup: the whole guide	6033
 skill: the description	197
 start: a branch named for a ticket, no wiki	1022
 start: a clone with a wiki	765

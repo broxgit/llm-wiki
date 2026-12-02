@@ -39,6 +39,8 @@ rm -rf "$DEST.new" && mkdir -p "$DEST.new"
 export HOME="$T/home" WIKIS_DIR="$T/wikis" TZ=UTC LANG=en_US.UTF-8 TERM=xterm COLUMNS=80
 export LLM_WIKI_CMD=wiki LLM_WIKI_NO_GO=1 LLM_WIKI_NEWS_FILE="$T/NEWS.md" LLM_WIKI_HELPER_BASE="file://$T/release"
 unset XDG_CONFIG_HOME XDG_STATE_HOME XDG_DATA_HOME XDG_CACHE_HOME LC_ALL LC_CTYPE COLORTERM COLORFGBG LLM_PALETTE LLM_THEME NO_COLOR CLAUDE_PLUGIN_ROOT
+# What a person sees: setup isn't answered from an agent's shell, and the gallery may be made from one.
+unset CLAUDECODE CLAUDE_CODE_ENTRYPOINT CODEX_SANDBOX CODEX_CI GEMINI_CLI CURSOR_AGENT
 PATH="/usr/bin:/bin"
 mkdir -p "$HOME"
 cd "$T" || exit 1
