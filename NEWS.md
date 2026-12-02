@@ -15,6 +15,11 @@ Format: one `## YYYY-MM-DD: title` section per entry, newest first. The date is 
 - Commands you type there only read, with the token and the email or user in the environment: `jira check --close` and `confluence check --save` are refused.
 - Do: keep the address in your settings to publish or to run by itself; a CI job that only reads sets the email in the environment too.
 
+## 2026-12-02: The commit check finds a repository hidden under a folder named objects or refs
+
+- A commit that adds git's HEAD, objects and refs in one folder is refused at any depth and in any case. A folder named `objects` above them hid it.
+- Each wiki's repository gets the new check at its next `wiki sync` or `wiki upgrade`.
+
 ## 2026-12-02: A background compile reaches only your wikis, and syncs only what a compile writes
 
 - A background compile's agent reads only your wikis, edits only its wiki's pages, index and log, gets no tokens, and doesn't read your `settings.json`.

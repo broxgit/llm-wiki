@@ -6,22 +6,62 @@
 # command to run. A wiki has no use for those files, and a commit would hand them to every
 # other machine. Refused whether or not gitleaks is here.
 # Every staged path is looked at, whatever was done to it, since the three can arrive in
-# separate commits: a file called HEAD in any case, or anything under objects/ or refs/,
-# names a folder, and that folder is refused when it has all three, staged or on disk.
-has() { [ -e "$1" ] || [ -L "$1" ] || [ -n "$(git ls-files --cached -- "$1" 2>/dev/null | head -n 1)" ]; }
+# separate commits: every folder it passes through, and the path itself (a link or a
+# submodule can be such a folder), is refused when it has a file HEAD and folders objects/
+# and refs/, staged or on disk. The names count in any case, as they do to git on a disk that
+# ignores case. Each folder is looked at once, however many staged paths pass through it,
+# and the index is asked once for every HEAD in it, so a large commit stays quick.
+# Names are read whole (-z): git puts one holding a quote or a backslash in quotes.
+# has_dir <path>: what git could take for a folder there. On disk, a folder or a link, wherever
+# it points. In the index, in any case, something under it, or a link or a submodule at it,
+# which a checkout makes a link or a folder. Only a plain file doesn't count. The path is
+# told by its length, so a tab, a space or a * in it can't pass for the mode.
+index_dirlike() {
+  git ls-files --cached -s -z -- ":(literal,icase)$1" 2>/dev/null | LC_ALL=C tr '\000' '\n' | P="$1" LC_ALL=C awk '
+    { i = index($0, "\t"); path = substr($0, i + 1)
+      if (length(path) > length(ENVIRON["P"]) || $1 !~ /^100(644|755)$/) { print "y"; exit } }'
+}
+has_dir() {
+  p="${1#./}"
+  [ -d "$p" ] || [ -L "$p" ] || [ -n "$(index_dirlike "$p")" ]
+}
+# The folders that hold a file called HEAD in the index, in any case, in lower case, one per line.
+index_heads() {
+  git ls-files --cached -z -- ':(glob,icase)**/HEAD' 2>/dev/null | LC_ALL=C tr '\000' '\n' | while IFS= read -r f; do
+    d="${f%/*}"; [ "$d" != "$f" ] || d=.
+    printf '%s\n' "$d"
+  done | LC_ALL=C tr 'A-Z' 'a-z'
+}
+# Each folder once, as two lines: its name in lower case, then as it is.
+staged_folders() {
+  git diff --cached --name-only -z --diff-filter=ACMRT --ignore-submodules=none 2>/dev/null | LC_ALL=C tr '\000' '\n' | while IFS= read -r f; do
+    printf '.\n'
+    d=""; rest="$f"
+    while [ "${rest#*/}" != "$rest" ]; do
+      d="$d${d:+/}${rest%%/*}"; rest="${rest#*/}"
+      printf '%s\n' "$d"
+    done
+    printf '%s\n' "$f"
+  done | LC_ALL=C awk '!seen[$0]++ { print tolower($0); print }'
+}
 # In a function: a case inside $( ) trips the parser of an older sh, such as the Mac's.
 planted_dirs() {
-  git -c core.quotePath=false diff --cached --name-only --diff-filter=ACMR 2>/dev/null | while IFS= read -r f; do
-    case "$f" in
-      */objects/* | objects/*) d="${f%%objects/*}" ;;
-      */refs/* | refs/*) d="${f%%refs/*}" ;;
-      *) case "$(basename "$f" | LC_ALL=C tr 'A-Z' 'a-z')" in head) d="$(dirname "$f")/" ;; *) continue ;; esac ;;
+  heads="
+$(index_heads)
+"
+  staged_folders | while IFS= read -r low && IFS= read -r d; do
+    case "$heads" in
+      *"
+$low
+"*) ;;
+      *) [ -f "$d/HEAD" ] || [ -L "$d/HEAD" ] || continue ;;
     esac
-    d="${d%/}"; [ -n "$d" ] || d=.
-    if has "$d/HEAD" && has "$d/objects" && has "$d/refs"; then printf '%s\n' "$d"; fi
+    if has_dir "$d/objects" && has_dir "$d/refs"; then printf '%s\n' "$d"; fi
   done
 }
-planted="$(planted_dirs | head -n 1)"
+# The check's git reads pathspecs as written here, whatever the caller set: wiki.sh commits
+# with --literal-pathspecs. Unset only in this $( ), so gitleaks gets the caller's settings.
+planted="$(unset GIT_LITERAL_PATHSPECS GIT_GLOB_PATHSPECS GIT_NOGLOB_PATHSPECS GIT_ICASE_PATHSPECS; planted_dirs | head -n 1)"
 if [ -n "$planted" ]; then
   cat >&2 <<EOF
 

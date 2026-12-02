@@ -18054,6 +18054,144 @@ h4g e add -A
 out="$(h4g e commit -q -m "the rest" 2>&1)"; code=$?
 [ "$code" != 0 ] && case "$out" in *"commit refused. demo/wiki/two holds HEAD"*) true ;; *) false ;; esac && ok "the hook refuses the commit that completes the three, when HEAD went in earlier" || bad "the hook refuses the commit that completes the three, when HEAD went in earlier" "exit $code: $out"
 h4g e reset -q 2>/dev/null; rm -rf "$E/wiki/two"
+# The hook alone, run by each sh there is, on a repository of its own. The three can sit under
+# a folder that is itself called objects or refs, at any depth.
+HK="$H4/hk"
+mkdir -p "$HK/bin"
+printf '#!/bin/sh\nexit 0\n' > "$HK/bin/gitleaks"; chmod +x "$HK/bin/gitleaks"
+hk_shells=/bin/sh
+command -v dash >/dev/null 2>&1 && hk_shells="$hk_shells $(command -v dash)"
+hkg() { env HOME="$HK" GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.com GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.com git -C "$HK/r" "$@"; }
+hknew() { rm -rf "$HK/r"; env HOME="$HK" git init -q "$HK/r"; }
+hkadd() { local f; for f in "$@"; do case "$f" in */*) mkdir -p "$HK/r/${f%/*}" ;; esac; printf 'x\n' > "$HK/r/$f"; done; hkg add -A; }
+hkrefused() { # <label> <folder the refusal names>
+  local s out code
+  for s in $hk_shells; do
+    out="$(cd "$HK/r" && PATH="$HK/bin:$PATH" "$s" "$REPO/hooks/pre-commit" 2>&1)"; code=$?
+    [ "$code" = 1 ] && case "$out" in *"commit refused. $2 holds HEAD, objects/ and refs/"*) true ;; *) false ;; esac && ok "$1 ($s)" || bad "$1 ($s)" "exit $code: $out"
+  done
+}
+hkpasses() { # <label>
+  local s out code
+  for s in $hk_shells; do
+    out="$(cd "$HK/r" && PATH="$HK/bin:$PATH" "$s" "$REPO/hooks/pre-commit" 2>&1)"; code=$?
+    [ "$code" = 0 ] && ok "$1 ($s)" || bad "$1 ($s)" "exit $code: $out"
+  done
+}
+hknew; hkadd demo/objects/evil/HEAD demo/objects/evil/objects/x/1 demo/objects/evil/refs/y/1
+hkrefused "the hook refuses the three under a folder called objects, and names where they are" demo/objects/evil
+hknew; hkadd demo/refs/evil/HEAD demo/refs/evil/objects/x/1 demo/refs/evil/refs/y/1
+hkrefused "and under a folder called refs" demo/refs/evil
+hknew; hkadd a/objects/b/refs/c/HEAD a/objects/b/refs/c/objects/x/1 a/objects/b/refs/c/refs/y/1
+hkrefused "and two such folders down" a/objects/b/refs/c
+hknew; hkadd p/HEAD p/objects/x/1 p/refs/y/1
+hkrefused "and the three in a plain folder, as before" p
+hknew; hkadd HEAD objects/x/1 refs/y/1
+hkrefused "and at the top of the repository, named ." .
+# Arriving in separate commits, with no hook in this repository: each is ordinary until the last.
+hknew; hkadd demo/objects/evil/HEAD
+hkpasses "a file called HEAD under a folder called objects, alone, commits"
+hkg commit -q -m one
+hkadd demo/objects/evil/objects/x/1
+hkpasses "and objects beside it, without refs"
+hkg commit -q -m two
+hkadd demo/objects/evil/refs/y/1
+hkrefused "the commit that completes the three under a folder called objects is refused" demo/objects/evil
+mkdir -p "$HK/probe"; : > "$HK/probe/A"
+if [ -e "$HK/probe/a" ]; then
+  hknew; hkadd demo/objects/evil/head demo/objects/evil/OBJECTS/x/1 demo/objects/evil/Refs/y/1
+  hkrefused "on a disk that ignores case, the three in other cases are refused" demo/objects/evil
+else
+  skipped "the three in other cases (this file system tells them apart)"
+fi
+# Staged in other cases and gone from the disk, they still count, as they would on a clone to a Mac.
+hknew; hkadd q/Head q/OBJECTS/x/1 q/Refs/y/1
+rm -rf "$HK/r/q"
+hkrefused "staged in other cases and not on the disk, they count" q
+hknew; hkadd wiki/objects/a.md wiki/refs/b.md wiki/HEAD.md
+hkpasses "page folders called objects and refs beside HEAD.md commit"
+hknew; hkadd p/HEAD p/objects/x/1
+hkpasses "HEAD and objects without refs commit"
+hknew; hkadd "-sp ace/st*r/br[ack/evil/HEAD" "-sp ace/st*r/br[ack/evil/objects/x/1" "-sp ace/st*r/br[ack/evil/refs/y/1"
+hkrefused "a space, a dash in front, * and [ on the way don't hide them" "-sp ace/st*r/br[ack/evil"
+hknew; hkadd "q\"u\\o é/evil/HEAD" "q\"u\\o é/evil/objects/x/1" "q\"u\\o é/evil/refs/y/1"
+hkrefused "nor a quote, a backslash or a letter outside ASCII" "q\"u\\o é/evil"
+# A name read as a pattern would find the file called refs in the folder beside it.
+hknew; hkadd "-sp ace/st*r/br[ack/page.md" "st*r/evil/HEAD" "st*r/evil/objects/x/1" "stor/evil/refs"
+hkpasses "the same names, with no repository in them, commit"
+# hkidx <path>...: in the index only, as a commit from another machine leaves them, whatever the disk folds.
+hkidx() { local f b; b="$(printf 'x\n' | hkg hash-object -w --stdin)"; for f in "$@"; do hkg update-index --add --cacheinfo "100644,$b,$f"; done; }
+# wiki.sh commits with --literal-pathspecs. The check reads its own pathspecs as it wrote them.
+for v in GIT_LITERAL_PATHSPECS GIT_GLOB_PATHSPECS GIT_NOGLOB_PATHSPECS GIT_ICASE_PATHSPECS; do
+  hknew; hkidx q/Head q/OBJECTS/x/1 q/Refs/y/1
+  for s in $hk_shells; do
+    out="$(cd "$HK/r" && env "$v=1" PATH="$HK/bin:$PATH" "$s" "$REPO/hooks/pre-commit" 2>&1)"; code=$?
+    [ "$code" = 1 ] && case "$out" in *"commit refused. q holds HEAD"*) true ;; *) false ;; esac && ok "with $v=1 from the caller, staged-only pieces in other cases are refused ($s)" || bad "with $v=1 from the caller, staged-only pieces in other cases are refused ($s)" "exit $code: $out"
+  done
+done
+hknew; hkidx e/HEAD e/objects/x/1 e/refs/y/1
+cp "$REPO/hooks/pre-commit" "$HK/r/.git/hooks/pre-commit"; chmod +x "$HK/r/.git/hooks/pre-commit"
+out="$(PATH="$HK/bin:$PATH" hkg --literal-pathspecs commit -q -m planted 2>&1)"; code=$?
+[ "$code" != 0 ] && case "$out" in *"commit refused. e holds HEAD"*) true ;; *) false ;; esac && ok "git --literal-pathspecs commit, as wiki.sh commits, is refused too" || bad "git --literal-pathspecs commit, as wiki.sh commits, is refused too" "exit $code: $out"
+check "and nothing was committed" bash -c "! git -C '$HK/r' rev-parse -q --verify HEAD >/dev/null"
+# Folders that differ only in case are one folder on a disk that ignores case, so on a Mac clone.
+hknew; hkidx Evil/HEAD; hkg commit -q -m one; hkidx evil/objects/x/1 evil/refs/y/1
+hkrefused "a HEAD committed under another case of the folder counts" evil
+hknew; hkidx Evil/objects/x/1 Evil/refs/y/1; hkg commit -q -m one; hkidx evil/HEAD
+hkrefused "and objects and refs committed under another case count when HEAD comes last" evil
+# A name that isn't UTF-8, in each locale the suite is run in.
+hknew; hkidx "$(printf 'x\377y')/e/HEAD" "$(printf 'x\377y')/e/objects/x/1" "$(printf 'x\377y')/e/refs/y/1"
+hkrefused "a folder whose name isn't UTF-8 doesn't hide them" "$(printf 'x\377y')/e"
+# A change of type alone is looked at too.
+hknew; hkadd e/HEAD e/objects/x/1 e/refs/y/1; ln -s HEAD "$HK/r/e/config"; hkg add -A; hkg commit -q -m one
+unlink "$HK/r/e/config"; printf 'x\n' > "$HK/r/e/config"; hkg add -A
+hkrefused "a commit that only turns a link into a file there is refused" e
+# A staged path that is itself the folder: a link to one, or a submodule's place.
+hknew; mkdir -p "$HK/target/objects/x" "$HK/target/refs/y"; printf 'x\n' > "$HK/target/HEAD"
+ln -s "$HK/target" "$HK/r/e"; hkg add -A
+hkrefused "a staged link to such a folder is refused" e
+hknew; mkdir -p "$HK/r/g/objects/x" "$HK/r/g/refs/y"; printf 'x\n' > "$HK/r/g/HEAD"
+hkg update-index --add --cacheinfo "160000,$(printf 'x\n' | hkg hash-object --stdin),g"
+hkrefused "and so is a submodule's place that holds them" g
+rm -rf "$HK/target"
+# git takes HEAD only as a file or a link, and objects and refs only as folders.
+hknew; hkadd wiki/HEAD/a.md wiki/objects/b.md wiki/refs/c.md
+hkpasses "a folder called HEAD beside folders objects and refs commits"
+rm -rf "$HK/r/wiki/HEAD"
+hkpasses "and does from the index alone"
+hknew; hkadd p/HEAD p/objects p/refs
+hkpasses "a file HEAD beside files called objects and refs commits"
+hknew; hkidx p/HEAD p/objects/x/1 p/refs/y/1
+hkrefused "the three in the index alone, in their own case, are refused" p
+# Through wiki sync itself. On a disk that ignores case, sync's own look finds them first.
+if [ -e "$HK/probe/a" ]; then
+  skipped "the hook under wiki sync with other-case names (sync refuses them itself on this disk)"
+else
+  mkdir -p "$E/wiki/cs/OBJECTS/x" "$E/wiki/cs/Refs/y"
+  printf 'ref: refs/heads/main\n' > "$E/wiki/cs/head"; : > "$E/wiki/cs/OBJECTS/x/1"; : > "$E/wiki/cs/Refs/y/1"
+  out="$(h4w e sync demo -m "demo: cs" 2>&1)"; code=$?
+  [ "$code" != 0 ] && case "$out" in *"demo/wiki/cs holds HEAD"*) true ;; *) false ;; esac && ok "wiki sync's commit is refused by the hook for other-case names" || bad "wiki sync's commit is refused by the hook for other-case names" "exit $code: $out"
+  check "and they weren't committed" bash -c "! git -C '$H4/e/wikis' ls-tree -r --name-only HEAD | grep -q 'wiki/cs/'"
+  h4g e reset -q 2>/dev/null; rm -rf "$E/wiki/cs"
+fi
+# objects and refs as git can take them: a submodule's place or a link, in the index or on disk.
+hkoid="$(printf 'x\n' | git hash-object --stdin)"
+hknew; hkidx evil/HEAD
+hkg update-index --add --cacheinfo "160000,$hkoid,evil/objects"; hkg update-index --add --cacheinfo "160000,$hkoid,evil/refs"
+hkrefused "objects and refs staged as submodules beside HEAD are refused" evil
+hknew; hkadd evil/HEAD; ln -s . "$HK/r/evil/objects"; ln -s . "$HK/r/evil/refs"; hkg add evil
+unlink "$HK/r/evil/objects"; unlink "$HK/r/evil/refs"
+hkrefused "and as links staged, then gone from the disk" evil
+hknew; hkg config core.symlinks false; hkadd evil/HEAD evil/objects evil/refs
+hkg update-index --add --cacheinfo "120000,$hkoid,evil/objects"; hkg update-index --add --cacheinfo "120000,$hkoid,evil/refs"
+hkrefused "and as links in the index, plain files on a disk that has no links" evil
+hknew; hkadd evil/HEAD evil/objects/x/1; ln -s ../b "$HK/r/evil/refs"; hkg add evil
+hkrefused "and a refs that links to nothing yet" evil
+hknew; hkg config diff.ignoreSubmodules all; mkdir -p "$HK/r/g/objects/x" "$HK/r/g/refs/y"; printf 'x\n' > "$HK/r/g/HEAD"
+hkg update-index --add --cacheinfo "160000,$hkoid,g"
+hkrefused "a submodule's place that holds them is seen with diff.ignoreSubmodules=all" g
+hknew; hkadd "e v*l/HEAD" "e v*l/objects	x" "e v*l/refs x"
+hkpasses "plain files whose names start objects and refs, with a tab or a space, commit"
 # The files at the top of the collection itself, where it has no .git: said, not passed over in silence.
 mkdir -p "$H4/f"
 h4w f init >/dev/null 2>&1
