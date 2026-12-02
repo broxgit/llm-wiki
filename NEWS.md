@@ -5,6 +5,13 @@ What's new in llm-wiki outside the handbook, written for the person using it. Ha
 Format: one `## YYYY-MM-DD: title` section per entry, newest first. The date is the day the entry is written, in UTC, and several entries can share a day. Each title is different. Under it, one line starting `- ` for each change a user would notice, four at most, and nothing else. Leave out what they wouldn't notice: the pull request has that. Add a `- Do:` line only when there is something for them to do. `wiki update` prints these as they are, so a long entry is a long update.
 
 
+## 2026-12-02: A background compile reaches only your wikis, and syncs only what a compile writes
+
+- A background compile's agent reads only your wikis, edits only its wiki's pages, index and log, gets no tokens, and doesn't read your `settings.json`.
+- A run that changed what a compile never writes, such as a note in `raw/` or a rule, is held: that wiki won't sync until you run `wiki compile <wiki> --clear`.
+- A run that fails or runs out of time syncs nothing, and puts back what it changed where it can, keeping a copy beside its log. `wiki status` says which.
+- Do: if the agent needs a variable, name it in `~/.config/llm-wiki/compile` as `env=NAME`. Sign-in through an `apiKeyHelper` won't reach it.
+
 ## 2026-12-01: A background compile files open items and feedback, in the right wiki
 
 - A background compile now files a note's `Waiting:`, `Due:`, `Done:` and `Feedback:` lines in `open.md` and `patterns.md`. Claude Code refused them before.
