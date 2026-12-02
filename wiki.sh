@@ -14506,9 +14506,82 @@ ext_wanting() {
   done
 }
 
+# A sync's paths wait for an extension's run in its state folder, a file for each sync:
+# <key>.next~<pid>-<random>-<count>, written whole as <key>.part~<the same> and then renamed,
+# so a run takes a batch whole or not at all, and two syncs never write into one file. A run
+# renames each batch it takes to <key>.taken~<the same>, sorts them into <key>.changed and
+# removes them. An older version appended to <key>.next and took it as <key>.taken, so an
+# upgrade can leave either; one left by a run that died is taken by the next. Only digits and
+# dashes follow the ~, which no file of another key can end in, since every one ends in a
+# suffix with a dot: whatever a wiki's name holds, key sync-a never takes sync-a.next~1's.
+# ext_queue_ok <folder> <key> <file>: whether the file is one of that key's batches.
+ext_queue_ok() {
+  local rest LC_ALL=C  # no command runs here, so the local is enough
+  case "$3" in
+    "$1/$2.next" | "$1/$2.taken") return 0 ;;
+    "$1/$2.next~"*) rest="${3#"$1/$2.next~"}" ;;
+    "$1/$2.taken~"*) rest="${3#"$1/$2.taken~"}" ;;
+    *) return 1 ;;
+  esac
+  case "$rest" in '' | *[!0-9-]*) return 1 ;; esac
+}
+# ext_queue <folder> <key> <paths>: queue one sync's paths for a run.
+EXT_QUEUED=0
+ext_queue() {
+  local dir="$1" key="$2" part id
+  EXT_QUEUED=$((EXT_QUEUED + 1))
+  part="$$-$RANDOM-$EXT_QUEUED"
+  printf '%s\n' "$3" 2>/dev/null > "$dir/$key.part~$part" || { rm -f "${dir:?}/${key:?}.part~$part"; return 1; }
+  # The process id is enough while this one lives. The random part is for an id used again later.
+  id="$part"
+  while [ -e "$dir/$key.next~$id" ]; do id="$$-$RANDOM-$EXT_QUEUED"; done
+  mv -f "$dir/$key.part~$part" "$dir/$key.next~$id" 2>/dev/null && return 0
+  rm -f "${dir:?}/${key:?}.part~$part"
+  return 1
+}
+# ext_queue_take <folder> <key>: take every batch queued for the key into <key>.changed. Fails
+# when there was none. Only a run holding <key>.running calls it, so one takes at a time.
+ext_queue_take() {
+  local dir="$1" key="$2" f rest took=()
+  # Each list is made before anything is renamed, so a batch is never counted twice.
+  for f in "$dir/$key.next" "$dir/$key.taken" "$dir/$key".next~* "$dir/$key".taken~*; do
+    [ -f "$f" ] && [ ! -L "$f" ] && ext_queue_ok "$dir" "$key" "$f" || continue
+    case "$f" in
+      "$dir/$key.next~"* | "$dir/$key.next")
+        # Its own id, unless a run that died left a batch taken under that one: mv would write over it.
+        rest="${f#"$dir/$key.next"}"; rest="${rest#\~}"
+        while [ -z "$rest" ] || [ -e "$dir/$key.taken~$rest" ] || [ -L "$dir/$key.taken~$rest" ]; do rest="$$-$RANDOM-0"; done
+        ;;
+      *) took+=("${f#"$dir/$key"}"); continue ;;
+    esac
+    mv "$f" "$dir/$key.taken~$rest" 2>/dev/null || continue
+    took+=(".taken~$rest")
+  done
+  [ "${#took[@]}" -gt 0 ] || return 1
+  # What couldn't be sorted into .changed stays taken, for the next run: the extension is not
+  # run on a list that is short or left from last time.
+  for f in "${took[@]}"; do [ -r "$dir/$key$f" ] || return 1; done
+  for f in "${took[@]}"; do cat "$dir/$key$f"; done 2>/dev/null | LC_ALL=C sort -u > "$dir/$key.part.changed" 2>/dev/null \
+    && mv -f "$dir/$key.part.changed" "$dir/$key.changed" 2>/dev/null || { rm -f "${dir:?}/${key:?}.part.changed"; return 1; }
+  for f in "${took[@]}"; do rm -f "${dir:?}/${key:?}$f"; done
+}
+# ext_queue_drop <folder> <key>: throw away what is queued for the key, for an extension that
+# isn't set up. A batch a sync is still writing is left: it is renamed into place whole. Done
+# holding <key>.running, as a take is, so a run that is sorting its batches keeps them; when a
+# run holds it, nothing is dropped this time.
+ext_queue_drop() {
+  local dir="$1" key="$2" f
+  dir_take "$dir/$key.running" || return 0
+  for f in "$dir/$key.next" "$dir/$key.taken" "$dir/$key".next~* "$dir/$key".taken~*; do
+    [ -f "$f" ] && [ ! -L "$f" ] && ext_queue_ok "$dir" "$key" "$f" || continue
+    rm -f "${dir:?}/${key:?}${f#"$dir/$key"}"
+  done
+  dir_give "${dir:?}/${key:?}.running"
+}
+
 # ext_run <name> <event> [wiki]: one run of an extension for an event, with its output
 # in a log and how it ended in a status file. One at a time for each extension, event
-# and wiki: a sync that arrives while a run is going leaves its paths in .next, and the
+# and wiki: a sync that arrives while a run is going leaves its paths queued, and the
 # run takes them when it ends. Prints how it ended.
 ext_run() {
   local n="$1" ev="$2" wiki="${3:-}" f dir key pid t code state
@@ -14517,18 +14590,18 @@ ext_run() {
   ext_collections
   key="$(ext_key "$ev" "$wiki")"
   mkdir -p "$dir" 2>/dev/null || return 0
-  # Not set up, or missing what it is written in: `wiki status` says so, with the fix.
-  if ! ext_ready "$n" >/dev/null; then echo "$n: not set up"; return 0; fi
+  # Not set up, or missing what it is written in: `wiki status` says so, with the fix. The paths
+  # queued for it go too: every sync queues them before this is known, and they would pile up.
+  if ! ext_ready "$n" >/dev/null; then
+    [ "$ev" != sync ] || ext_queue_drop "$dir" "$key"
+    echo "$n: not set up"; return 0
+  fi
   # A run that died without tidying up: nothing lasts past the time limit.
   ! dir_stale "$dir/$key.running" "$(( (EXT_EVENT_SECONDS / 60 + 2) * 60 ))" || dir_takeover "${dir:?}/${key:?}.running" "$(( (EXT_EVENT_SECONDS / 60 + 2) * 60 ))" || true
   # Taken with dir_take, as every lock made of a folder is: mkdir alone can say yes to two at once.
   dir_take "$dir/$key.running" || { echo "$n: already running"; return 0; }
   while :; do
-    if [ "$ev" = sync ]; then
-      mv "$dir/$key.next" "$dir/$key.taken" 2>/dev/null || break
-      LC_ALL=C sort -u "$dir/$key.taken" > "$dir/$key.changed"
-      rm -f "${dir:?}/${key:?}.taken"
-    fi
+    if [ "$ev" = sync ]; then ext_queue_take "$dir" "$key" || break; fi
     (
       user_locale
       LLM_WIKI="$REPO/wiki.sh" LLM_WIKI_CMD="$WIKI_CMD" WIKIS_DIR="$WIKIS_DIR" LLM_WIKI_EXTENSION="$EXT_API" \
@@ -14600,7 +14673,7 @@ ext_sync_event() {
   key="$(ext_key sync "$wiki")"
   for n in $want; do
     mkdir -p "$EXT_STATE/$n" 2>/dev/null || continue
-    printf '%s\n' "$changed" >> "$EXT_STATE/$n/$key.next"
+    ext_queue "$EXT_STATE/$n" "$key" "$changed" || continue
     ext_launch "$n" sync "$wiki"
   done
 }
