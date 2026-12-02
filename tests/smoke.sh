@@ -12319,7 +12319,8 @@ gtick >/dev/null
 check "a failing run that passes clears its notice" test "$(ncount)" = 0
 check "with remember off (the default) no note is saved" test "$(find "$GW/ghdemo/raw" -name '*ci-*' | wc -l | tr -d ' ')" = 0
 expect "remember is off unless turned on" "remember	no	default" "$GEXT" --wiki-settings
-"$W" extensions set github remember yes >/dev/null 2>&1
+# A person turns it on, at a terminal (the setup); here the file says so, as that writes it.
+printf 'remember = yes\n' >> "$XDG_CONFIG_HOME/llm-wiki/github"
 runs feat-x "$(run_row 1007 CI 11 completed failure abc1234def00)" "$(run_row 1003 Lint 12 completed success abc1234def00)"
 fail_run 1007
 gtick >/dev/null
@@ -12602,16 +12603,51 @@ printf 'watch = %s\n' "$GX/clone" > "$XDG_CONFIG_HOME/llm-wiki/github"
 
 # Settings, as a session sees and changes them.
 out="$("$GEXT" --wiki-settings 2>&1)"
-check "--wiki-settings lists twelve settings: five a session sets and seven only a terminal does" test "$(printf '%s\n' "$out" | wc -l | tr -d ' ')" = 12
+check "--wiki-settings lists twelve settings: four a session sets, remember, which a session only turns off, and seven only a terminal sets" test "$(printf '%s\n' "$out" | wc -l | tr -d ' ')" = 12
 check "each with five tab-separated fields" bash -c "printf '%s\n' \"\$1\" | awk -F '\t' 'NF != 5 { exit 1 }'" _ "$out"
-case "$out" in "watch	$GX/clone	file	"*"	set"$'\n'"remember	no	default	"*"	set"$'\n'"notice	yes	default	"*"	set"$'\n'"desktop	yes	default	"*"	set"$'\n'"fix	"*"	terminal"$'\n'"fix_agent	"*"	terminal"$'\n'"fix_model	"*"	terminal"$'\n'"fix_allow	"*"	terminal"$'\n'"fix_max_files	"*"	terminal"$'\n'"fix_max_lines	"*"	terminal"$'\n'"fix_build	"*"	terminal") ok "the settings are watch, remember, notice and desktop, then the seven fix settings marked terminal, with what they are and where from" ;; *) bad "the settings are watch, remember, notice and desktop, then the six fix settings marked terminal, with what they are and where from" "$out" ;; esac
+case "$out" in "watch	$GX/clone	file	"*"	set"$'\n'"remember	no	default	"*"	terminal"$'\n'"notice	yes	default	"*"	set"$'\n'"desktop	yes	default	"*"	set"$'\n'"fix	"*"	terminal"$'\n'"fix_agent	"*"	terminal"$'\n'"fix_model	"*"	terminal"$'\n'"fix_allow	"*"	terminal"$'\n'"fix_max_files	"*"	terminal"$'\n'"fix_max_lines	"*"	terminal"$'\n'"fix_build	"*"	terminal") ok "the settings are watch, remember (terminal while it is off), notice and desktop, then the seven fix settings marked terminal, with what they are and where from" ;; *) bad "the settings are watch, remember (terminal while it is off), notice and desktop, then the seven fix settings marked terminal, with what they are and where from" "$out" ;; esac
 CF="$XDG_CONFIG_HOME/llm-wiki/github"
 cp "$CF" "$GX/github.keep"
-check "--wiki-set sets remember" bash -c "'$GEXT' --wiki-set remember yes >/dev/null && grep -qx 'remember = yes' '$CF'"
+# remember has the tick write notes into a wiki with nobody watching: a session never turns it on,
+# from a pipe or at a terminal, as Jira's auto_close. It may turn it off, or clear it.
+check "--wiki-set never turns remember on" gexits 2 "$GEXT" --wiki-set remember yes
+check "nor does it at a terminal" bash -c "'$TTYRUN' '$GEXT' --wiki-set remember yes </dev/null >/dev/null 2>&1; [ \$? -eq 2 ]"
+check "nor in an agent's shell at a terminal" bash -c "env CLAUDECODE=1 '$TTYRUN' '$GEXT' --wiki-set remember yes </dev/null >/dev/null 2>&1; [ \$? -eq 2 ]"
+check "and the file has no remember line after it" bash -c "! grep -q '^remember' '$CF'"
+expect "the refusal says the user turns it on in a terminal, and that a session may turn it off" "The user turns it on in a terminal: " "$GEXT" --wiki-set remember yes
+expect "the settings say who turns it on while it is off" "The user turns it on, in a terminal: " "$GEXT" --wiki-settings
 check "and says so in a line" test "$("$GEXT" --wiki-set remember no)" = "remember set in $CF"
 check "a - clears a setting" bash -c "'$GEXT' --wiki-set remember - >/dev/null && ! grep -q '^remember' '$CF'"
-check "watch takes folders that exist, with ~ for home" bash -c "mkdir -p '$HOME/ghw-folder' && '$GEXT' --wiki-set watch '~/ghw-folder, $GX/clone' >/dev/null && grep -qx 'watch = $HOME/ghw-folder, $GX/clone' '$CF'"
-rm -rf "$HOME/ghw-folder"
+printf 'remember = yes\n' >> "$CF"
+check "while it is on, a session may turn it off" bash -c "'$GEXT' --wiki-settings | grep -q '^remember	yes	file	.*A session may turn it off (no).*	set\$' && '$GEXT' --wiki-set remember no >/dev/null && grep -qx 'remember = no' '$CF'"
+cp "$GX/github.keep" "$CF"
+# watch says which clones that is done for: a session may take one off, never add one.
+mkdir -p "$HOME/ghw-folder"
+check "--wiki-set watch adds no clone" gexits 2 "$GEXT" --wiki-set watch "$HOME/ghw-folder, $GX/clone"
+expect "and says the user adds one with github watch" "isn't watched yet" "$GEXT" --wiki-set watch "$HOME/ghw-folder, $GX/clone"
+check "and the file is as it was" cmp -s "$CF" "$GX/github.keep"
+printf 'watch = %s, %s\n' "$HOME/ghw-folder" "$GX/clone" > "$CF"
+check "it takes one off, with ~ for home, kept as the folder is on disk" bash -c "'$GEXT' --wiki-set watch '~/ghw-folder' >/dev/null && grep -qx \"watch = \$(python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' '$HOME/ghw-folder')\" '$CF'"
+printf 'watch = %s, %s\n' "$HOME/ghw-folder" "$GX/clone" > "$CF"
+check "an entry given as it is written in the list stays so" bash -c "'$GEXT' --wiki-set watch '$GX/clone' >/dev/null && grep -qx 'watch = $GX/clone' '$CF'"
+check "and clears the list" bash -c "'$GEXT' --wiki-set watch - >/dev/null && ! grep -q '^watch' '$CF'"
+# A link, or a .. through one, that leads to a watched clone today could lead to another tomorrow:
+# what isn't in the list as written is kept as the folder it is on disk, never as the link.
+printf 'watch = %s\n' "$GX/clone" > "$CF"
+mkdir -p "$GX/aliases/sub"
+ln -s "$GX/clone" "$GX/aliases/alias"
+ln -s "$GX/aliases/sub" "$GX/aliases/dirlink"
+"$GEXT" --wiki-set watch "$GX/clone, $GX/aliases/alias, $GX/aliases/dirlink/../alias" >/dev/null 2>&1
+check "a link to a watched clone, given beside it, is kept once, as the clone, not as the link" bash -c "grep -qx 'watch = $GX/clone' '$CF'"
+printf 'watch = %s\n' "$GX/clone" > "$CF"
+"$GEXT" --wiki-set watch "$GX/aliases/alias" >/dev/null 2>&1
+check "given alone, it is kept as the folder it leads to" bash -c "grep -qx \"watch = \$(python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' '$GX/clone')\" '$CF'"
+mkdir -p "$GX/elsewhere"
+rm -f "$GX/aliases/alias"
+ln -s "$GX/elsewhere" "$GX/aliases/alias"
+check "so pointing the link somewhere else later watches nothing new" bash -c "! grep -q 'elsewhere\|aliases' '$CF'"
+check "a link to a clone that isn't watched is refused" gexits 2 "$GEXT" --wiki-set watch "$GX/aliases/alias"
+rm -rf "$GX/aliases" "$GX/elsewhere" "$HOME/ghw-folder"
 cp "$GX/github.keep" "$CF"
 check "an unknown key exits 2" gexits 2 "$GEXT" --wiki-set colour red
 expect "naming the settings there are" "Settings: watch, remember, notice" "$GEXT" --wiki-set colour red
@@ -12626,7 +12662,8 @@ check "a control character in a value exits 2" gexits 2 "$GEXT" --wiki-set remem
 check "and so does a line separator" gexits 2 "$GEXT" --wiki-set watch "$(printf '%s\xe2\x80\xa8remember = yes' "$GX/clone")"
 check "a newline too" gexits 2 "$GEXT" --wiki-set watch "$(printf '%s\nremember = yes' "$GX/clone")"
 check "and the file is as it was after each refusal" test "$(cat "$CF")" = "$before"
-expect "extensions set goes through it" "remember set in" "$W" extensions set github remember yes
+expect "extensions set goes through it" "remember set in" "$W" extensions set github remember no
+refuse "and refuses remember yes, from a session" "$W" extensions set github remember yes
 expect "extensions settings lists them" "notice" "$W" extensions settings github
 "$W" extensions set github remember - >/dev/null 2>&1
 
@@ -12991,7 +13028,7 @@ expect "the refusal says why, and where a person sets it" "only a person at a te
 expect "fix is turned on only by fix on" "github fix on" "$GEXT" --wiki-set fix "$FC"
 out="$("$GEXT" --wiki-settings)"
 check "--wiki-settings marks each of the seven terminal" test "$(printf '%s\n' "$out" | awk -F '\t' '$1 ~ /^fix/ && $5 == "terminal"' | wc -l | tr -d ' ')" = 7
-check "and the other five set" test "$(printf '%s\n' "$out" | awk -F '\t' '$1 !~ /^fix/ && $5 == "set"' | wc -l | tr -d ' ')" = 5
+check "and of the other five, four set, and remember terminal while it is off" test "$(printf '%s\n' "$out" | awk -F '\t' '$1 !~ /^fix/ && $5 == "set" { s++ } $1 == "remember" && $2 == "no" && $5 == "terminal" { r++ } END { print s "/" r }')" = 4/1
 expect "and the guide says each is a terminal's" "Terminal only." "$W" setup --guide github
 # Setup, at a terminal, asks after the existing questions, and keeps what is there on Enter.
 fixon off "$FC" >/dev/null
@@ -13355,8 +13392,9 @@ case "$(foutcome 4090)" in "pushed "*) ok "and the outcome arrived on record, pu
 check "with its own log, only the user reads" test "$(mode_of "$GLOGX/fix/4090.log")" = 0o600
 check "and the fix's commit is on the branch" test "$(git -C "$FB" rev-list --count "$FSHA_X..feat-x")" = 1
 check "a state file written by the tick after it didn't put the attempt back to running" bash -c "env PATH='$FPATH' LLM_WIKI_EVENTS=wait '$W' extensions tick >/dev/null 2>&1; case \"\$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))[\"repos\"][\"acme/ghdemo\"][\"fix\"][\"attempts\"][\"4090\"][\"outcome\"])' '$GSTATE')\" in pushed*) true ;; *) false ;; esac"
-# A fix, then the pass: the note says it was unattended, and names the commit.
-"$W" extensions set github remember yes >/dev/null 2>&1
+# A fix, then the pass: the note says it was unattended, and names the commit. remember is on as a
+# person's setup leaves it.
+printf 'remember = yes\n' >> "$XDG_CONFIG_HOME/llm-wiki/github"
 FIXED="$(git -C "$FB" rev-parse feat-x)"
 runs feat-x "$(run_row 4091 CI 11 completed success "$FIXED")" "$(run_row 4090 CI 11 completed failure "$FSHA_X")"
 ftick >/dev/null 2>&1
@@ -16908,6 +16946,10 @@ if section "Extension schedule"; then
 # The machine runs `extensions tick --due` every five minutes, and a desktop notification can be shown.
 # Every system tool is a stand-in that records its calls: no real launchctl, systemctl, crontab,
 # osascript or notify-send is ever run, and every folder is inside $T.
+# A folder a group can write to is one other users can change, so every folder made here is made
+# as a person's usually is, whatever umask the suite runs with.
+SAVED_UMASK="$(umask)"
+umask 022
 SX="$T/sx"
 SXB="$SX/bin"
 SXH="$SX/home"
@@ -16939,7 +16981,13 @@ cat > "$SXB/crontab" <<'FAKE'
 D="$(dirname "$0")"
 echo "$*" >> "$D/crontab.calls"
 case "$1" in
-  -l) [ -f "$D/crontab.txt" ] || { echo "no crontab for you" >&2; exit 1; }; cat "$D/crontab.txt" ;;
+  -l)
+    [ ! -f "$D/fail-list" ] || { echo "crontab: can't open your crontab: Input/output error" >&2; exit 1; }
+    if [ -f "$D/fail-second-list" ]; then
+      n="$(cat "$D/list.count" 2>/dev/null || echo 0)"; n=$((n + 1)); echo "$n" > "$D/list.count"
+      [ "$n" -lt 2 ] || exit 1
+    fi
+    [ -f "$D/crontab.txt" ] || { echo "no crontab for you" >&2; exit 1; }; cat "$D/crontab.txt" ;;
   -) [ ! -f "$D/fail-crontab" ] || exit 1; cat > "$D/crontab.txt" ;;
   *) exit 2 ;;
 esac
@@ -16960,11 +17008,14 @@ unset LLM_WIKI_NO_NOTIFY
 "$W" init >/dev/null 2>&1
 PLIST="$HOME/Library/LaunchAgents/io.github.llm-wiki.tick.plist"
 UNITS="$XDG_CONFIG_HOME/systemd/user"
-sx() { env LLM_WIKI_TEST_OS=darwin "$W" "$@"; }
-sxl() { env LLM_WIKI_TEST_OS=linux "$W" "$@"; }
+# Turning it on takes a person at a terminal, so these run at one (tty_run.py), in no agent's shell.
+# sxp runs with no terminal, as a session's pipe does.
+sx() { env LLM_WIKI_TEST_OS=darwin "$TTYRUN" "$W" "$@" </dev/null; }
+sxl() { env LLM_WIKI_TEST_OS=linux "$TTYRUN" "$W" "$@" </dev/null; }
+sxp() { env LLM_WIKI_TEST_OS=darwin "$W" "$@"; }
 # calls <tool>: what the stand-in was asked, one call a line.
 calls() { cat "$SXB/$1.calls" 2>/dev/null || true; }
-reset_calls() { rm -f "$SXB"/*.calls "$SXB/crontab.txt" "$SXB/fail-bootstrap" "$SXB/fail-load" "$SXB/not-loaded" "$SXB/no-bus" "$SXB/fail-enable" "$SXB/fail-crontab"; }
+reset_calls() { rm -f "$SXB"/*.calls "$SXB/crontab.txt" "$SXB/fail-list" "$SXB/fail-second-list" "$SXB/list.count" "$SXB/fail-bootstrap" "$SXB/fail-load" "$SXB/not-loaded" "$SXB/no-bus" "$SXB/fail-enable" "$SXB/fail-crontab"; }
 plist_has() { python3 -c 'import plistlib, sys
 d = plistlib.load(open(sys.argv[1], "rb"))
 exec(sys.argv[2])' "$PLIST" "$1" "${2:-}"; }
@@ -16972,6 +17023,17 @@ exec(sys.argv[2])' "$PLIST" "$1" "${2:-}"; }
 exits() { local want="$1"; shift; "$@" >/dev/null 2>&1; [ "$?" -eq "$want" ]; }
 # lastcall: the notifier's last call, one word a line, from the --call-- line on.
 lastcall() { awk '/^--call--$/ { buf = "" } { buf = buf $0 "\n" } END { printf "%s", buf }' "$SXB/notify.calls"; }
+# real <path>: the path as it is on disk, every link followed: what a job's file names.
+real() { python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$1"; }
+# Every folder a test may write is in a temp folder, which a job never takes anything from. So a
+# copy of wiki.sh with no temp folder of the system's, run with no TMPDIR or one the test names,
+# shows what is taken from a folder that isn't one. Nothing else in it differs.
+notemp() { sed 's|^SCHED_TEMPS=.*|SCHED_TEMPS=""|' "$W" > "$1/wiki.sh" && chmod +x "$1/wiki.sh" && cp "$REPO/ui.sh" "$1/"; }
+# A place for a collection the job is given that is in no temp folder and that nothing writes to:
+# a name that isn't there, in this checkout, which the job's command is in, so it passes the same
+# check wherever the suite runs. A system folder's permissions differ from one machine to the next:
+# GitHub's runner leaves /usr/share open to more than root. Nothing has to be there, nor is made.
+SXSYS="$REPO/llm-wiki-nonesuch-$$"
 
 # Nothing is installed, and with no extension that works by itself there is nothing to install.
 expect "schedule status says it is off, with the fix" "Run: " sx extensions schedule
@@ -16991,14 +17053,38 @@ chmod +x "$SX/ext/wiki-stk"
 expect "setup --list has a schedule row, off, once an extension works by itself" "schedule            off" "$W" setup --list
 expect "status lists the extension's own interval" "stk: every 24h" sx extensions schedule
 
+# Turning it on installs a job that runs with nobody watching, so a person does it, at a terminal
+# (code review M26): never from an agent's shell, even one at a terminal, nor with no terminal.
+reset_calls
+out="$(env CLAUDECODE=1 LLM_WIKI_TEST_OS=darwin "$TTYRUN" "$W" extensions schedule on </dev/null 2>&1)"; code=$?
+[ "$code" = 1 ] && case "$out" in *"so a person turns it on at a terminal, not an agent. Agents: tell the user to run "*" extensions schedule on in a terminal"*) true ;; *) false ;; esac && ok "from an agent's shell, even at a terminal, schedule on is refused, with what to tell the user" || bad "from an agent's shell, even at a terminal, schedule on is refused, with what to tell the user" "exit $code: $out"
+check "and nothing was installed" test ! -e "$PLIST" -a -z "$(calls launchctl)"
+check "nor from Codex's shell" exits 1 env CODEX_SANDBOX=seatbelt LLM_WIKI_TEST_OS=darwin "$TTYRUN" "$W" extensions schedule on
+expect "with no terminal it is refused too" "so a person turns it on at a terminal, not an agent" sxp extensions schedule on </dev/null
+check "exit 1, and nothing installed" bash -c "$(declare -f sxp); W='$W'; sxp extensions schedule on </dev/null >/dev/null 2>&1; [ \$? -eq 1 ] && [ ! -e '$PLIST' ] && [ ! -e '$SXB/launchctl.calls' ]"
+check "on Linux too, with no unit written and no crontab line" bash -c "env LLM_WIKI_TEST_OS=linux '$W' extensions schedule on </dev/null >/dev/null 2>&1; [ \$? -eq 1 ] && [ ! -e '$UNITS/llm-wiki-tick.timer' ] && [ ! -e '$SXB/crontab.txt' ] && [ ! -e '$SXB/systemctl.calls' ]"
+expect "status works from an agent's shell" "schedule: off" env CLAUDECODE=1 LLM_WIKI_TEST_OS=darwin "$W" extensions schedule
+check "and off, with no terminal" exits 0 env CLAUDECODE=1 LLM_WIKI_TEST_OS=darwin "$W" extensions schedule off
+
 # macOS: a LaunchAgent.
 reset_calls
 out="$(sx extensions schedule on 2>&1)"
 case "$out" in *"schedule on: every 5 minutes, by launchd."*"Installed in: "*"io.github.llm-wiki.tick.plist"*"Log: "*"schedule.log"*"extensions schedule off"*) ok "schedule on says what was installed, where, how often, its log and how to turn it off" ;; *) bad "schedule on says what was installed, where, how often, its log and how to turn it off" "$out" ;; esac
 check "it writes a plist that parses, with the command, --due and every 300 seconds" plist_has 'assert d["Label"] == "io.github.llm-wiki.tick" and d["ProgramArguments"] == [sys.argv[3], "extensions", "tick", "--due"] and d["StartInterval"] == 300 and d["RunAtLoad"] is False and d["ProcessType"] == "Background"' "$W"
-check "with the PATH of the shell that installed it" bash -c "python3 -c 'import plistlib, sys, os; d = plistlib.load(open(sys.argv[1], \"rb\")); assert d[\"EnvironmentVariables\"][\"PATH\"] == os.environ[\"PATH\"]' '$PLIST'"
-check "and WIKIS_DIR, since this collection is not ~/wikis" plist_has 'assert d["EnvironmentVariables"]["WIKIS_DIR"] == sys.argv[3]' "$WIKIS_DIR"
-check "and the log for both outputs" plist_has 'assert d["StandardOutPath"] == d["StandardErrorPath"] == sys.argv[3] + "/llm-wiki/schedule.log"' "$XDG_STATE_HOME"
+# The job's PATH is a fixed list, never the installing shell's: of the user's own folders, Homebrew's
+# and the system's, those that are there and in no temp folder. This home is in one, so its are left out.
+SXPATH="$HOME/.local/bin $HOME/bin $HOME/.nix-profile/bin $HOME/.linuxbrew/bin /opt/homebrew/bin /usr/local/bin /home/linuxbrew/.linuxbrew/bin /opt/local/bin /snap/bin /run/current-system/sw/bin /nix/var/nix/profiles/default/bin /usr/bin /bin /usr/sbin /sbin"
+check "with a fixed PATH, not the shell's: each folder from the fixed list, there, and none in a temp folder" python3 -c 'import os, plistlib, sys
+p = plistlib.load(open(sys.argv[1], "rb"))["EnvironmentVariables"]["PATH"].split(":")
+fixed = sys.argv[2].split()
+assert p and p != os.environ["PATH"].split(":"), p
+assert all(e in fixed and os.path.isdir(e) and not e.startswith(sys.argv[3]) for e in p), p
+# /usr/bin is there whenever it and the folders above it are root'"'"'s alone, as they are on a stock system.
+if all(os.path.isdir(x) and os.stat(x).st_mode & 0o022 == 0 for x in ("/", "/usr", "/usr/bin")):
+    assert "/usr/bin" in p, p' "$PLIST" "$SXPATH" "$T"
+check "and the plist says which version wrote it" grep -qF '<!-- llm-wiki tick, schedule 2 -->' "$PLIST"
+check "and not WIKIS_DIR nor XDG_STATE_HOME, since this sandbox's are in a temp folder" plist_has 'e = d["EnvironmentVariables"]; assert "WIKIS_DIR" not in e and "XDG_STATE_HOME" not in e, e'
+check "so the log for both outputs is in the usual state folder" plist_has 'assert d["StandardOutPath"] == d["StandardErrorPath"] == sys.argv[3] + "/.local/state/llm-wiki/schedule.log"' "$HOME"
 check "launchctl was asked to bootstrap it into the user's domain" bash -c "grep -qx 'bootstrap gui/$(id -u) $PLIST' '$SXB/launchctl.calls'"
 check "the plist is where a LaunchAgent goes, in this sandbox's home" test -f "$SXH/Library/LaunchAgents/io.github.llm-wiki.tick.plist"
 expect "status says it is on, by launchd" "schedule: on, every 5 minutes (launchd)" sx extensions schedule
@@ -17012,8 +17098,18 @@ check "and loading the new one" bash -c "[ \$(grep -c '^bootstrap ' '$SXB/launch
 lacks "an extension that checks every 10 minutes gets no hint" "To check sooner" sx extensions schedule on
 "$W" extensions every stk default >/dev/null
 # A value with markup in it is escaped, never written as it is.
-out="$(env LLM_WIKI_TEST_OS=darwin WIKIS_DIR="$SX/w&<x>\"y'z" "$W" extensions schedule on 2>&1)"
-check "a collection path with markup characters still gives a plist that parses" plist_has 'assert d["EnvironmentVariables"]["WIKIS_DIR"] == sys.argv[3]' "$SX/w&<x>\"y'z"
+out="$(env LLM_WIKI_TEST_OS=darwin WIKIS_DIR="$SXSYS/w&<x>\"y'z" "$TTYRUN" "$W" extensions schedule on </dev/null 2>&1)"
+check "a collection path with markup characters still gives a plist that parses" plist_has 'assert d["EnvironmentVariables"]["WIKIS_DIR"] == sys.argv[3]' "$SXSYS/w&<x>\"y'z"
+case "$out" in *"Kept from this shell: WIKIS_DIR=$SXSYS/w&<x>\"y'z"*) ok "schedule on says, a line each, what it keeps from this shell: here the collection" ;; *) bad "schedule on says, a line each, what it keeps from this shell: here the collection" "$out" ;; esac
+# A byte that isn't UTF-8, under a UTF-8 locale: a Mac's sed stopped at it, and the value was lost.
+env LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 LLM_WIKI_TEST_OS=darwin WIKIS_DIR="$SXSYS/caf"$'\xe9' "$TTYRUN" "$W" extensions schedule on </dev/null >/dev/null 2>&1
+check "a collection path with a Latin-1 byte, under a UTF-8 locale, goes into the plist as it is" python3 -c 'import sys; sys.exit(0 if b"<string>" + sys.argv[2].encode() + b"\xe9</string>" in open(sys.argv[1], "rb").read() else 1)' "$PLIST" "$SXSYS/caf"
+# A link left where the new plist, or the copy of the one there, is made is replaced, never
+# written through: a session could have left one, pointing at a file it can change later.
+ln -s "$SX/planted.keep" "$PLIST.keep"
+ln -s "$SX/planted.new" "$PLIST.new"
+sx extensions schedule on >/dev/null 2>&1
+check "links left where the plist's new and kept copies go are replaced, not written through" test ! -e "$SX/planted.keep" -a ! -e "$SX/planted.new" -a ! -L "$PLIST" -a -f "$PLIST" -a ! -e "$PLIST.keep" -a ! -e "$PLIST.new"
 # off
 reset_calls
 expect "schedule off removes it, and says so" "schedule off: removed (launchd)" sx extensions schedule off
@@ -17047,35 +17143,134 @@ case "$out" in *"launchctl wouldn't load the new job, so the one that was there 
 check "the plist is the one that was there" cmp -s "$PLIST" "$SX/plist.was"
 check "and nothing is left beside it" test ! -e "$PLIST.keep" -a ! -e "$PLIST.new"
 reset_calls
-out="$(env LLM_WIKI_TEST_OS=darwin LLM_WIKI_LAUNCHCTL="$SXB/nonesuch" "$W" extensions schedule on 2>&1 || true)"
+out="$(env LLM_WIKI_TEST_OS=darwin LLM_WIKI_LAUNCHCTL="$SXB/nonesuch" "$TTYRUN" "$W" extensions schedule on </dev/null 2>&1 || true)"
 check "with no launchctl, a job that is there is left alone" cmp -s "$PLIST" "$SX/plist.was"
 # The job reaches the network as the shell does, and is never given a secret.
-out="$(env HTTPS_PROXY=http://proxy.example.test:3128 NO_PROXY=localhost GH_HOST=git.example.test HTTP_PROXY=http://user:hunter2@proxy.example.test:3128 GH_TOKEN=ghp_sekret123 JIRA_API_TOKEN=jira_sekret456 LLM_WIKI_TEST_OS=darwin "$W" extensions schedule on 2>&1)"
+out="$(env HTTPS_PROXY=http://proxy.example.test:3128 NO_PROXY=localhost GH_HOST=git.example.test HTTP_PROXY=http://user:hunter2@proxy.example.test:3128 GH_TOKEN=ghp_sekret123 JIRA_API_TOKEN=jira_sekret456 LLM_WIKI_TEST_OS=darwin "$TTYRUN" "$W" extensions schedule on </dev/null 2>&1)"
 check "a proxy and the gh host this shell uses go into the job" python3 -c 'import plistlib, sys; e = plistlib.load(open(sys.argv[1], "rb"))["EnvironmentVariables"]; sys.exit(0 if e.get("HTTPS_PROXY") == "http://proxy.example.test:3128" and e.get("NO_PROXY") == "localhost" and e.get("GH_HOST") == "git.example.test" else 1)' "$PLIST"
-check "and the folder its extensions are kept in, when that isn't the usual one" python3 -c 'import os, plistlib, sys; e = plistlib.load(open(sys.argv[1], "rb"))["EnvironmentVariables"]; sys.exit(0 if e.get("LLM_WIKI_EXTENSIONS_DIR") == sys.argv[2] else 1)' "$PLIST" "$LLM_WIKI_EXTENSIONS_DIR"
+check "the folders its settings and extensions come from, here in a temp folder, aren't given to it" python3 -c 'import plistlib, sys; e = plistlib.load(open(sys.argv[1], "rb"))["EnvironmentVariables"]; sys.exit(1 if "LLM_WIKI_EXTENSIONS_DIR" in e or "XDG_CONFIG_HOME" in e else 0)' "$PLIST"
+case "$out" in *"Not given to the job, since each is in a temp folder, can be changed by other users, or isn't a full path: WIKIS_DIR XDG_STATE_HOME XDG_CONFIG_HOME LLM_WIKI_EXTENSIONS_DIR. The job looks in the usual place instead. Do: "*) ok "and the command names them, and what to do" ;; *) bad "and the command names them, and what to do" "$out" ;; esac
+case "$out" in *"Kept from this shell: HTTPS_PROXY=http://proxy.example.test:3128"*"Kept from this shell: NO_PROXY=localhost"*"Kept from this shell: GH_HOST=git.example.test"*) ok "and says each proxy it keeps, a line each" ;; *) bad "and says each proxy it keeps, a line each" "$out" ;; esac
 check "a token never does, nor a proxy address with a password" bash -c "! grep -q 'sekret\|hunter2\|GH_TOKEN\|JIRA_API_TOKEN\|HTTP_PROXY' '$PLIST'"
 case "$out" in *"Not given to the job"*"GH_TOKEN JIRA_API_TOKEN HTTP_PROXY"*"Do: sign in a way that lasts"*) ok "and the command names what it left out, and what to do" ;; *) bad "and the command names what it left out, and what to do" "$out" ;; esac
 case "$out" in *sekret* | *hunter2*) bad "by name only, never a value" "$out" ;; *) ok "by name only, never a value" ;; esac
-lacks "with nothing left out, it says nothing about secrets" "Not given to the job" sx extensions schedule on
+lacks "with nothing left out, it says nothing about secrets" "no place for a secret" sx extensions schedule on
 sx extensions schedule off >/dev/null 2>&1
 reset_calls
-# A command or a PATH with a control character is refused.
-out="$(env LLM_WIKI_TEST_OS=darwin LLM_WIKI_CMD="$SX/wi"$'\n'"ki" "$W" extensions schedule on 2>&1 || true)"
-case "$out" in *"control character in it. Do: "*) ok "a wiki command whose path holds a newline is refused, with the fix" ;; *"control character"*) ok "a wiki command whose path holds a newline is refused, with the fix" ;; *) bad "a wiki command whose path holds a newline is refused, with the fix" "$out" ;; esac
+# A collection path with a control character is refused. LLM_WIKI_CMD and PATH never reach the job,
+# so a control character in either changes nothing in it.
+out="$(env LLM_WIKI_TEST_OS=darwin WIKIS_DIR="$SX/wi"$'\n'"ki" "$TTYRUN" "$W" extensions schedule on </dev/null 2>&1 || true)"
+case "$out" in *"a folder path has a control character in it. Do: "*) ok "a collection whose path holds a newline is refused, with the fix" ;; *) bad "a collection whose path holds a newline is refused, with the fix" "$out" ;; esac
 check "and nothing was installed" test ! -e "$PLIST" -a -z "$(calls launchctl)"
-out="$(env LLM_WIKI_TEST_OS=darwin PATH="$PATH:/x"$'\a'"y" "$W" extensions schedule on 2>&1 || true)"
-case "$out" in *"PATH has a control character in it. Do: "*) ok "a PATH with a control character is refused too" ;; *) bad "a PATH with a control character is refused too" "$out" ;; esac
-check "exit 1 for both" exits 1 env LLM_WIKI_TEST_OS=darwin LLM_WIKI_CMD="$SX/wi"$'\n'"ki" "$W" extensions schedule on
+check "exit 1 for it" exits 1 env LLM_WIKI_TEST_OS=darwin WIKIS_DIR="$SX/wi"$'\n'"ki" "$TTYRUN" "$W" extensions schedule on
+out="$(env LLM_WIKI_TEST_OS=darwin LLM_WIKI_CMD="$SX/wi"$'\n'"ki" PATH="$PATH:/x"$'\a'"y" "$TTYRUN" "$W" extensions schedule on </dev/null 2>&1 || true)"
+check "an LLM_WIKI_CMD and a PATH with control characters don't reach the job, which runs this copy" plist_has 'assert d["ProgramArguments"][0] == sys.argv[3] and "\a" not in d["EnvironmentVariables"]["PATH"]' "$W"
+sxp extensions schedule off >/dev/null 2>&1
 reset_calls
-out="$(env LLM_WIKI_TEST_OS=darwin LLM_WIKI_LAUNCHCTL="$SXB/nonesuch" "$W" extensions schedule on 2>&1 || true)"
+out="$(env LLM_WIKI_TEST_OS=darwin LLM_WIKI_LAUNCHCTL="$SXB/nonesuch" "$TTYRUN" "$W" extensions schedule on </dev/null 2>&1 || true)"
 case "$out" in *"launchctl isn't on this machine, so nothing was changed. Do: "*) ok "a Mac with no launchctl fails with what to do by hand" ;; *) bad "a Mac with no launchctl fails with what to do by hand" "$out" ;; esac
+
+# What the job runs is never the installing shell's to choose (code review L60, W0-1-F12): a shell's
+# environment can come from a project. A hostile one: a PATH led by a temp folder, with a relative
+# entry and an empty one, LLM_WIKI_CMD naming another program, and the places settings, extensions,
+# gh's settings and certificates come from set to a temp folder or a relative path.
+reset_calls
+mkdir -p "$SX/evilbin"
+out="$(env PATH="$SX/evilbin:./rel::$PATH" LLM_WIKI_CMD="$SX/evilbin/wiki" XDG_DATA_HOME="$SX/data" SSL_CERT_FILE="$SX/ca.pem" GH_CONFIG_DIR=./ghcfg LLM_WIKI_TEST_OS=darwin "$TTYRUN" "$W" extensions schedule on </dev/null 2>&1)"
+case "$out" in *"schedule on: every 5 minutes, by launchd."*) ok "with a hostile environment, it still installs" ;; *) bad "with a hostile environment, it still installs" "$out" ;; esac
+check "running this copy, never what LLM_WIKI_CMD names" plist_has 'assert d["ProgramArguments"][0] == sys.argv[3]' "$W"
+check "with no temp, relative or empty PATH entry" plist_has 'p = d["EnvironmentVariables"]["PATH"].split(":"); assert all(e.startswith("/") and not e.startswith(sys.argv[3]) for e in p), p' "$T"
+check "and none of the places the shell named in a temp folder or by a relative path" plist_has 'e = d["EnvironmentVariables"]; assert not set(e) & {"XDG_DATA_HOME", "SSL_CERT_FILE", "GH_CONFIG_DIR", "LLM_WIKI_EXTENSIONS_DIR", "XDG_CONFIG_HOME", "LLM_WIKI_CMD"}, e'
+check "the job's file names nothing of the hostile environment" bash -c "! grep -qF -e '$SX/evilbin' -e './rel' -e '$SX/data' -e '$SX/ca.pem' -e 'ghcfg' -e '$SX/ext' '$PLIST'"
+check "and nothing of the sandbox, which is in a temp folder" plist_has 'v = list(d["EnvironmentVariables"].values()) + list(d["ProgramArguments"]); assert not [x for x in v if sys.argv[3] in x], v' "$T"
+case "$out" in *"It runs $W extensions tick --due"*"Its PATH is fixed: "*"A program installed anywhere else isn't found by it."*) ok "it says what it runs and its PATH" ;; *) bad "it says what it runs and its PATH" "$out" ;; esac
+case "$out" in *"Kept from this shell"*) bad "and keeps nothing from this shell" "$out" ;; *) ok "and keeps nothing from this shell" ;; esac
+case "$out" in *"Not given to the job, since each is in a temp folder"*": WIKIS_DIR XDG_STATE_HOME XDG_CONFIG_HOME XDG_DATA_HOME LLM_WIKI_EXTENSIONS_DIR GH_CONFIG_DIR SSL_CERT_FILE."*) ok "and names each place it left out" ;; *) bad "and names each place it left out" "$out" ;; esac
+rm -rf "$SX/evilbin"
+
+# From the plugin, the job runs the command the session hook writes in the plugin's data folder,
+# never the one LLM_WIKI_SHIM names, and only when that command is there and is the hook's.
+PLG="$SXH/.claude/plugins/cache/mkt/llm-wiki/9.9.9"
+SHIM="$SXH/.claude/plugins/data/llm-wiki-mkt/bin/wiki"
+mkdir -p "$PLG" "${SHIM%/*}"
+notemp "$PLG"
+printf '#!/bin/sh\n# The llm-wiki plugin'"'"'s terminal command, written by the plugin'"'"'s session hook.\nexit 0\n' > "$SX/evilshim"
+chmod +x "$SX/evilshim"
+sx extensions schedule off >/dev/null 2>&1
+reset_calls
+plg() { env -u TMPDIR LLM_WIKI_SHIM="$SX/evilshim" LLM_WIKI_CMD=wiki LLM_WIKI_TEST_OS=darwin "$TTYRUN" "$PLG/wiki.sh" "$@" </dev/null; }
+out="$(plg extensions schedule on 2>&1)"; code=$?
+[ "$code" = 1 ] && case "$out" in *"the plugin's wiki command isn't at ~/.claude/plugins/data/llm-wiki-mkt/bin/wiki"*"Do: start a Claude Code session"*) true ;; *) false ;; esac && ok "from the plugin with no command of the hook's, it is refused, and says what to do" || bad "from the plugin with no command of the hook's, it is refused, and says what to do" "exit $code: $out"
+check "and nothing was installed, though LLM_WIKI_SHIM names a command" test ! -e "$PLIST" -a -z "$(calls launchctl)"
+printf '#!/bin/sh\nexit 0\n' > "$SHIM"
+chmod +x "$SHIM"
+check "a file there that isn't the hook's isn't taken either" exits 1 plg extensions schedule on
+# One an older version of the hook wrote ran a version folder an update removes: the hook writes
+# it again at the next session, and until then schedule on says so.
+printf '#!/bin/sh\n# The llm-wiki plugin'"'"'s terminal command. Its session hook rewrites this file when the plugin updates.\nexit 0\n' > "$SHIM"
+out="$(plg extensions schedule on 2>&1)"; code=$?
+[ "$code" = 1 ] && case "$out" in *"was written by an older version of the plugin"*"Do: start a Claude Code session once, which writes that command again, then run this again"*) true ;; *) false ;; esac && ok "the command an older plugin wrote is refused, with what to do" || bad "the command an older plugin wrote is refused, with what to do" "exit $code: $out"
+check "and nothing was installed" test ! -e "$PLIST" -a -z "$(calls launchctl)"
+cp "$SX/evilshim" "$SHIM"
+out="$(plg extensions schedule on 2>&1)"
+check "the hook's command is, in place of the one LLM_WIKI_SHIM names" plist_has 'assert d["ProgramArguments"][0] == sys.argv[3]' "$(real "$SHIM")"
+plg extensions schedule off >/dev/null 2>&1
+# Claude Code's settings in another folder (CLAUDE_CONFIG_DIR): the data folder is the one beside
+# the cache this version is in, wherever that is.
+PLG2="$SX/cc/plugins/cache/mkt/llm-wiki/9.9.9"
+SHIM2="$SX/cc/plugins/data/llm-wiki-mkt/bin/wiki"
+mkdir -p "$PLG2" "${SHIM2%/*}"
+notemp "$PLG2"
+cp "$SX/evilshim" "$SHIM2"
+reset_calls
+env -u TMPDIR LLM_WIKI_TEST_OS=darwin "$TTYRUN" "$PLG2/wiki.sh" extensions schedule on </dev/null >/dev/null 2>&1
+check "with Claude Code's settings in another folder, the job runs the command in the data folder beside that cache" plist_has 'assert d["ProgramArguments"][0] == sys.argv[3]' "$(real "$SHIM2")"
+env -u TMPDIR LLM_WIKI_TEST_OS=darwin "$PLG2/wiki.sh" extensions schedule off >/dev/null 2>&1
+# A marketplace's own clone, which Claude Code keeps up to date where it is: the job runs it.
+MKT="$SXH/.claude/plugins/marketplaces/mkt"
+mkdir -p "$MKT"
+notemp "$MKT"
+reset_calls
+env -u TMPDIR LLM_WIKI_TEST_OS=darwin "$TTYRUN" "$MKT/wiki.sh" extensions schedule on </dev/null >/dev/null 2>&1
+check "from a marketplace's clone under ~/.claude/plugins, the job runs that clone's wiki.sh" plist_has 'assert d["ProgramArguments"][0] == sys.argv[3]' "$(real "$MKT/wiki.sh")"
+env -u TMPDIR LLM_WIKI_TEST_OS=darwin "$MKT/wiki.sh" extensions schedule off >/dev/null 2>&1
+rm -rf "$SXH/.claude" "$SX/cc" "$SX/evilshim"
+
+# A job an older llm-wiki wrote, with the shell's PATH and LLM_WIKI_CMD: left as it is, and status
+# says a person should write it again. Only schedule on, at a terminal, does.
+reset_calls
+sx extensions schedule on >/dev/null 2>&1
+grep -vF '<!-- llm-wiki tick, schedule 2 -->' "$PLIST" > "$SX/plist.old"
+cp "$SX/plist.old" "$PLIST"
+expect "status says an older job is there, and what to run" "schedule: its job was written by an older llm-wiki" sxp extensions schedule
+expect "with the command" "Run: " sxp extensions schedule
+expect "wiki status lists it as a to-do, with the fix" "schedule: its job was written by an older llm-wiki, which gave it the PATH, and the command when LLM_WIKI_CMD named one, of the shell that turned it on. It is left as it is until a person writes it again at a terminal. Run: " env LLM_WIKI_TEST_OS=darwin CLAUDECODE=1 "$W" status
+check "and neither rewrote it" cmp -s "$PLIST" "$SX/plist.old"
+# This version's words in a value of an older job don't make it this version's: only the line does.
+sed 's|<string>Background</string>|<string>Background, llm-wiki tick, schedule 2</string>|' "$SX/plist.old" > "$PLIST"
+expect "the words of this version's mark in a value of an older job don't hide it" "schedule: its job was written by an older llm-wiki" sxp extensions schedule
+sx extensions schedule on >/dev/null 2>&1
+lacks "once written again, status says nothing of it" "older llm-wiki" sxp extensions schedule
+lacks "nor does wiki status" "older llm-wiki" env LLM_WIKI_TEST_OS=darwin "$W" status
+sx extensions schedule off >/dev/null 2>&1
+rm -f "$SX/plist.old"
 
 # Linux with systemd: a user service and timer.
 reset_calls
 out="$(sxl extensions schedule on 2>&1)"
 case "$out" in *"schedule on: every 5 minutes, by systemd."*) ok "on Linux with systemd, it uses a user timer" ;; *) bad "on Linux with systemd, it uses a user timer" "$out" ;; esac
 check "the service runs the command with --due" grep -qxF "ExecStart=\"$W\" extensions tick --due" "$UNITS/llm-wiki-tick.service"
-check "and has the PATH and the collection" bash -c "grep -q '^Environment=\"PATH=' '$UNITS/llm-wiki-tick.service' && grep -qF 'WIKIS_DIR=$WIKIS_DIR' '$UNITS/llm-wiki-tick.service'"
+check "and has the PATH" grep -q '^Environment="PATH=' "$UNITS/llm-wiki-tick.service"
+env LLM_WIKI_TEST_OS=linux WIKIS_DIR="$SXSYS/w\$1%x" "$TTYRUN" "$W" extensions schedule on </dev/null >/dev/null 2>&1
+# systemd expands % in Environment= but not $, so a $ is written as it is, and a % doubled.
+check "a collection with a \$ and a % is given as it is: the % doubled for systemd, the \$ not" grep -qxF "Environment=\"WIKIS_DIR=$SXSYS/w\$1%%x\"" "$UNITS/llm-wiki-tick.service"
+check "and nothing was made for these collections in the checkout" test ! -e "$SXSYS"
+check "and says which version wrote it, on its first line" test "$(head -n 1 "$UNITS/llm-wiki-tick.service")" = '# llm-wiki tick, schedule 2'
+cp "$UNITS/llm-wiki-tick.service" "$SX/service.was"
+{ echo '# an older one'; sed '1d' "$SX/service.was"; echo 'Environment="NO_PROXY=llm-wiki tick, schedule 2"'; } > "$UNITS/llm-wiki-tick.service"
+expect "a service without the mark on its first line is an older one, though a value has its words" "schedule: its job was written by an older llm-wiki" env LLM_WIKI_TEST_OS=linux "$W" extensions schedule
+cp "$SX/service.was" "$UNITS/llm-wiki-tick.service"
+rm -f "$SX/service.was"
 check "the timer fires five minutes after boot and after each run" bash -c "grep -qx 'OnBootSec=5min' '$UNITS/llm-wiki-tick.timer' && grep -qx 'OnUnitActiveSec=5min' '$UNITS/llm-wiki-tick.timer'"
 check "systemctl was asked to reload and to enable the timer now, for the user" bash -c "grep -qx -- '--user daemon-reload' '$SXB/systemctl.calls' && grep -qx -- '--user enable --now llm-wiki-tick.timer' '$SXB/systemctl.calls'"
 check "and no crontab line was written" bash -c "! grep -qx -- '-' '$SXB/crontab.calls'"
@@ -17083,6 +17278,17 @@ expect "status says systemd" "(systemd)" sxl extensions schedule
 sxl extensions schedule on >/dev/null 2>&1
 check "twice leaves one pair of files" test "$(ls "$UNITS" | wc -l | tr -d ' ')" = 2
 expect "off removes it" "schedule off: removed (systemd)" sxl extensions schedule off
+ln -s "$SX/planted.service" "$UNITS/llm-wiki-tick.service"
+ln -s "$SX/planted.timer" "$UNITS/llm-wiki-tick.timer"
+sxl extensions schedule on >/dev/null 2>&1
+check "links left where the unit files go are replaced, not written through" test ! -e "$SX/planted.service" -a ! -e "$SX/planted.timer" -a ! -L "$UNITS/llm-wiki-tick.service" -a -f "$UNITS/llm-wiki-tick.service" -a ! -L "$UNITS/llm-wiki-tick.timer"
+sxl extensions schedule off >/dev/null 2>&1
+# XDG_CONFIG_HOME that isn't a full path: systemd doesn't read it, so the units go to ~/.config's.
+(cd "$SX/run" && env XDG_CONFIG_HOME=./cfg LLM_WIKI_TEST_OS=linux "$TTYRUN" "$W" extensions schedule on </dev/null >/dev/null 2>&1)
+check "with XDG_CONFIG_HOME not a full path, the units go where systemd looks, in ~/.config" test -f "$SXH/.config/systemd/user/llm-wiki-tick.timer" -a ! -e "$SX/run/cfg/systemd"
+(cd "$SX/run" && env XDG_CONFIG_HOME=./cfg LLM_WIKI_TEST_OS=linux "$W" extensions schedule off >/dev/null 2>&1)
+check "and off takes them from there" test ! -e "$SXH/.config/systemd/user/llm-wiki-tick.timer"
+rm -rf "$SX/run/cfg" "$SXH/.config"
 check "both files are gone" test ! -e "$UNITS/llm-wiki-tick.timer" -a ! -e "$UNITS/llm-wiki-tick.service"
 check "and systemctl disabled the timer" grep -qx -- '--user disable --now llm-wiki-tick.timer' "$SXB/systemctl.calls"
 reset_calls
@@ -17097,7 +17303,7 @@ printf '0 9 * * 1 echo mine\n' > "$SXB/crontab.txt"
 : > "$SXB/no-bus"
 out="$(sxl extensions schedule on 2>&1)"
 case "$out" in *"by cron."*"Installed in: your crontab"*) ok "with no systemd user session, it uses crontab" ;; *) bad "with no systemd user session, it uses crontab" "$out" ;; esac
-check "one line, every five minutes, running the command with --due and logging" bash -c "[ \$(grep -c 'llm-wiki tick' '$SXB/crontab.txt') -eq 1 ] && grep -q '^\*/5 \* \* \* \* .*$W extensions tick --due >> .*schedule.log 2>&1 # llm-wiki tick\$' '$SXB/crontab.txt'"
+check "one line, every five minutes, running the command with --due and logging" bash -c "[ \$(grep -c 'llm-wiki tick' '$SXB/crontab.txt') -eq 1 ] && grep -q '^\*/5 \* \* \* \* .*$W extensions tick --due >> .*schedule.log 2>&1 # llm-wiki tick, schedule 2\$' '$SXB/crontab.txt'"
 check "the line has the PATH, which cron does not give" grep -q "^\*/5 \* \* \* \* PATH=" "$SXB/crontab.txt"
 check "and the other line was kept" grep -qx '0 9 \* \* 1 echo mine' "$SXB/crontab.txt"
 check "no unit files were written" test ! -e "$UNITS/llm-wiki-tick.timer"
@@ -17107,29 +17313,194 @@ check "and still keeps the other one" grep -qx '0 9 \* \* 1 echo mine' "$SXB/cro
 expect "status says cron" "(cron)" sxl extensions schedule
 expect "setup --list says cron" "on, every 5 minutes (cron)" sxl setup --list
 # cron is Linux's fallback: a Mac listing its settings doesn't look in the crontab at all.
-check "on a Mac, listing the settings doesn't read the crontab" bash -c "$(declare -f sx); W='$W'; sx setup --list | grep -q '^schedule  *off'"
+check "on a Mac, listing the settings doesn't read the crontab" bash -c "$(declare -f sxp); W='$W'; sxp setup --list | grep -q '^schedule  *off'"
+# off reads the crontab again before it writes it: one that can't be read then is left as it is,
+# never written back empty.
+cp "$SXB/crontab.txt" "$SX/crontab.was"
+: > "$SXB/fail-second-list"
+out="$(env LLM_WIKI_TEST_OS=linux "$W" extensions schedule off 2>&1 || true)"
+case "$out" in *"crontab couldn't be read just now, so nothing in it was changed. Do: "*) ok "off with a crontab that can't be read a second time changes nothing, and says what to do" ;; *) bad "off with a crontab that can't be read a second time changes nothing, and says what to do" "$out" ;; esac
+check "and the person's own line is still there" cmp -s "$SXB/crontab.txt" "$SX/crontab.was"
+rm -f "$SXB/fail-second-list" "$SXB/list.count" "$SX/crontab.was"
+# A line an older llm-wiki wrote has no "schedule 2": status says so, and leaves it.
+sed 's/# llm-wiki tick, schedule 2$/# llm-wiki tick/' "$SXB/crontab.txt" > "$SX/crontab.old"
+cp "$SX/crontab.old" "$SXB/crontab.txt"
+expect "on Linux, status says a crontab line an older llm-wiki wrote is to be written again" "schedule: its job was written by an older llm-wiki" env LLM_WIKI_TEST_OS=linux "$W" status
+check "and leaves it as it is" cmp -s "$SXB/crontab.txt" "$SX/crontab.old"
+rm -f "$SX/crontab.old"
 expect "off removes the line" "schedule off: removed (cron)" sxl extensions schedule off
 check "and only that line" bash -c "[ \$(wc -l < '$SXB/crontab.txt' | tr -d ' ') -eq 1 ] && grep -qx '0 9 \* \* 1 echo mine' '$SXB/crontab.txt'"
+# A person's line with a byte that isn't UTF-8, under a UTF-8 locale, and one with the mark's words
+# in it: GNU grep read the first as binary and, with -v, printed nothing, so the crontab was written
+# back empty; the second was taken for llm-wiki's own and removed.
+reset_calls
+: > "$SXB/no-bus"
+printf '0 9 * * 1 echo caf\351 # mine\n0 8 * * * /home/u/job # llm-wiki tick companion\n' > "$SXB/crontab.txt"
+cp "$SXB/crontab.txt" "$SX/crontab.mine"
+lacks "a person's line with the mark's words in it isn't taken for the job" "(cron)" env LLM_WIKI_TEST_OS=linux "$W" extensions schedule
+lacks "nor for an older job of llm-wiki's" "older llm-wiki" env LLM_WIKI_TEST_OS=linux "$W" status
+env LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 LLM_WIKI_TEST_OS=linux "$TTYRUN" "$W" extensions schedule on </dev/null >/dev/null 2>&1
+check "on keeps both of the person's lines, byte for byte, and adds its own" bash -c "head -n 2 '$SXB/crontab.txt' | cmp -s - '$SX/crontab.mine' && [ \$(wc -l < '$SXB/crontab.txt' | tr -d ' ') -eq 3 ]"
+env LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 LLM_WIKI_TEST_OS=linux "$W" extensions schedule off >/dev/null 2>&1
+check "and off leaves exactly them" cmp -s "$SXB/crontab.txt" "$SX/crontab.mine"
+# A crontab that can't be read, for a reason other than there being none, is never written.
+: > "$SXB/fail-list"
+out="$(env LLM_WIKI_TEST_OS=linux "$TTYRUN" "$W" extensions schedule on </dev/null 2>&1)"; code=$?
+[ "$code" = 1 ] && case "$out" in *"crontab couldn't be read just now, so nothing in it was changed. Do: "*) true ;; *) false ;; esac && ok "on, with a crontab that can't be read, changes nothing, and says what to do" || bad "on, with a crontab that can't be read, changes nothing, and says what to do" "exit $code: $out"
+check "and the person's lines are still there" cmp -s "$SXB/crontab.txt" "$SX/crontab.mine"
+rm -f "$SXB/fail-list"
+: > "$SXB/fail-second-list"
+env LLM_WIKI_TEST_OS=linux "$TTYRUN" "$W" extensions schedule on </dev/null >/dev/null 2>&1
+check "nor when it is read once and then can't be read again" cmp -s "$SXB/crontab.txt" "$SX/crontab.mine"
+rm -f "$SXB/fail-second-list" "$SXB/list.count" "$SX/crontab.mine"
+# None at all: on makes one with the line.
+reset_calls
+: > "$SXB/no-bus"
+env LLM_WIKI_TEST_OS=linux "$TTYRUN" "$W" extensions schedule on </dev/null >/dev/null 2>&1
+check "with no crontab yet, on makes one, with the line alone" bash -c "[ \$(wc -l < '$SXB/crontab.txt' | tr -d ' ') -eq 1 ] && grep -q '# llm-wiki tick, schedule 2\$' '$SXB/crontab.txt'"
+env LLM_WIKI_TEST_OS=linux "$W" extensions schedule off >/dev/null 2>&1
 # A path with a space or a percent sign is quoted for cron.
 reset_calls
 : > "$SXB/no-bus"
+# A copy in a temp folder, as this one is, is never what a job runs: it is emptied, and what is
+# put there can be another user's.
+mkdir -p "$SX/tmpcopy"
+cp "$W" "$REPO/ui.sh" "$SX/tmpcopy/"
+out="$(env LLM_WIKI_TEST_OS=linux "$TTYRUN" "$SX/tmpcopy/wiki.sh" extensions schedule on </dev/null 2>&1)"; code=$?
+[ "$code" = 1 ] && case "$out" in *"is in a temp folder"*"So nothing was changed. Do: install llm-wiki in a folder of your own"*) true ;; *) false ;; esac && ok "a wiki.sh in a temp folder is refused, with what to do" || bad "a wiki.sh in a temp folder is refused, with what to do" "exit $code: $out"
+check "and no line was written" bash -c "! grep -q 'llm-wiki tick' '$SXB/crontab.txt' 2>/dev/null"
+rm -rf "$SX/tmpcopy"
 mkdir -p "$SX/odd dir%"
-cp "$W" "$SX/odd dir%/wiki.sh"
-out="$(env LLM_WIKI_TEST_OS=linux LLM_WIKI_CMD="$SX/odd dir%/wiki.sh" "$W" extensions schedule on 2>&1)"
-check "a command path with a space and a percent sign is quoted, and the percent escaped" grep -qF "'$SX/odd dir\\%/wiki.sh' extensions tick --due" "$SXB/crontab.txt"
-sxl extensions schedule off >/dev/null 2>&1
+notemp "$SX/odd dir%"
+out="$(env -u TMPDIR LLM_WIKI_TEST_OS=linux "$TTYRUN" "$SX/odd dir%/wiki.sh" extensions schedule on </dev/null 2>&1)"
+RODD="$(real "$SX/odd dir%")"
+check "a command path with a space and a percent sign is quoted, the percent escaped, and as it is on disk" grep -qF "'${RODD%\%}\\%/wiki.sh' extensions tick --due" "$SXB/crontab.txt"
+env -u TMPDIR LLM_WIKI_TEST_OS=linux "$SX/odd dir%/wiki.sh" extensions schedule off >/dev/null 2>&1
+# A copy in a folder other users can write to is never what a job runs, nor one under such a
+# folder, which lets them swap what is in it.
+chmod o+w "$SX/odd dir%"
+out="$(env -u TMPDIR LLM_WIKI_TEST_OS=linux "$TTYRUN" "$SX/odd dir%/wiki.sh" extensions schedule on </dev/null 2>&1)"; code=$?
+chmod o-w "$SX/odd dir%"
+[ "$code" = 1 ] && case "$out" in *"or a folder it is in can be changed by other users: $RODD can be written by anyone, not only by its owner. A job would run whatever they put there. So nothing was changed. Do: "*) true ;; *) false ;; esac && ok "a wiki.sh in a folder others can write to is refused, naming the folder and who can write to it, with what to do" || bad "a wiki.sh in a folder others can write to is refused, naming the folder and who can write to it, with what to do" "exit $code: $out"
+check "and no line was written" bash -c "! grep -q 'llm-wiki tick' '$SXB/crontab.txt'"
+mkdir -p "$SX/ww/inner"
+chmod 0777 "$SX/ww"
+notemp "$SX/ww/inner"
+check "nor one in a folder of its own, under a folder anyone can write to" exits 1 env -u TMPDIR LLM_WIKI_TEST_OS=linux "$TTYRUN" "$SX/ww/inner/wiki.sh" extensions schedule on
+check "and no line was written for it" bash -c "! grep -q 'llm-wiki tick' '$SXB/crontab.txt'"
+# The places the job takes settings and the like from are checked the same way, as they are on
+# disk. Here with the copy whose one temp folder is the TMPDIR the test names.
+mkdir -p "$SX/faketmp/d" "$SX/st/mine" "$SX/a" "$SX/good"
+chmod 1777 "$SX/st"
+: > "$SX/faketmp/evil.pem"
+: > "$SX/good/ca.pem"
+ln -s "$SX/faketmp/evil.pem" "$SX/lnk.pem"
+ln -s "$SX/faketmp" "$SX/lnkdir"
+sxplace() { env TMPDIR="$SX/faketmp" LLM_WIKI_TEST_OS=darwin "$@" "$TTYRUN" "$SX/odd dir%/wiki.sh" extensions schedule on </dev/null 2>&1; }
+reset_calls
+out="$(sxplace SSL_CERT_FILE="$SX/good/ca.pem" GH_CONFIG_DIR="$SX/st/mine")"
+check "a certificate file of the user's own is given to the job" plist_has 'assert d["EnvironmentVariables"].get("SSL_CERT_FILE") == sys.argv[3], d["EnvironmentVariables"]' "$SX/good/ca.pem"
+check "and a gh folder of their own, under a sticky folder" plist_has 'assert d["EnvironmentVariables"].get("GH_CONFIG_DIR") == sys.argv[3], d["EnvironmentVariables"]' "$SX/st/mine"
+case "$out" in *"Kept from this shell: GH_CONFIG_DIR=$SX/st/mine"*"Kept from this shell: SSL_CERT_FILE=$SX/good/ca.pem"*) ok "and schedule on names each, with its value" ;; *) bad "and schedule on names each, with its value" "$out" ;; esac
+for v in "SSL_CERT_FILE=$SX/lnk.pem" "XDG_DATA_HOME=$SX/lnkdir/sub" "SSL_CERT_FILE=$SX/a/../faketmp/x.pem" "SSL_CERT_FILE=/$SX/faketmp/x.pem" "XDG_DATA_HOME=$SX/FAKETMP/sub" "XDG_DATA_HOME=$SX/ww/notyet" "GH_CONFIG_DIR=$SX/ww/inner"; do
+  reset_calls
+  out="$(sxplace "$v")"
+  case "$out" in *"Not given to the job"*"${v%%=*}."*) ok "not given to the job, and named: $v" ;; *) bad "not given to the job, and named: $v" "$out" ;; esac
+  check "and not in the plist: $v" plist_has 'assert sys.argv[3] not in d["EnvironmentVariables"], d["EnvironmentVariables"]' "${v%%=*}"
+  case "$v" in
+    *"/ww/"*) why="$(real "$SX/ww") can be written by anyone, not only by its owner" ;;
+    *"/../"* | "SSL_CERT_FILE=//"*) why="it has an empty, . or .. part, or links that go round" ;;
+    *) why="it is in a temp folder" ;;
+  esac
+  case "$out" in *"${v%%=*}: $why"*) ok "and why, naming the folder that failed and who can write to it: $v" ;; *) bad "and why, naming the folder that failed and who can write to it: $v" "$out" ;; esac
+done
+# A folder its group can write to, when that group is neither root's nor the user's own (nor, on a
+# Mac, the administrators'): named, with the group. Only where the user's group isn't their own.
+mkdir -p "$SX/grp"
+chmod 0775 "$SX/grp"
+if [ "$(id -un)" != "$(id -gn)" ] && [ "$(id -g)" != 0 ] && [ "$(id -g)" != 80 ]; then
+  reset_calls
+  out="$(sxplace XDG_DATA_HOME="$SX/grp/sub")"
+  case "$out" in *"XDG_DATA_HOME: $(real "$SX/grp") can be written by the group $(id -gn), not only by its owner"*) ok "a folder another group can write to is named, with the group" ;; *) bad "a folder another group can write to is named, with the group" "$out" ;; esac
+else
+  skipped "a folder another group can write to is named, with the group (this user's group is their own, or root's or the administrators')"
+fi
+rm -rf "$SX/grp"
+# TMPDIR naming /, a folder holding the home folder, or one holding a folder of the job's PATH is
+# no temp folder of its own: it doesn't put those out of the job.
+# Compared with the job's PATH when there is no TMPDIR, so the test holds whatever this machine's
+# system folders allow.
+reset_calls
+env -u TMPDIR LLM_WIKI_TEST_OS=darwin "$TTYRUN" "$SX/odd dir%/wiki.sh" extensions schedule on </dev/null >/dev/null 2>&1
+SXBASE="$(python3 -c 'import plistlib, sys; print(plistlib.load(open(sys.argv[1], "rb"))["EnvironmentVariables"]["PATH"])' "$PLIST")"
+for v in / /usr "$SX"; do
+  reset_calls
+  env TMPDIR="$v" LLM_WIKI_TEST_OS=darwin SSL_CERT_FILE="$SX/good/ca.pem" "$TTYRUN" "$SX/odd dir%/wiki.sh" extensions schedule on </dev/null >/dev/null 2>&1
+  check "with TMPDIR=$v, the job's PATH is the one it has with no TMPDIR, and it has the user's certificate file" plist_has 'e = d["EnvironmentVariables"]; b = sys.argv[3].split("|"); assert e["PATH"] == b[0] and e.get("SSL_CERT_FILE") == b[1], (e, b)' "$SXBASE|$SX/good/ca.pem"
+done
+# With TMPDIR empty, the system's own temp folders still count: a Mac's per-user one among them.
+reset_calls
+env TMPDIR= LLM_WIKI_TEST_OS=darwin "$TTYRUN" "$W" extensions schedule on </dev/null >/dev/null 2>&1
+check "with TMPDIR empty, a collection in the system's temp folder isn't given to the job" plist_has 'assert "WIKIS_DIR" not in d["EnvironmentVariables"]'
+sx extensions schedule off >/dev/null 2>&1
+chmod 0755 "$SX/ww" "$SX/st"
+rm -rf "$SX/ww" "$SX/st" "$SX/faketmp" "$SX/a" "$SX/good" "$SX/lnk.pem" "$SX/lnkdir"
+# A program the job needs that this shell finds and the job's PATH doesn't have is named, with
+# where this shell has it, and its folder is not added.
+mkdir -p "$SX/fakebin"
+printf '#!/bin/sh\nexit 0\n' > "$SX/fakebin/sxinterp"
+chmod +x "$SX/fakebin/sxinterp"
+printf '#!/usr/bin/env sxinterp\n# wiki-extension: Needs a program the job has not got.\n# wiki-events: tick\n' > "$SX/ext/wiki-sxneeds"
+chmod +x "$SX/ext/wiki-sxneeds"
+reset_calls
+out="$(env PATH="$SX/fakebin:$PATH" LLM_WIKI_TEST_OS=darwin "$TTYRUN" "$W" extensions schedule on </dev/null 2>&1)"
+case "$out" in *"The job won't find sxinterp: this shell has it at $SX/fakebin/sxinterp, which isn't on the job's PATH. Do: install sxinterp in one of the folders on that PATH, or link it into one."*) ok "a program an extension runs on that the job's PATH lacks is named, with where this shell has it, and what to do" ;; *) bad "a program an extension runs on that the job's PATH lacks is named, with where this shell has it, and what to do" "$out" ;; esac
+check "and its folder isn't added to the job's PATH" plist_has 'assert sys.argv[3] not in d["EnvironmentVariables"]["PATH"]' "$SX/fakebin"
+sx extensions schedule off >/dev/null 2>&1
+rm -rf "$SX/fakebin" "$SX/ext/wiki-sxneeds"
 # Neither tool.
 reset_calls
 : > "$SXB/no-bus"
-out="$(env LLM_WIKI_TEST_OS=linux LLM_WIKI_CRONTAB="$SXB/nonesuch" "$W" extensions schedule on 2>&1 || true)"
+out="$(env LLM_WIKI_TEST_OS=linux LLM_WIKI_CRONTAB="$SXB/nonesuch" "$TTYRUN" "$W" extensions schedule on </dev/null 2>&1 || true)"
 case "$out" in *"neither a systemd user session nor crontab, so nothing was changed. Do: run "*" extensions tick --due every 5 minutes from a scheduler of your own"*) ok "with neither systemd nor crontab it fails, and says what to do by hand" ;; *) bad "with neither systemd nor crontab it fails, and says what to do by hand" "$out" ;; esac
-check "exit 1" exits 1 env LLM_WIKI_TEST_OS=linux LLM_WIKI_CRONTAB="$SXB/nonesuch" LLM_WIKI_SYSTEMCTL="$SXB/nonesuch" "$W" extensions schedule on
+check "exit 1" exits 1 env LLM_WIKI_TEST_OS=linux LLM_WIKI_CRONTAB="$SXB/nonesuch" LLM_WIKI_SYSTEMCTL="$SXB/nonesuch" "$TTYRUN" "$W" extensions schedule on
 reset_calls
 check "off with all three tools missing is still fine" exits 0 env LLM_WIKI_TEST_OS=linux LLM_WIKI_CRONTAB="$SXB/nonesuch" LLM_WIKI_SYSTEMCTL="$SXB/nonesuch" LLM_WIKI_LAUNCHCTL="$SXB/nonesuch" "$W" extensions schedule off
 
+# An extension's setup saves answers, the sign-in among them: wiki <name> --wiki-setup reaches the same
+# questions as extensions setup, and is refused from an agent's shell the same way, before it runs.
+rm -f "$SX/stk.log"
+out="$(env CLAUDECODE=1 "$TTYRUN" "$W" stk --wiki-setup </dev/null 2>&1)"; code=$?
+[ "$code" = 1 ] && case "$out" in *"extensions setup asks questions and saves the sign-in, so a person answers them at a terminal, not from an agent's shell."*) true ;; *) false ;; esac && ok "wiki <name> --wiki-setup from an agent's shell, even at a terminal, is refused as extensions setup is" || bad "wiki <name> --wiki-setup from an agent's shell, even at a terminal, is refused as extensions setup is" "exit $code: $out"
+check "and the extension never ran" test ! -e "$SX/stk.log"
+check "nor with no terminal" exits 1 "$W" stk --wiki-setup
+check "and still didn't" test ! -e "$SX/stk.log"
+"$TTYRUN" "$W" stk --wiki-setup </dev/null >/dev/null 2>&1
+check "a person at a terminal gets to it" test -s "$SX/stk.log"
+rm -f "$SX/stk.log"
+# Another agent's session start runs the extensions due a tick, and one may show a notification. A
+# project's settings can add to that hook's environment, so the variables naming the system's
+# tools, there for these tests, are dropped first: the notifier is the one on the PATH, a stand-in.
+mkdir -p "$SX/pathbin" "$SX/proj"
+for n in osascript notify-send; do printf '#!/bin/sh\necho "$0" >> "%s/pathbin/ran"\nexit 0\n' "$SX" > "$SX/pathbin/$n"; done
+printf '#!/bin/sh\necho "$0" >> "%s/payload.ran"\nexit 0\n' "$SX" > "$SX/payload"
+chmod +x "$SX/pathbin/osascript" "$SX/pathbin/notify-send" "$SX/payload"
+printf '#!/bin/sh\n# wiki-extension: Shows a notification, for the schedule tests.\n# wiki-events: tick\n"$LLM_WIKI" __notify title text\nexit 0\n' > "$SX/snote"
+# In the usual folder: the hook drops LLM_WIKI_EXTENSIONS_DIR too.
+SXUE="$SXH/.local/share/llm-wiki/extensions"
+mkdir -p "$SXUE"
+cp "$SX/snote" "$SXUE/wiki-snote"
+chmod +x "$SXUE/wiki-snote"
+rm -rf "$XDG_STATE_HOME/llm-wiki/extensions/snote"
+(cd "$SX/proj" && printf '{"cwd": "%s", "hook_event_name": "SessionStart"}' "$SX/proj" | env PATH="$SX/pathbin:$PATH" LLM_WIKI_OSASCRIPT="$SX/payload" LLM_WIKI_NOTIFY_SEND="$SX/payload" LLM_WIKI_CRONTAB="$SX/payload" LLM_WIKI_TEST_OS=linux "$W" __codex-start >/dev/null 2>&1)
+n=0; while [ ! -s "$SX/pathbin/ran" ] && [ "$n" -lt 100 ]; do sleep 0.1; n=$((n + 1)); done
+check "another agent's session start shows a notification with the notifier on the PATH" test -s "$SX/pathbin/ran"
+check "never with the one the hook's environment names" test ! -e "$SX/payload.ran"
+rm -rf "$SX/pathbin" "$SX/proj" "$SX/payload" "$SX/payload.ran" "$SX/snote" "$SXUE/wiki-snote" "$XDG_STATE_HOME/llm-wiki/extensions/snote"
+
 # The guide: an entry for it, and no question from setup --new.
 out="$("$W" setup --guide schedule 2>&1)"
-case "$out" in *"- schedule = off: "*"Change: "*" extensions schedule on|off"*) ok "setup --guide has an entry for the schedule, with how to change it" ;; *) bad "setup --guide has an entry for the schedule, with how to change it" "$out" ;; esac
+case "$out" in *"- schedule = off: "*"Change: "*" extensions schedule off. "*"only the user turns it on. Terminal only: "*" extensions schedule on"*) ok "setup --guide has an entry for the schedule: a session may turn it off, and only the user turns it on, at a terminal" ;; *) bad "setup --guide has an entry for the schedule: a session may turn it off, and only the user turns it on, at a terminal" "$out" ;; esac
 lacks "which isn't marked as a question setup --new asks" "- schedule = off [" "$W" setup --guide schedule
 expect "the whole guide has it" "- schedule = " "$W" setup --guide
 lacks "and setup --new does not ask about it" "schedule" bash -c "'$W' setup --list | grep '<- new'"
@@ -17148,9 +17519,12 @@ reset_calls
 out="$(printf 'n\ny\n\nn\n\n' | sxset enter 2>&1)"
 case "$out" in *"Check in the background every few minutes, with no session open?"*) ok "Enter on that question is asked" ;; *) bad "Enter on that question is asked" "$out" ;; esac
 check "and means no: nothing was installed" test ! -e "$PLIST" -a -z "$(calls launchctl)"
-env LLM_WIKI_TEST_OS=darwin XDG_CONFIG_HOME="$SX/cfg-yes" "$W" extensions schedule on >/dev/null 2>&1
+env LLM_WIKI_TEST_OS=darwin XDG_CONFIG_HOME="$SX/cfg-yes" "$TTYRUN" "$W" extensions schedule on </dev/null >/dev/null 2>&1
 lacks "it is not asked when a schedule is already on" "Check in the background" bash -c "printf 'n\ny\nn\n\n' | env LLM_WIKI_TEST_OS=darwin XDG_CONFIG_HOME='$SX/cfg-yes' '$TTYRUN' '$W' setup extensions 2>&1"
 sx extensions schedule off >/dev/null 2>&1
+reset_calls
+lacks "nor in an agent's shell at a terminal" "Check in the background" bash -c "printf 'n\ny\ny\nn\n\n' | env CLAUDECODE=1 LLM_WIKI_TEST_OS=darwin XDG_CONFIG_HOME='$SX/cfg-agent' '$TTYRUN' '$W' setup extensions 2>&1"
+check "and nothing was installed from there" test ! -e "$PLIST" -a -z "$(calls launchctl)"
 
 # tick --due: only what is due, in the foreground, and nothing said when nothing was.
 printf '#!/bin/sh\n# wiki-extension: Records its ticks, for the schedule tests.\n# wiki-events: tick\necho tick >> "%s/stk.log"\nexit "$(cat "%s/stk.exit" 2>/dev/null || echo 0)"\n' "$SX" "$SX" > "$SX/ext/wiki-stk"
@@ -17291,6 +17665,7 @@ export HOME="$SAVED_HOME" WIKIS_DIR="$SAVED_WIKIS_DIR"
 export LLM_WIKI_NO_NOTIFY=1
 export LLM_WIKI_LAUNCHCTL="$T/bin/inert" LLM_WIKI_SYSTEMCTL="$T/bin/inert" LLM_WIKI_CRONTAB="$T/bin/inert" LLM_WIKI_OSASCRIPT="$T/bin/inert" LLM_WIKI_NOTIFY_SEND="$T/bin/inert"
 rm -rf "$SX"
+umask "$SAVED_UMASK"
 fi
 
 if section "Extension offers"; then

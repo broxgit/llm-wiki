@@ -111,10 +111,13 @@ REPO="$(cd "$(dirname "$src")" && pwd)"
 # settings can add to, so they take none of the three, and nothing they start does either: the
 # Claude Code hooks unset them first, and the other agents' hooks, which come straight here,
 # lose them here. A command a person or an agent types keeps them, and says so at a terminal or
-# in an agent's shell, one line each (env_named_note).
+# in an agent's shell, one line each (env_named_note). So do the ones naming the system's tools,
+# which are there for the smoke tests: a session's start runs the extensions due a tick, and one
+# that shows a notification runs the notifier they name.
 case "${1:-}" in
   __agy-start | __codex-start | __cursor-start | __prompt-hook | __codex-prompt | __agy-prompt)
-    unset LLM_WIKI_GO LLM_WIKI_EXTENSIONS_DIR LLM_WIKI_HELPER_DIR ;;
+    unset LLM_WIKI_GO LLM_WIKI_EXTENSIONS_DIR LLM_WIKI_HELPER_DIR \
+      LLM_WIKI_LAUNCHCTL LLM_WIKI_SYSTEMCTL LLM_WIKI_CRONTAB LLM_WIKI_OSASCRIPT LLM_WIKI_NOTIFY_SEND LLM_WIKI_TEST_OS ;;
 esac
 TEMPLATE="$REPO/template"
 SHARED="global"
@@ -8881,6 +8884,7 @@ EOF2
   done <<EOF2
 $(ext_unready)
 EOF2
+  ! sched_old || todo_add "schedule: $SCHED_OLD_TEXT. Run: $WIKI_CMD extensions schedule on"
   # A wiki whose last background compile here failed, ran out of time or was held in the last 7
   # days, until a later run of it ends otherwise. Nobody watched that run, so this is the only
   # place it shows, with what became of what it changed. In the Bash for both tables: the
@@ -11825,10 +11829,11 @@ setup_extensions() {
         ext_setup "$n"
         ui_detail "To go through this again: $(typed "$WIKI_CMD extensions setup $n")"
       fi
-      # Offered once, and never under --yes: it installs something that runs by itself.
+      # Offered once, and never under --yes: it installs something that runs by itself. So it is
+      # offered only to a person, as schedule on takes one: never in an agent's shell.
       case " $(ext_events "$f") " in
         *" tick "*)
-          if [ "$asked_sched" = 0 ] && [ -z "${SETUP_YES:-}" ] && [ -z "$(sched_means)" ]; then
+          if [ "$asked_sched" = 0 ] && [ -z "${SETUP_YES:-}" ] && [ -z "$(sched_means)" ] && sched_person; then
             asked_sched=1
             echo
             ui_detail "An extension can look at things on its own, even with no session open, and tell you with a"
@@ -14954,7 +14959,16 @@ ext_failures() {
 # ext_needs <file>: the program its first line names, when that program isn't on this
 # machine, such as python3. Nothing when the file can run.
 ext_needs() {
-  local line prog
+  local prog
+  prog="$(ext_interp "$1")"
+  [ -n "$prog" ] || return 0
+  command -v "$prog" >/dev/null 2>&1 || printf '%s\n' "${prog##*/}"
+}
+
+# ext_interp <file>: the program its #! line runs it with: a full path, or a name env looks up
+# on the PATH. Nothing for a file with no #! line.
+ext_interp() {
+  local line
   line="$(head -n 1 "$1" 2>/dev/null | LC_ALL=C tr -d '\000\r')"
   case "$line" in
     '#!'*) ;;
@@ -14963,10 +14977,7 @@ ext_needs() {
   line="${line#\#!}"
   # shellcheck disable=SC2086
   set -- $line
-  prog="${1:-}"
-  case "$prog" in */env) prog="${2:-}" ;; esac
-  [ -n "$prog" ] || return 0
-  command -v "$prog" >/dev/null 2>&1 || printf '%s\n' "${prog##*/}"
+  case "${1:-}" in */env) printf '%s' "${2:-}" ;; *) printf '%s' "${1:-}" ;; esac
 }
 
 # ext_has_setup <file>: it says, in a `wiki-setup:` comment, that it answers the two calls.
@@ -15048,9 +15059,7 @@ ext_setup() {
   # Its questions save the extension's settings, the sign-in among them, which a session never
   # sets: so a person answers them, at a terminal, and not from an agent's shell. Checked before
   # the extension is run.
-  if un_agent_shell || ! [ -t 0 ] || ! [ -t 1 ]; then
-    die "extensions setup asks questions and saves the sign-in, so a person answers them at a terminal, not from an agent's shell. Agents: run $WIKI_CMD setup --guide $n and follow it with the user in this session, or tell the user to run $WIKI_CMD extensions setup $n in a terminal."
-  fi
+  ext_setup_person "$n"
   ui_detail "These are questions for a terminal. Or ask your agent to walk you through it: it runs $(typed "$WIKI_CMD setup --guide $n")."
   ext_collections
   ( user_locale
@@ -15115,10 +15124,20 @@ ext_set_value() {
   fi
 }
 
+# ext_setup_person <name>: stops, saying what to do, unless a person is at a terminal, in no
+# agent's shell: an extension's setup saves its answers, the sign-in among them. For extensions
+# setup, and for `wiki <name> --wiki-setup`, which reaches the same questions.
+ext_setup_person() {
+  if un_agent_shell || ! [ -t 0 ] || ! [ -t 1 ]; then
+    die "extensions setup asks questions and saves the sign-in, so a person answers them at a terminal, not from an agent's shell. Agents: run $WIKI_CMD setup --guide $1 and follow it with the user in this session, or tell the user to run $WIKI_CMD extensions setup $1 in a terminal."
+  fi
+}
+
 run_extension() {
   local f="$1" need
   shift
   [ -x "$f" ] || die "the extension ${f##*/wiki-} isn't executable. Run: chmod +x $f"
+  [ "${1:-}" != --wiki-setup ] || ext_setup_person "${f##*/wiki-}"
   need="$(ext_needs "$f")"
   [ -z "$need" ] || die "$WIKI_CMD ${f##*/wiki-} needs $need, which isn't on this machine. Do: install $need"
   ext_collections
@@ -15428,11 +15447,37 @@ cmd_notice() {
 # systemd. It is per machine and opt-in. LLM_WIKI_LAUNCHCTL, LLM_WIKI_SYSTEMCTL and
 # LLM_WIKI_CRONTAB name the system tools, LLM_WIKI_OSASCRIPT and LLM_WIKI_NOTIFY_SEND the
 # notifiers, and LLM_WIKI_TEST_OS the system, for the smoke tests.
+#
+# A job runs with nobody watching, for good, so it is a person's decision, made at a terminal
+# (sched_person), and what it runs is fixed when it is written: the command is the one this copy
+# resolves itself, never one the environment names, and its PATH is a fixed list. A shell's
+# environment can be set by a project or a tool the user didn't write (code review M26, L60).
 SCHED_LABEL="io.github.llm-wiki.tick"
 SCHED_MARK="# llm-wiki tick"
+# In every job this version writes, so one an older version wrote, which took the installing
+# shell's PATH and LLM_WIKI_CMD, can be told apart (sched_old). It is never rewritten unasked.
+SCHED_GEN="llm-wiki tick, schedule 2"
 SCHED_ERR=""
 SCHED_MEANS=""
+SCHED_CMD=""
 SCHED_WHERE=""
+# The crontab line every version wrote, and only that: every five minutes, the tick with its log,
+# and the mark at the end of the line, with the version's words after it or none. A person's own
+# line that has the mark's words in it is left alone, however it has them.
+SCHED_CRON_RE='^\*/5 \* \* \* \* .* extensions tick --due >> .* 2>&1 # llm-wiki tick(, schedule 2)?$'
+SCHED_CRON_OLD_RE='^\*/5 \* \* \* \* .* extensions tick --due >> .* 2>&1 # llm-wiki tick$'
+SCHED_CRON=""
+SCHED_CRON_KEPT=""
+# Worked out once a run, by sched_init: the temp folders, the user's own group, the job's PATH
+# and what the job is given.
+SCHED_TEMP_LIST=""
+SCHED_OWN_GID=""
+SCHED_OS=""
+SCHED_PATH_V=""
+SCHED_ENV_V=""
+# The system's temp folders, a Mac's per-user ones among them. TMPDIR is one too, when it names a
+# folder of its own (sched_temps).
+SCHED_TEMPS="/tmp /private/tmp /var/tmp /private/var/tmp /dev/shm /var/folders /private/var/folders"
 
 # sched_os: darwin or linux.
 sched_os() {
@@ -15451,34 +15496,350 @@ sched_tool() {
 }
 sched_have() { command -v "$(sched_tool "$1")" >/dev/null 2>&1; }
 sched_plist() { printf '%s/Library/LaunchAgents/%s.plist' "$HOME" "$SCHED_LABEL"; }
-sched_unit() { printf '%s/systemd/user/llm-wiki-tick.%s' "${XDG_CONFIG_HOME:-$HOME/.config}" "$1"; }
-sched_log() { printf '%s/llm-wiki/schedule.log' "${XDG_STATE_HOME:-$HOME/.local/state}"; }
-# sched_cmd: the wiki command as an absolute path, one that survives a plugin update.
+# The unit files go where systemd looks: XDG_CONFIG_HOME's folder when it is a full path, as the
+# XDG rules say, and ~/.config's otherwise.
+sched_unit() {
+  local c="${XDG_CONFIG_HOME:-}"
+  case "$c" in /*) ;; *) c="$HOME/.config" ;; esac
+  printf '%s/systemd/user/llm-wiki-tick.%s' "$c" "$1"
+}
+# sched_state: the job's state folder: XDG_STATE_HOME when the job is given it, ~/.local/state otherwise.
+sched_state() {
+  case "${XDG_STATE_HOME:-}" in /*) ! sched_place_ok "$XDG_STATE_HOME" || { printf '%s' "$XDG_STATE_HOME"; return 0; } ;; esac
+  printf '%s/.local/state' "$HOME"
+}
+sched_log() { printf '%s/llm-wiki/schedule.log' "$(sched_state)"; }
+# sched_person: a person is at a terminal, in no agent's shell: what turning the schedule on takes,
+# as uninstall, compile --clear and feedback share do. An agent's shell can be a pseudo-terminal.
+sched_person() { ! un_agent_shell && [ -t 0 ] && [ -t 1 ]; }
+# sched_cmd: sets SCHED_CMD to the wiki command the job runs, the physical path of a file that
+# survives a plugin update, or fails with SCHED_ERR. Never a path the environment names:
+# LLM_WIKI_CMD and LLM_WIKI_SHIM only decide how messages spell the command, and whatever a job's
+# file names runs unattended from then on. Every link is followed when it is written, so a link
+# swapped later doesn't change what runs.
+# - A version of the plugin, at <config>/plugins/cache/<marketplace>/<plugin>/<version>: the next
+#   update removes it, so the job runs the command the session hook writes in the plugin's data
+#   folder beside that cache, <config>/plugins/data/<plugin>-<marketplace>/bin/wiki, and only when
+#   it is that command as this version of the hook writes it.
+# - Anything else, a clone or a marketplace's clone among them: this copy's wiki.sh, found from
+#   where the script itself is (REPO).
+# Either way never one in a temp folder, nor one other users can change.
 sched_cmd() {
-  case "${LLM_WIKI_CMD:-}" in /*) printf '%s' "$LLM_WIKI_CMD"; return 0 ;; esac
-  if from_plugin; then plugin_cmd; else printf '%s/wiki.sh' "$REPO"; fi
+  local c rel d p m l2
+  SCHED_CMD=""
+  case "$REPO" in */plugins/cache/*) rel="${REPO##*/plugins/cache/}" ;; *) rel="" ;; esac
+  case "$rel" in */*/*/*) rel="" ;; ?*/?*/?*) ;; *) rel="" ;; esac
+  if [ -n "$rel" ]; then
+    d="${REPO%/*}"
+    p="${d##*/}"
+    m="${d%/*}"
+    m="${m##*/}"
+    c="${REPO%/"$rel"}"
+    c="${c%/cache}/data/$p-$m/bin/wiki"
+    l2="$(sed -n 2p "$c" 2>/dev/null || true)"
+    if [ ! -f "$c" ] || [ ! -x "$c" ]; then
+      SCHED_ERR="the plugin's wiki command isn't at $(tilde "$c"), and a job can't run this copy, which the next plugin update removes. So nothing was changed. Do: start a Claude Code session, which writes that command, then run this again"
+      return 1
+    elif [ "$l2" = "$PLUGIN_CMD_MARK_OLD" ]; then
+      SCHED_ERR="the plugin's wiki command at $(tilde "$c") was written by an older version of the plugin, and a job can't run this copy, which the next plugin update removes. So nothing was changed. Do: start a Claude Code session once, which writes that command again, then run this again"
+      return 1
+    elif [ "$l2" != "$PLUGIN_CMD_MARK" ]; then
+      SCHED_ERR="$(tilde "$c") isn't the command the plugin's session hook writes, and a job can't run this copy, which the next plugin update removes. So nothing was changed. Do: start a Claude Code session, which writes that command, then run this again"
+      return 1
+    fi
+  else
+    c="$REPO/wiki.sh"
+  fi
+  SCHED_CMD="$(sched_real "$c")" || SCHED_CMD=""
+  if [ -z "$SCHED_CMD" ]; then
+    SCHED_ERR="the path to $(tilde "$c") can't be followed to a file. So nothing was changed. Do: install llm-wiki in a folder of your own, then run this again"
+    return 1
+  fi
+  if sched_in_temp "$SCHED_CMD"; then
+    SCHED_ERR="$(tilde "$SCHED_CMD") is in a temp folder, which is emptied, and where what is put can be another user's. A job would run it for good. So nothing was changed. Do: install llm-wiki in a folder of your own, then run this again"
+    return 1
+  fi
+  if sched_others_write "$SCHED_CMD"; then
+    SCHED_ERR="$(tilde "$SCHED_CMD") or a folder it is in can be changed by other users: $(sched_others_why "$SCHED_CMD"). A job would run whatever they put there. So nothing was changed. Do: install llm-wiki in a folder only you can write to, then run this again"
+    return 1
+  fi
+  return 0
 }
 # sched_plain <text>: succeeds when the text has no control character, a newline included.
 sched_plain() { local LC_ALL=C; case "$1" in *[[:cntrl:]]*) return 1 ;; esac; return 0; } # no command runs here, so the local is enough
-# sched_env: what the job takes from the shell that installs it, as NAME=value lines.
+# sched_real <path>: the path as it is on disk: the nearest part of it that is there, with every
+# link followed (cd -P, readlink), then the rest as given. Fails for a path that isn't a full one,
+# has a . or .. or an empty part in what isn't there, or has links that go round. Nothing has to
+# be there: a folder named before it is made is where it will be made.
+sched_real() {
+  local p="$1" rest="" t d n=0
+  case "$p" in /*) ;; *) return 1 ;; esac
+  case "$p/" in *//?* | */./* | */../*) return 1 ;; esac
+  [ "$p" = / ] || p="${p%/}"
+  while [ "$n" -lt 64 ]; do
+    n=$((n + 1))
+    if [ -L "$p" ]; then
+      t="$(readlink "$p" 2>/dev/null)" || return 1
+      [ -n "$t" ] || return 1
+      case "$t" in /*) p="$t" ;; *) p="${p%/*}/$t" ;; esac
+      while [ "$p" != / ] && [ "${p%/}" != "$p" ]; do p="${p%/}"; done
+      continue
+    fi
+    if [ -d "$p" ]; then
+      d="$(cd -P -- "$p" 2>/dev/null && pwd -P)" || return 1
+      case "$rest/" in *//?* | */./* | */../*) return 1 ;; esac
+      d="${d%/}$rest"
+      printf '%s' "${d:-/}"
+      return 0
+    fi
+    [ "$p" != / ] || return 1
+    rest="/${p##*/}$rest"
+    p="${p%/*}"
+    [ -n "$p" ] || p=/
+  done
+  return 1
+}
+# sched_path_dirs: the folders the job's PATH may have, one a line, best first: the user's own,
+# where `wiki link` puts the command (link_dir's) and where Nix and a Linuxbrew of one's own put
+# programs, then the package managers' (Homebrew on a Mac and on Linux, MacPorts, snap, NixOS and
+# Nix), then the system's.
+sched_path_dirs() {
+  printf '%s\n' "$HOME/.local/bin" "$HOME/bin" "$HOME/.nix-profile/bin" "$HOME/.linuxbrew/bin" \
+    /opt/homebrew/bin /usr/local/bin /home/linuxbrew/.linuxbrew/bin /opt/local/bin /snap/bin \
+    /run/current-system/sw/bin /nix/var/nix/profiles/default/bin /usr/bin /bin /usr/sbin /sbin
+}
+# sched_temps: the temp folders, one a line, as named and as they are on disk. TMPDIR counts only
+# when it is a folder of its own: never /, the home folder or a folder holding it, nor one holding
+# a folder of the job's PATH, so TMPDIR=/usr can't put /usr/bin out of the job.
+sched_temps() {
+  local t r h bad=0
+  for t in $SCHED_TEMPS; do
+    printf '%s\n' "$t"
+    r="$(sched_real "$t")" || continue
+    printf '%s\n' "$r"
+  done
+  r="$(sched_real "${TMPDIR:-}")" || return 0
+  [ "$r" != / ] || return 0
+  while IFS= read -r t; do
+    h="$(sched_real "$t")" || continue
+    case "$h/" in "$r"/*) bad=1 ;; esac
+  done <<EOF
+$HOME
+$(sched_path_dirs)
+EOF
+  [ "$bad" = 0 ] || return 0
+  printf '%s\n%s\n' "$r" "${TMPDIR%/}"
+}
+# sched_init: works out, once, what every part of writing the job asks for again and again, most
+# of it in a subshell, which can't keep what it works out: the temp folders, the user's own group,
+# the system, the job's PATH and what the job is given.
+sched_init() {
+  [ -n "$SCHED_TEMP_LIST" ] || SCHED_TEMP_LIST="$(sched_temps)"
+  [ -n "$SCHED_OWN_GID" ] || SCHED_OWN_GID="$(if [ "$(id -un 2>/dev/null)" = "$(id -gn 2>/dev/null)" ]; then id -g; else echo -; fi)"
+  [ -n "$SCHED_OS" ] || SCHED_OS="$(sched_os)"
+  [ -n "$SCHED_PATH_V" ] || SCHED_PATH_V="$(sched_path)"
+  [ -n "$SCHED_ENV_V" ] || SCHED_ENV_V="$(sched_env)"
+}
+# sched_temp_real <path on disk>: it is in a temp folder (sched_temps), whatever the case of its
+# letters: a Mac's disk doesn't tell /TMP from /tmp.
+sched_temp_real() {
+  local t nc=0 hit=1
+  [ -n "$SCHED_TEMP_LIST" ] || SCHED_TEMP_LIST="$(sched_temps)"
+  ! shopt -q nocasematch || nc=1
+  shopt -s nocasematch
+  while IFS= read -r t; do
+    [ -n "$t" ] || continue
+    case "$1/" in "$t"/*) hit=0; break ;; esac
+  done <<EOF
+$SCHED_TEMP_LIST
+EOF
+  [ "$nc" = 1 ] || shopt -u nocasematch
+  return "$hit"
+}
+# sched_in_temp <path>: it is in a temp folder, which is emptied, and where what was made can be
+# another user's, or it can't be followed to where it is. Compared as it is on disk (sched_real).
+sched_in_temp() {
+  local r
+  r="$(sched_real "$1")" || return 0
+  sched_temp_real "$r"
+}
+# sched_writable <sticky|any> <path>...: prints each path users other than its owner can write to:
+# anyone, or a group other than root's, the user's own (a group of their name, with no one else
+# in it) and, on a Mac, the administrators', who can do anything anyway. With sticky, a folder with
+# the sticky bit is passed over: no one can take away or replace what another put in it.
+sched_writable() {
+  local sticky="$1"
+  shift
+  [ -n "$SCHED_OWN_GID" ] || SCHED_OWN_GID="$(if [ "$(id -un 2>/dev/null)" = "$(id -gn 2>/dev/null)" ]; then id -g; else echo -; fi)"
+  [ -n "$SCHED_OS" ] || SCHED_OS="$(sched_os)"
+  set -- "$@" -prune "(" -perm -0002 -o "(" -perm -0020 ! -group 0
+  [ "$SCHED_OWN_GID" = - ] || set -- "$@" ! -group "$SCHED_OWN_GID"
+  [ "$SCHED_OS" != darwin ] || set -- "$@" ! -group 80
+  set -- "$@" ")" ")"
+  [ "$sticky" != sticky ] || set -- "$@" ! -perm -1000
+  find "$@" -print 2>/dev/null || true
+}
+# sched_others_which <path on disk>: prints the folder, or file, that lets users other than its
+# owner change it, or what it leads to, and succeeds; fails when there is none. That is the path
+# itself, or for one that isn't there yet the nearest folder that is, in which it can be made; or a
+# folder above, which lets them swap what is in it, unless it is sticky as /tmp is.
+sched_others_which() {
+  local d="$1" w
+  while [ ! -e "$d" ]; do d="${d%/*}"; [ -n "$d" ] || d=/; done
+  if [ -n "$(sched_writable any "$d")" ]; then printf '%s' "$d"; return 0; fi
+  set --
+  while [ "$d" != / ]; do
+    d="${d%/*}"
+    [ -n "$d" ] || d=/
+    set -- "$@" "$d"
+  done
+  [ $# -gt 0 ] || return 1
+  w="$(sched_writable sticky "$@" | head -n 1)"
+  [ -n "$w" ] || return 1
+  printf '%s' "$w"
+}
+# sched_others_real <path on disk>: users other than its owner can change it (sched_others_which).
+sched_others_real() { sched_others_which "$1" >/dev/null; }
+# sched_who <path>: who besides its owner can write to it: anyone, or the group named.
+sched_who() {
+  local LC_ALL=C g
+  export LC_ALL
+  if [ -n "$(find "$1" -prune -perm -0002 -print 2>/dev/null)" ]; then printf anyone; return 0; fi
+  read -r _ _ _ g _ <<EOF || true
+$(ls -ld -- "$1" 2>/dev/null)
+EOF
+  printf 'the group %s' "${g:-that owns it}"
+}
+# sched_place_why <value>: why sched_place_ok doesn't take it, naming the folder that fails and who
+# can write to it, for a person to see.
+sched_place_why() {
+  local r f
+  case "$1" in /*) ;; *) printf "it isn't a full path"; return 0 ;; esac
+  case "$1" in *:*) printf 'it has a colon in it'; return 0 ;; esac
+  if ! sched_plain "$1"; then printf 'it has a control character in it'; return 0; fi
+  if ! r="$(sched_real "$1")"; then printf 'it has an empty, . or .. part, or links that go round'; return 0; fi
+  if sched_temp_real "$r"; then
+    if [ "$r" = "$1" ]; then printf 'it is in a temp folder'; else printf 'it is in a temp folder, at %s on disk' "$(tilde "$r")"; fi
+    return 0
+  fi
+  if f="$(sched_others_which "$r")"; then
+    printf '%s can be written by %s, not only by its owner' "$(tilde "$f")" "$(sched_who "$f")"
+    return 0
+  fi
+  printf 'it is taken'
+}
+# sched_others_write <path>: sched_others_real, for the path as it is on disk, every link
+# followed. One that can't be followed counts as theirs.
+sched_others_write() {
+  local r
+  r="$(sched_real "$1")" || return 0
+  sched_others_real "$r"
+}
+# sched_others_why <path>: for a path sched_others_write fails, the folder that lets other users
+# change it and who they are, or that it can't be followed.
+sched_others_why() {
+  local r f
+  r="$(sched_real "$1")" || { printf "its path can't be followed"; return 0; }
+  f="$(sched_others_which "$r")" || { printf 'it is taken'; return 0; }
+  printf '%s can be written by %s, not only by its owner' "$(tilde "$f")" "$(sched_who "$f")"
+}
+# sched_place_ok <path>: a place a job may take programs, settings, certificates or its collection
+# from: a full path, one line, with no colon and no . or .. in it, in no temp folder, and not one
+# other users can change.
+sched_place_ok() {
+  local r
+  case "$1" in /*) ;; *) return 1 ;; esac
+  case "$1" in *:*) return 1 ;; esac
+  sched_plain "$1" || return 1
+  r="$(sched_real "$1")" || return 1
+  ! sched_temp_real "$r" || return 1
+  ! sched_others_real "$r" || return 1
+  return 0
+}
+# sched_path: the job's PATH. Fixed, never the installing shell's: sched_path_dirs, each only when
+# it is there and sched_place_ok takes it. A program installed anywhere else, such as gh from a
+# version manager, isn't found by the job, and schedule on says so (sched_unfound).
+sched_path() {
+  local d out=""
+  if [ -n "$SCHED_PATH_V" ]; then printf '%s' "$SCHED_PATH_V"; return 0; fi
+  while IFS= read -r d; do
+    [ -d "$d" ] && sched_place_ok "$d" || continue
+    case ":$out:" in *":$d:"*) continue ;; esac
+    out="${out:+$out:}$d"
+  done <<EOF
+$(sched_path_dirs)
+EOF
+  printf '%s' "${out:-/usr/bin:/bin}"
+}
+# SCHED_PLACES: the variables naming the job's collection, where its state and log, settings
+# (which can name a command, such as a token_cmd), extensions, gh's settings and certificates come
+# from. Each goes into the job only when sched_place_ok takes it, and is named when it doesn't
+# (sched_left_places). The job would otherwise look in the usual places.
+SCHED_PLACES="WIKIS_DIR XDG_STATE_HOME XDG_CONFIG_HOME XDG_DATA_HOME LLM_WIKI_EXTENSIONS_DIR GH_CONFIG_DIR SSL_CERT_FILE"
+# sched_place_value <name>: this shell's value for it, or nothing. The collection only when it isn't ~/wikis.
+sched_place_value() {
+  case "$1" in
+    WIKIS_DIR) [ "$WIKIS_DIR" = "$HOME/wikis" ] || printf '%s' "$WIKIS_DIR" ;;
+    *) printenv "$1" 2>/dev/null || true ;;
+  esac
+}
+# sched_env: what the job is given, as NAME=value lines, and nothing else from the shell that
+# installs it:
+# - PATH: sched_path, fixed.
+# - SCHED_PLACES, when set, and taken: the person keeps their collection, state, settings or
+#   extensions there, and the job works where this shell does.
+# - What a tool needs to reach the network as this shell does: the proxies and gh's host. Never a
+#   token, since a job's file is no place for one, nor a proxy address that holds a password.
 sched_env() {
-  printf 'PATH=%s\n' "$PATH"
-  [ "$WIKIS_DIR" = "$HOME/wikis" ] || printf 'WIKIS_DIR=%s\n' "$WIKIS_DIR"
-  [ -z "${XDG_CONFIG_HOME:-}" ] || printf 'XDG_CONFIG_HOME=%s\n' "$XDG_CONFIG_HOME"
-  [ -z "${XDG_STATE_HOME:-}" ] || printf 'XDG_STATE_HOME=%s\n' "$XDG_STATE_HOME"
-  # Where extensions are kept, when that is not the usual folder: without it the job would
-  # look in the usual one and never run an extension of the person's own.
-  [ -z "${XDG_DATA_HOME:-}" ] || printf 'XDG_DATA_HOME=%s\n' "$XDG_DATA_HOME"
-  [ -z "${LLM_WIKI_EXTENSIONS_DIR:-}" ] || printf 'LLM_WIKI_EXTENSIONS_DIR=%s\n' "$LLM_WIKI_EXTENSIONS_DIR"
-  # What a tool needs to reach the network as this shell does. Never a token: a job's file
-  # is no place for one, and a proxy address that holds a password is left out too.
   local n v
-  for n in HTTPS_PROXY HTTP_PROXY ALL_PROXY NO_PROXY https_proxy http_proxy all_proxy no_proxy GH_HOST GH_CONFIG_DIR SSL_CERT_FILE; do
+  if [ -n "$SCHED_ENV_V" ]; then printf '%s\n' "$SCHED_ENV_V"; return 0; fi
+  printf 'PATH=%s\n' "$(sched_path)"
+  for n in $SCHED_PLACES; do
+    v="$(sched_place_value "$n")"
+    [ -n "$v" ] && sched_place_ok "$v" || continue
+    printf '%s=%s\n' "$n" "$v"
+  done
+  for n in HTTPS_PROXY HTTP_PROXY ALL_PROXY NO_PROXY https_proxy http_proxy all_proxy no_proxy GH_HOST; do
     v="$(printenv "$n" 2>/dev/null || true)"
     [ -n "$v" ] || continue
     case "$v" in *@*) continue ;; esac
     sched_plain "$v" || continue
     printf '%s=%s\n' "$n" "$v"
+  done
+}
+# sched_left_places: the names of SCHED_PLACES this shell has set that the job isn't given.
+sched_left_places() {
+  local n v out=""
+  for n in $SCHED_PLACES; do
+    v="$(sched_place_value "$n")"
+    [ -n "$v" ] || continue
+    sched_place_ok "$v" || out="$out $n"
+  done
+  printf '%s' "${out# }"
+}
+# sched_unfound: "<name> <path>", a line each, for each program the job needs that none of its
+# PATH's folders has and this shell finds: bash, which wiki.sh runs on, git, each extension's
+# interpreter, and gh or glab for GitHub's or GitLab's. A note, so the person can put it where the
+# job looks: a folder is never added to the job for it.
+sched_unfound() {
+  local t p d rest n f
+  {
+    printf '%s\n' bash git
+    for n in $(ext_wanting tick); do
+      f="$(ext_file "$n")" || continue
+      p="$(ext_interp "$f")"
+      case "$p" in "" | /*) ;; *) printf '%s\n' "$p" ;; esac
+      case "$n" in github) echo gh ;; gitlab) echo glab ;; esac
+    done
+  } | LC_ALL=C sort -u | while IFS= read -r t; do
+    rest="$(sched_path):"
+    while [ -n "$rest" ]; do
+      d="${rest%%:*}"
+      rest="${rest#*:}"
+      [ ! -x "$d/$t" ] || continue 2
+    done
+    p="$(command -v "$t" 2>/dev/null || true)"
+    case "$p" in /*) printf '%s %s\n' "$t" "$p" ;; esac
   done
 }
 
@@ -15498,7 +15859,8 @@ sched_left_out() {
 # sched_xml <text>: text for inside an XML element.
 sched_xml() {
   local q="'"
-  printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' -e 's/"/\&quot;/g' -e "s/$q/\&apos;/g"
+  # By byte: under a UTF-8 locale a Mac's sed stops at a byte that isn't UTF-8, and wrote nothing.
+  printf '%s' "$1" | LC_ALL=C sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' -e 's/"/\&quot;/g' -e "s/$q/\&apos;/g"
 }
 # sched_sh_quote <text>: one word for sh, quoted only when it has to be.
 sched_sh_quote() {
@@ -15507,9 +15869,40 @@ sched_sh_quote() {
     *) printf '%s' "$1" ;;
   esac
 }
-# sched_sd_quote <text>: one word for a systemd unit's command or environment.
-sched_sd_quote() { printf '"%s"' "$(printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/%/%%/g' -e 's/\$/$$/g')"; }
+# sched_sd_quote <text> [env]: one word for a systemd unit: a word of ExecStart=, or with env an
+# assignment for Environment=. systemd reads C escapes in both and expands % in both, so \ " and %
+# are escaped. Only ExecStart= expands $, so only there is it $$: Environment= keeps $$ as it is.
+sched_sd_quote() {
+  local t
+  t="$(printf '%s' "$1" | LC_ALL=C sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/%/%%/g')"
+  [ "${2:-}" = env ] || t="$(printf '%s' "$t" | LC_ALL=C sed -e 's/\$/$$/g')"
+  printf '"%s"' "$t"
+}
 
+# sched_cron_read: SCHED_CRON is the crontab, empty when there is none. Fails, with SCHED_ERR,
+# when it can't be read: crontab -l fails both ways, and only its words tell "none" from a failed
+# read, which, written back, would empty the crontab, the person's own lines and all.
+sched_cron_read() {
+  local ct e
+  ct="$(sched_tool crontab)"
+  if SCHED_CRON="$(LC_ALL=C "$ct" -l 2>/dev/null)"; then return 0; fi
+  e="$(LC_ALL=C "$ct" -l 2>&1 >/dev/null || true)"
+  # Cron's own words, and BusyBox's.
+  case "$e" in *"no crontab for "* | *"No such file or directory"*) SCHED_CRON=""; return 0 ;; esac
+  SCHED_CRON=""
+  SCHED_ERR="crontab couldn't be read just now, so nothing in it was changed. Do: run this again, or run crontab -e and delete the line that ends $SCHED_MARK"
+  return 1
+}
+# sched_cron_drop: SCHED_CRON_KEPT is SCHED_CRON without llm-wiki's own line (SCHED_CRON_RE). By
+# byte, as text whatever bytes it holds: grep read a line that isn't UTF-8 as binary, and with -v
+# printed nothing. Fails, with SCHED_ERR, when grep does, rather than write back what it left.
+sched_cron_drop() {
+  local rc=0
+  SCHED_CRON_KEPT="$(LC_ALL=C grep -avE -- "$SCHED_CRON_RE" <<<"$SCHED_CRON")" || rc=$?
+  [ "$rc" -gt 1 ] || return 0
+  SCHED_ERR="grep couldn't read the crontab, so nothing in it was changed. Do: run crontab -e and delete the line that ends $SCHED_MARK"
+  return 1
+}
 # sched_means: how it is installed on this machine, one a line: launchd, systemd, cron.
 sched_means() {
   local cur
@@ -15518,8 +15911,8 @@ sched_means() {
   # cron is what Linux falls back to. A Mac never gets a cron line from here, so listing
   # the settings there does not run crontab at all.
   if [ "$(sched_os)" != darwin ] && sched_have crontab; then
-    cur="$("$(sched_tool crontab)" -l 2>/dev/null || true)"
-    case "$cur" in *"$SCHED_MARK"*) echo cron ;; esac
+    cur="$(LC_ALL=C "$(sched_tool crontab)" -l 2>/dev/null || true)"
+    ! LC_ALL=C grep -aqE -- "$SCHED_CRON_RE" <<<"$cur" || echo cron
   fi
   return 0
 }
@@ -15530,13 +15923,40 @@ sched_value() {
   m="${m%%$'\n'*}"
   if [ -n "$m" ]; then printf 'on, every 5 minutes (%s)' "$m"; else printf off; fi
 }
+# sched_old: a job is installed that an older llm-wiki wrote, with the installing shell's PATH,
+# and LLM_WIKI_CMD as its command when that was a full path. It is left as it is: only a person,
+# at a terminal, writes the job again (schedule on), and status says so. This version's mark is a
+# line of its own, the service's first, or the end of the crontab line, where no value can put it.
+sched_old() {
+  local m f cur
+  for m in $(sched_means); do
+    case "$m" in
+      launchd)
+        f="$(sched_plist)"
+        [ -r "$f" ] || continue
+        LC_ALL=C grep -aqxF -- "<!-- $SCHED_GEN -->" "$f" || return 0
+        ;;
+      systemd)
+        f="$(sched_unit service)"
+        [ -r "$f" ] || continue
+        [ "$(head -n 1 "$f" 2>/dev/null)" = "# $SCHED_GEN" ] || return 0
+        ;;
+      cron)
+        cur="$(LC_ALL=C "$(sched_tool crontab)" -l 2>/dev/null || true)"
+        ! LC_ALL=C grep -aqE -- "$SCHED_CRON_OLD_RE" <<<"$cur" || return 0
+        ;;
+    esac
+  done
+  return 1
+}
+SCHED_OLD_TEXT="its job was written by an older llm-wiki, which gave it the PATH, and the command when LLM_WIKI_CMD named one, of the shell that turned it on. It is left as it is until a person writes it again at a terminal"
 
 # sched_check <command>: fails, with why and what to do in SCHED_ERR, for a value a job can not hold.
 sched_check() {
   local e
   sched_plain "$1" || { SCHED_ERR="the wiki command's path has a control character in it. Do: move llm-wiki to a folder with a plain path, then run this again"; return 1; }
-  sched_plain "$PATH" || { SCHED_ERR="this shell's PATH has a control character in it. Do: open a new terminal with a plain PATH, then run this again"; return 1; }
-  for e in "$WIKIS_DIR" "${XDG_CONFIG_HOME:-}" "${XDG_STATE_HOME:-}" "${XDG_DATA_HOME:-}" "${LLM_WIKI_EXTENSIONS_DIR:-}" "$HOME"; do
+  # The job's PATH is sched_path's, and a folder in SCHED_PLACES with one is left out.
+  for e in "$WIKIS_DIR" "${XDG_CONFIG_HOME:-}" "${XDG_STATE_HOME:-}" "$HOME"; do
     sched_plain "$e" || { SCHED_ERR="a folder path has a control character in it. Do: use plain folder names, then run this again"; return 1; }
   done
   return 0
@@ -15548,6 +15968,7 @@ sched_plist_text() {
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
+<!-- $SCHED_GEN -->
 <dict>
   <key>Label</key>
   <string>$SCHED_LABEL</string>
@@ -15585,10 +16006,10 @@ EOF
 
 sched_service_text() {
   local c="$1" log line
-  log="$(printf '%s' "$2" | sed 's/%/%%/g')"
-  printf '[Unit]\nDescription=llm-wiki: run the extensions whose tick is due\n\n[Service]\nType=oneshot\n'
+  log="$(printf '%s' "$2" | LC_ALL=C sed 's/%/%%/g')"
+  printf '# %s\n[Unit]\nDescription=llm-wiki: run the extensions whose tick is due\n\n[Service]\nType=oneshot\n' "$SCHED_GEN"
   printf 'ExecStart=%s extensions tick --due\n' "$(sched_sd_quote "$c")"
-  while IFS= read -r line; do printf 'Environment=%s\n' "$(sched_sd_quote "$line")"; done <<EOF
+  while IFS= read -r line; do printf 'Environment=%s\n' "$(sched_sd_quote "$line" env)"; done <<EOF
 $(sched_env)
 EOF
   printf 'StandardOutput=append:%s\nStandardError=append:%s\n' "$log" "$log"
@@ -15599,13 +16020,13 @@ sched_cron_line() {
   while IFS= read -r line; do envs="$envs ${line%%=*}=$(sched_sh_quote "${line#*=}")"; done <<EOF
 $(sched_env)
 EOF
-  printf '*/5 * * * *%s %s extensions tick --due >> %s 2>&1 %s\n' "$envs" "$(sched_sh_quote "$c")" "$(sched_sh_quote "$log")" "$SCHED_MARK" | sed 's/%/\\%/g'
+  printf '*/5 * * * *%s %s extensions tick --due >> %s 2>&1 # %s\n' "$envs" "$(sched_sh_quote "$c")" "$(sched_sh_quote "$log")" "$SCHED_GEN" | LC_ALL=C sed 's/%/\\%/g'
 }
 
 # sched_remove: take the job away by every means it is installed. Prints nothing: SCHED_MEANS
 # says which were removed. Fails, with SCHED_ERR, when one could not be.
 sched_remove() {
-  local m lc sc ct cur
+  local m lc sc ct
   SCHED_MEANS=""
   lc="$(sched_tool launchctl)"
   sc="$(sched_tool systemctl)"
@@ -15624,8 +16045,11 @@ sched_remove() {
         if sched_have systemctl; then "$sc" --user daemon-reload >/dev/null 2>&1 || true; fi
         ;;
       cron)
-        cur="$("$ct" -l 2>/dev/null || true)"
-        if ! { printf '%s\n' "$cur" | { grep -vF -- "$SCHED_MARK" || true; }; } | "$ct" - >/dev/null 2>&1; then
+        # sched_means read it a moment ago. Read again, and written back without llm-wiki's
+        # line only when it was read, and every other line kept.
+        sched_cron_read || return 1
+        sched_cron_drop || return 1
+        if ! { [ -z "$SCHED_CRON_KEPT" ] || printf '%s\n' "$SCHED_CRON_KEPT"; } | "$ct" - >/dev/null 2>&1; then
           SCHED_ERR="crontab would not take the change. Do: run crontab -e and delete the line that ends $SCHED_MARK"
           return 1
         fi
@@ -15637,10 +16061,13 @@ sched_remove() {
 }
 
 # sched_install: install it, replacing what is there. Fails, with SCHED_ERR, when it can not.
-# On success SCHED_MEANS and SCHED_WHERE say how and where.
+# On success SCHED_MEANS and SCHED_WHERE say how and where. A file it writes is made new, never
+# written through a link someone left where it goes.
 sched_install() {
-  local c log lc sc ct plist cur by_hand dir keep=""
-  c="$(sched_cmd)"
+  local c log lc sc ct plist by_hand dir keep="" how
+  sched_init
+  sched_cmd || return 1
+  c="$SCHED_CMD"
   log="$(sched_log)"
   by_hand="run $c extensions tick --due every 5 minutes from a scheduler of your own"
   sched_check "$c" || return 1
@@ -15649,26 +16076,32 @@ sched_install() {
   sc="$(sched_tool systemctl)"
   ct="$(sched_tool crontab)"
   # Nothing is taken away until this machine is known to have a way to install: a job
-  # that works is worth more than an error.
+  # that works is worth more than an error. Nor is a crontab that can't be read.
   if [ "$(sched_os)" = darwin ]; then
+    how=launchd
     sched_have launchctl || { SCHED_ERR="launchctl isn't on this machine, so nothing was changed. Do: $by_hand"; return 1; }
   elif sched_have systemctl && "$sc" --user show-environment >/dev/null 2>&1; then
+    how=systemd
     case "$log" in *[[:space:]]*) SCHED_ERR="the log's path has a space in it, which a systemd unit can't take, so nothing was changed. Do: set XDG_STATE_HOME to a folder with no spaces, then run this again"; return 1 ;; esac
-  elif ! sched_have crontab; then
+  elif sched_have crontab; then
+    how=cron
+    sched_cron_read || return 1
+  else
     SCHED_ERR="this machine has neither a systemd user session nor crontab, so nothing was changed. Do: $by_hand"
     return 1
   fi
   keep=""
-  if [ "$(sched_os)" = darwin ] && [ -f "$(sched_plist)" ]; then
+  if [ "$how" = launchd ] && [ -f "$(sched_plist)" ]; then
     keep="$(sched_plist).keep"
+    rm -f "$keep"
     cp -p "$(sched_plist)" "$keep" 2>/dev/null || keep=""
   fi
   sched_remove || { [ -z "$keep" ] || rm -f "$keep"; return 1; }
   mkdir -p "${log%/*}" 2>/dev/null || { SCHED_ERR="can't make $(tilde "${log%/*}"). Do: make it writable"; return 1; }
-  if [ "$(sched_os)" = darwin ]; then
-    sched_have launchctl || { SCHED_ERR="launchctl isn't on this machine, so nothing was installed. Do: $by_hand"; return 1; }
+  if [ "$how" = launchd ]; then
     plist="$(sched_plist)"
     mkdir -p "${plist%/*}" 2>/dev/null || { SCHED_ERR="can't make $(tilde "${plist%/*}"). Do: make it writable"; return 1; }
+    rm -f "$plist.new"
     if ! { sched_plist_text "$c" "$log" > "$plist.new" && mv -f "$plist.new" "$plist"; } 2>/dev/null; then
       rm -f "$plist.new"
       SCHED_ERR="can't write $(tilde "$plist"). Do: make it writable"
@@ -15687,10 +16120,10 @@ sched_install() {
     [ -z "$keep" ] || rm -f "$keep"
     SCHED_MEANS=launchd
     SCHED_WHERE="$(tilde "$plist")"
-  elif sched_have systemctl && "$sc" --user show-environment >/dev/null 2>&1; then
-    case "$log" in *[[:space:]]*) SCHED_ERR="the log's path has a space in it, which a systemd unit can't take. Do: set XDG_STATE_HOME to a folder with no spaces, then run this again"; return 1 ;; esac
+  elif [ "$how" = systemd ]; then
     dir="$(dirname "$(sched_unit timer)")"
     mkdir -p "$dir" 2>/dev/null || { SCHED_ERR="can't make $(tilde "$dir"). Do: make it writable"; return 1; }
+    rm -f "$(sched_unit timer)" "$(sched_unit service)"
     if ! {
       sched_service_text "$c" "$log" > "$(sched_unit service)"
       printf '[Unit]\nDescription=llm-wiki: every 5 minutes, run the extensions whose tick is due\n\n[Timer]\nOnBootSec=5min\nOnUnitActiveSec=5min\nUnit=llm-wiki-tick.service\n\n[Install]\nWantedBy=timers.target\n' > "$(sched_unit timer)"
@@ -15707,17 +16140,16 @@ sched_install() {
     fi
     SCHED_MEANS=systemd
     SCHED_WHERE="$(tilde "$(sched_unit timer)")"
-  elif sched_have crontab; then
-    cur="$("$ct" -l 2>/dev/null || true)"
-    if ! { [ -z "$cur" ] || printf '%s\n' "$cur"; sched_cron_line "$c" "$log"; } | "$ct" - >/dev/null 2>&1; then
+  else
+    # Read again: sched_remove may have just written it. Every line but llm-wiki's own is kept.
+    sched_cron_read || return 1
+    sched_cron_drop || return 1
+    if ! { [ -z "$SCHED_CRON_KEPT" ] || printf '%s\n' "$SCHED_CRON_KEPT"; sched_cron_line "$c" "$log"; } | "$ct" - >/dev/null 2>&1; then
       SCHED_ERR="crontab wouldn't take the line, so nothing was installed. Do: $by_hand"
       return 1
     fi
     SCHED_MEANS=cron
     SCHED_WHERE="your crontab"
-  else
-    SCHED_ERR="this machine has neither a systemd user session nor crontab, so nothing was installed. Do: $by_hand"
-    return 1
   fi
   return 0
 }
@@ -15733,7 +16165,7 @@ sched_hints() {
 }
 
 cmd_schedule() {
-  local what="${1:-status}" n
+  local what="${1:-status}" n p
   [ $# -le 1 ] || die_usage "usage: $WIKI_CMD extensions schedule [on|off|status]"
   case "$what" in
     status)
@@ -15745,20 +16177,47 @@ cmd_schedule() {
         ui_item ok "schedule: $n"
         ui_detail "It runs $WIKI_CMD extensions tick --due, which does only what is due. Log: $(tilde "$(sched_log)")"
         ui_detail "To turn it off: $(typed "$WIKI_CMD extensions schedule off")"
+        if sched_old; then
+          ui_item warn "schedule: $SCHED_OLD_TEXT."
+          ui_detail "Run: $(typed "$WIKI_CMD extensions schedule on")"
+        fi
       fi
       for n in $(ext_wanting tick); do ui_detail "$n: every $(ext_every "$n")"; done
       [ -n "$(ext_wanting tick)" ] || ui_detail "No extension that is on works by itself, so there is nothing to run. Run: $(typed "$WIKI_CMD extensions add github")"
       ;;
     on)
+      # It installs, or writes again, a job that runs for good with nobody watching, so a person
+      # turns it on, at a terminal. off and status stay open to a session: neither starts anything.
+      if ! sched_person; then
+        die "schedule on installs a job that runs every 5 minutes with nobody watching, so a person turns it on at a terminal, not an agent. Agents: tell the user to run $WIKI_CMD extensions schedule on in a terminal"
+      fi
       [ -n "$(ext_wanting tick)" ] || die "no extension that is on works by itself, so a schedule would have nothing to run. Run: $(typed_err "$WIKI_CMD extensions add github")"
+      sched_init
       sched_install || die "$SCHED_ERR"
       ui_item ok "schedule on: every 5 minutes, by $SCHED_MEANS."
-      ui_detail "It runs $(sched_cmd) extensions tick --due, which does only what is due and nothing else."
+      ui_detail "It runs $SCHED_CMD extensions tick --due, which does only what is due and nothing else."
       ui_detail "Installed in: $SCHED_WHERE"
       ui_detail "Log: $(tilde "$(sched_log)")"
+      ui_detail "Its PATH is fixed: $(sched_path). A program installed anywhere else isn't found by it."
+      # Each place and proxy it keeps from this shell, a line each, so one a project's settings
+      # set is seen where it is.
+      sched_env | while IFS= read -r line; do
+        [ "${line%%=*}" = PATH ] || ui_detail "Kept from this shell: ${line%%=*}=$(tilde "${line#*=}")"
+      done
       ui_detail "To turn it off: $(typed "$WIKI_CMD extensions schedule off")"
+      sched_unfound | while IFS= read -r line; do
+        ui_item warn "The job won't find ${line%% *}: this shell has it at $(tilde "${line#* }"), which isn't on the job's PATH. Do: install ${line%% *} in one of the folders on that PATH, or link it into one."
+      done
       n="$(sched_left_out)"
       [ -z "$n" ] || ui_item warn "Not given to the job, since a job's file is no place for a secret: $n. An extension that signs in with one won't be signed in there. Do: sign in a way that lasts, such as gh auth login or a keychain."
+      n="$(sched_left_places)"
+      if [ -n "$n" ]; then
+        ui_item warn "Not given to the job, since each is in a temp folder, can be changed by other users, or isn't a full path: $n. The job looks in the usual place instead. Do: point it at a folder of your own, then run this again."
+        # Each with the folder that failed the check, and why, so a person sees which to fix.
+        for p in $n; do
+          ui_detail "$p: $(sched_place_why "$(sched_place_value "$p")")"
+        done
+      fi
       sched_hints
       ;;
     off)
@@ -19001,7 +19460,7 @@ guide_entry() {
     feedback) echo "Whether agents keep notes about llm-wiki itself: off, notes or share. Change: $c setup feedback <off|notes>. Share files notes on a public tracker, so only the user turns it on. Terminal only: $c setup feedback" ;;
     obsidian) echo "Starter settings so Obsidian can open the wikis as a vault. Change: $c obsidian --no-open" ;;
     extensions) echo "Optional commands, such as Jira and Confluence. Change: $c extensions add|remove <name>, $c extensions every <time>" ;;
-    schedule) echo "Whether this machine checks on extensions by itself every few minutes, with no session open, so a failed CI run is noticed at once. It is off until the user turns it on. Change: $c extensions schedule on|off" ;;
+    schedule) echo "Whether this machine checks on extensions by itself every few minutes, with no session open, so a failed CI run is noticed at once. It is off until the user turns it on. Change: $c extensions schedule off. It runs with nobody watching, so only the user turns it on. Terminal only: $c extensions schedule on" ;;
     compile) echo "Whether session start compiles waiting notes in the background. Change: $c compile <on|off>" ;;
     helper) echo "A compiled helper that speeds up report and standup. Change: $c helper auto <on|off>" ;;
     chat) echo "The server for the Claude app's Chat tab. Terminal only, with the app closed: $c setup chat" ;;

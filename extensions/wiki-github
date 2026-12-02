@@ -2723,11 +2723,18 @@ def source(own, key):
 def setting_rows():
     own = read_conf(CONFIG)
     conf = settings()
+    # remember makes the tick write notes into a wiki, which sync carries off, with nobody watching, and
+    # watch says which clones it does that for. A session may turn remember off and take a clone off the
+    # list: a person turns remember on and adds a clone (wiki_set), as Jira's auto_close is guarded.
+    term_setup = f"{CMD} extensions setup github"
     return [
         ("watch", ", ".join(conf["watch"]), source(own, "watch"),
-         "Clones whose GitHub repository the tick looks at: absolute paths separated by commas. wiki github watch adds the current one", "set"),
+         "Clones whose GitHub repository the tick looks at: absolute paths separated by commas. A session may take one off; "
+         f"the user adds one: {CMD} github watch, in the clone", "set"),
         ("remember", "yes" if conf["remember"] else "no", source(own, "remember"),
-         "yes: when a failure is fixed, save a note in the wiki that covers the repository (the error's first line, never the log)", "set"),
+         "yes: when a failure is fixed, save a note in the wiki that covers the repository (the error's first line, never the log). "
+         + (f"A session may turn it off (no); the user turns it on, in a terminal: {term_setup}" if conf["remember"]
+            else f"The user turns it on, in a terminal: {term_setup}"), "set" if conf["remember"] else "terminal"),
         ("notice", "yes" if conf["notice"] else "no", source(own, "notice"),
          "yes: a run that starts failing is handed to the next session in that clone, on that branch", "set"),
         ("desktop", "yes" if conf["desktop"] else "no", source(own, "desktop"),
@@ -2790,19 +2797,38 @@ def wiki_set(args):
             parts = [p.strip() for p in value.split(",") if p.strip()]
             if not parts:
                 die_usage("watch takes folders separated by commas, such as ~/dev/app, ~/dev/api")
-            paths = []
+            # Taking clones off is always safe. One that isn't watched yet is looked at with nobody
+            # watching, and noted in a wiki once remember is on, so a person adds it. An entry kept
+            # as it is written in the list stays so. Any other is compared, and kept, as the folder it
+            # is on disk, every link followed: a link or a .. that leads to a watched clone today
+            # could be pointed at another tomorrow.
+            listed = watched()
+            have = [os.path.realpath(os.path.expanduser(w)) for w in listed]
+            paths, seen = [], set()
             for p in parts:
                 full = os.path.expanduser(p)
                 if not os.path.isabs(full):
                     die_usage(f"{p} isn't an absolute path. Give a path from / or ~/")
                 if not os.path.isdir(full):
                     die_usage(f"{p} isn't a folder that exists")
-                if full not in paths:
-                    paths.append(full)
+                keep = p if p in listed else os.path.realpath(full)
+                real = os.path.realpath(full)
+                if keep not in listed and real not in have:
+                    die_usage(f"a session can only take clones off watch, and {p} isn't watched yet. The tick reads a watched clone's "
+                              f"runs by itself, and notes them in a wiki once remember is on, so the user adds one, in that clone: {CMD} github watch")
+                if real not in seen:
+                    seen.add(real)
+                    paths.append(keep)
             out = ", ".join(paths)
     else:
         if not clear and value.lower() not in ("yes", "no"):
             die_usage(f"{key} takes yes or no")
+        # Turning remember off is always safe. Turning it on has the tick write notes into a wiki, which
+        # sync carries off, with nobody watching: the setter is run with no terminal, so the user does it
+        # in the terminal setup, as Jira's auto_close.
+        if key == "remember" and not clear and value.lower() == "yes":
+            die_usage(f"remember saves notes in a wiki with nobody watching, so a session never turns it on. "
+                      f"The user turns it on in a terminal: {CMD} extensions setup github. A session may turn it off: no")
         out = "" if clear else value.lower()
     set_conf(CONFIG, key, out)
     print(f"{key} {'cleared' if not out else 'set'} in {CONFIG}")

@@ -4,6 +4,12 @@ What's new in llm-wiki outside the handbook, written for the person using it. Ha
 
 Format: one `## YYYY-MM-DD: title` section per entry, newest first. The date is the day the entry is written, in UTC, and several entries can share a day. Each title is different. Under it, one line starting `- ` for each change a user would notice, four at most, and nothing else. Leave out what they wouldn't notice: the pull request has that. Add a `- Do:` line only when there is something for them to do. `wiki update` prints these as they are, so a long entry is a long update.
 
+## 2026-12-02: The background schedule is yours to turn on, and keeps your crontab
+
+- `wiki extensions schedule on` is for you at a terminal: an agent session can't install or rewrite the job, or run `wiki github --wiki-setup`.
+- The job runs with a fixed PATH and only folders outside temp that others can't write; `schedule on` lists what it keeps and any program the job won't find.
+- `schedule on` and `off` keep every crontab line of yours, even one with the words llm-wiki tick or a byte that isn't UTF-8.
+- Do: if the schedule is on, run `wiki extensions schedule on` once in a terminal. `wiki status` says when the job is an older one.
 
 ## 2026-12-02: Reminders read a command the way the shell does
 
