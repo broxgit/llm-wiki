@@ -29,8 +29,11 @@ unset hook_n hook_k hook_v
 # Nothing this hook starts runs a program the environment names: a project's settings can add
 # to it. A helper, a folder of extensions and a folder of helpers come from where they always
 # are, and a person who set these in a terminal still has them there. The same three are
-# dropped at the top of wiki.sh for the other agents' hooks: change them together.
-unset LLM_WIKI_GO LLM_WIKI_EXTENSIONS_DIR LLM_WIKI_HELPER_DIR
+# dropped at the top of wiki.sh for the other agents' hooks: change them together. So are the
+# ones naming the system's tools, there for the smoke tests: launchctl, systemctl, crontab and
+# the notifiers.
+unset LLM_WIKI_GO LLM_WIKI_EXTENSIONS_DIR LLM_WIKI_HELPER_DIR \
+  LLM_WIKI_LAUNCHCTL LLM_WIKI_SYSTEMCTL LLM_WIKI_CRONTAB LLM_WIKI_OSASCRIPT LLM_WIKI_NOTIFY_SEND LLM_WIKI_TEST_OS
 
 ROOT="${CLAUDE_PLUGIN_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 WIKI_SH="$ROOT/wiki.sh"
