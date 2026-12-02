@@ -4,6 +4,14 @@ What changed in each handbook version, written for the person upgrading. `./wiki
 
 Format: one `## vN (date)` section per version. Lines starting `- ` say what changed. Lines starting `- Do:` say what to do about it. Newest first. Bumping the handbook version means adding a section here.
 
+## v47 (2026-12-02)
+
+`rules/compile.md` says what a compile with nobody watching may do, and what a session tells the user about one.
+
+- A new part, "With nobody watching", is for the agent `wiki compile` starts: it writes only `wiki/`, `data/`, `index.md`, `log.md`, `open.md` and `patterns.md` in its own wiki, sends anything for another wiki there as a note, never writes `wiki/conventions.md`, and leaves a note asking for a change there waiting for a session with a person.
+- It says a change to anything else gets the run held, and that a session tells the user about a held run and the command they clear it with, `wiki compile <wiki> --clear` in a terminal, which an agent's shell is refused.
+- Do: run `wiki upgrade --all`.
+
 ## v46 (2026-11-25)
 
 A session frees the compile lock with the command that took it printed.

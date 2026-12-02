@@ -3303,6 +3303,16 @@ case "$out" in *"compiled: cf, 1 of 1 note(s)"*", ok."*) ok "confined, Claude Co
 cf_after --allowedTools | grep -E '^(Read|Edit|Grep|Glob|Write)\(' > "$CF/file-rules"
 printf '%s\n' "Read(/$CFG/**)" "Grep(/$CFG/**)" "Glob(/$CFG/**)" "Edit(/$CFG/cf/wiki/**)" "Edit(/$CFG/cf/data/**)" "Edit(/$CFG/cf/index.md)" "Edit(/$CFG/cf/log.md)" "Edit(/$CFG/cf/open.md)" "Edit(/$CFG/cf/patterns.md)" > "$CF/file-rules-want"
 check "Read, Grep and Glob are given the collection, by its real path, and Edit the wiki's pages, data and four ledger files, and nothing else" cmp "$CF/file-rules" "$CF/file-rules-want"
+# The handbook's part for a compile with nobody watching (rules/compile.md, v47) says what its
+# agent may write. It names the same files as the Edit rules the agent is given, the conventions
+# page its deny rule keeps it from, and the command a person clears a hold with, as compile --help
+# has it, so the words can't drift from the code without a test saying so.
+sed -n '/^## With nobody watching$/,/^## Pages$/p' "$REPO/template/rules/compile.md" > "$CF/rule"
+grep '^- Write only ' "$CF/rule" | grep -o '`[^`]*`' | tr -d '`' | grep -v '^wiki.sh capture$' | LC_ALL=C sort > "$CF/rule-paths"
+sed -n "s#^Edit(/$CFG/cf/\(.*\))\$#\1#p" "$CF/file-rules" | sed 's#/\*\*$#/#' | LC_ALL=C sort > "$CF/code-paths"
+check "the handbook names the same files a compile with nobody watching may write as its Edit rules allow" bash -c "[ -s '$CF/rule-paths' ] && cmp '$CF/rule-paths' '$CF/code-paths'"
+check "and the conventions page its deny rule keeps it from, and the command that clears a hold, as compile --help has it" bash -c "grep -q 'Never write .wiki/conventions.md.' '$CF/rule' && awk '\$0 == \"--disallowedTools\" { on = 1; next } /^--/ { on = 0 } on' '$CF/args' | grep -qxF 'Edit(/$CFG/cf/wiki/conventions.md)' && grep -q 'wiki compile <wiki> --clear. in a terminal' '$CF/rule' && '$W' compile --help | grep -q 'compile <wiki> --clear'"
+check "and the changelog's v47 section says what the part brings" bash -c "sed -n '/^## v47 /,/^## v46 /p' '$REPO/CHANGELOG.md' | grep -q 'With nobody watching'"
 check "Claude Code runs in its default permission mode, which keeps edits to that list" bash -c "! grep -qx -- '--permission-mode' '$CF/args' && ! grep -qx acceptEdits '$CF/args'"
 check "its prompt names the wiki by its real path, not the link it was reached by" bash -c "grep -qF 'wiki at $CFG/cf, unattended' '$CF/prompt-claude' && ! grep -qF '$T/cf-link' '$CF/prompt-claude'"
 check "and tells it a note that calls for a change to wiki/conventions.md is left waiting" grep -qF "Don't change wiki/conventions.md" "$CF/prompt-claude"
