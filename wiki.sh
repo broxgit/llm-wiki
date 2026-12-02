@@ -2245,7 +2245,9 @@ recall_core() {
       while ((getline line < f) > 0) {
         if (line !~ /^- \[/) continue
         low = tolower(line)
-        path = line; sub(/^[^(]*\(/, "", path); sub(/\).*/, "", path)
+        # The path is what follows the first "](", as wiki index and lint read it: a title may
+        # hold parentheses, such as "Retries (v2)".
+        path = substr(line, index(line, "](") + 2); sub(/\).*/, "", path)
         sc = 0
         if (nS && strongin(low)) sc = 4000 + near(w)
         else if (nS && ((dir "/" path) in inpage)) sc = 3000 + near(w)
@@ -5475,11 +5477,12 @@ EOF
 #   [--corrections N] [--conflicts N] [--patterns N]
 cmd_log() {
   local wiki="" type="" title="" root lines="" nc=0 nu=0 nf=0 nr=0 corrections="" conflicts="" patterns="" v f
+  local want_src="" want_pg="" w
   while [ $# -gt 0 ]; do
     case "$1" in
-      --source) v="${2:-}"; v="${v#raw/}"; [ -n "$v" ] || die_usage "--source takes raw/<file>"; lines="$lines- source: raw/$v"$'\n'; shift 2 ;;
-      --created) need_value "$@"; lines="$lines- created: ${2:-}"$'\n'; nc=$((nc + 1)); shift 2 ;;
-      --updated) need_value "$@"; lines="$lines- updated: ${2:-}"$'\n'; nu=$((nu + 1)); shift 2 ;;
+      --source) v="${2:-}"; v="${v#raw/}"; [ -n "$v" ] || die_usage "--source takes raw/<file>"; lines="$lines- source: raw/$v"$'\n'; want_src="$want_src$v"$'\n'; shift 2 ;;
+      --created) need_value "$@"; lines="$lines- created: ${2:-}"$'\n'; want_pg="$want_pg${2:-}"$'\n'; nc=$((nc + 1)); shift 2 ;;
+      --updated) need_value "$@"; lines="$lines- updated: ${2:-}"$'\n'; want_pg="$want_pg${2:-}"$'\n'; nu=$((nu + 1)); shift 2 ;;
       --fixed) need_value "$@"; lines="$lines- fixed: ${2:-}"$'\n'; nf=$((nf + 1)); shift 2 ;;
       --reported) need_value "$@"; lines="$lines- reported: ${2:-}"$'\n'; nr=$((nr + 1)); shift 2 ;;
       --corrections | --conflicts | --patterns)
@@ -5499,6 +5502,24 @@ cmd_log() {
     lint | restructure | resolve) ;;
     *) die "log types: ingest, lint, restructure, resolve" ;;
   esac
+  # A name that is not there is a typo, and logging it would leave the real note waiting. The
+  # source is a file directly in raw/, as pending lists it; a page is a file under wiki/ (or a
+  # skill's SKILL.md, which the index lists too), as the handbook passes it, from the wiki's root.
+  while IFS= read -r w; do
+    [ -n "$w" ] || continue
+    case "$w" in */* | . | .. | *[[:cntrl:]]*) die "--source takes a file directly in raw/, not \"$(printf '%s' "$w" | LC_ALL=C tr -d '\000-\037\177' | LC_ALL=C cut -c 1-60)\". Do: name one of the waiting notes, as $WIKI_CMD pending ${root##*/} lists them" ;; esac
+    [ -f "$root/raw/$w" ] || die "there is no note raw/$w in ${root##*/}, so nothing was logged. Do: name one of the waiting notes, as $WIKI_CMD pending ${root##*/} lists them"
+  done <<< "$want_src"
+  while IFS= read -r w; do
+    [ -n "$w" ] || continue
+    case "$w" in
+      *[[:cntrl:]]*) die "--created and --updated take a page's path, with no control character in it. Nothing was logged" ;;
+      wiki/* | skills/*/SKILL.md) ;;
+      *) die "--created and --updated take a page's path from the wiki's folder, such as wiki/concepts/x.md, not \"$(printf '%s' "$w" | LC_ALL=C tr -d '\000-\037\177' | LC_ALL=C cut -c 1-60)\". Nothing was logged" ;;
+    esac
+    case "/$w/" in */../* | */./* | *//*) die "--created and --updated take a page's path from the wiki's folder, with no . or .. in it. Nothing was logged" ;; esac
+    [ -f "$root/$w" ] || die "there is no page $w in ${root##*/}, so nothing was logged. Do: create the page first, or name the one that exists"
+  done <<< "$want_pg"
   [ -z "$corrections" ] || lines="$lines- corrections: $corrections"$'\n'
   [ -z "$patterns" ] || lines="$lines- patterns: $patterns"$'\n'
   [ -z "$conflicts" ] || lines="$lines- conflicts: $conflicts"$'\n'
@@ -7363,10 +7384,24 @@ for line in open(lagfile, encoding="utf-8", errors="replace").read().splitlines(
     root, page, what = line.split("\t", 2)
     lag.setdefault(root, []).append((page, what.split()))
 link = re.compile(r"\]\(([^)\s#]+\.md)(?:#[^)]*)?\)")
-cite = re.compile(r"(?<![\w/.-])([a-z0-9][a-z0-9._-]*):((?:wiki|skills)/[^\s)`'\",;]+?\.md)")
+cite = re.compile(r"(?<![\w/.-])([A-Za-z0-9][A-Za-z0-9._-]*):((?:wiki|skills)/[^\s)`'\",;]+?\.md)")
 entry = re.compile(r"^- \[(.*?)\]\((.*?)\)")
 wikilink = re.compile(r"\[\[([^\[\]|#]+)(?:[|#][^\[\]]*)?\]\]")
+# A code span: a run of backticks up to the next run of the same length, on one line.
+codespan = re.compile(r"(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)")
 total = 0
+
+def prose(body):
+    """The body without fenced blocks and code spans: a link written there is an example."""
+    out = []
+    fence = False
+    for line in body.splitlines():
+        if line.startswith("```"):
+            fence = not fence
+            continue
+        if not fence:
+            out.append(codespan.sub(" ", line))
+    return "\n".join(out)
 
 def body_and_front(text):
     m = re.match(r"---\n(.*?)\n---\n", text, re.S)
@@ -7423,7 +7458,7 @@ for root in roots:
                 add("not verified in 180 days", f"{rel} (verified {v})")
         if not source and len(body.split()) > 1500:
             add("over 1,500 words", f"{rel} ({len(body.split())} words)")
-        for target in link.findall(body):
+        for target in link.findall(prose(body)):
             if target.startswith(("http:", "https:")):
                 continue
             t = os.path.normpath(os.path.join(os.path.dirname(p), target))
@@ -10080,11 +10115,11 @@ atl_conf_get() {
 # Confluence page. The sites are addresses, space separated: the ones the extensions are
 # set to, on top of *.atlassian.net.
 atl_scan() {
-  ATL_FILE="$1" ATL_JIRA_SITES="$2" ATL_CONF_SITES="$3" ATL_SKIP="$ATL_NOT_KEYS" python3 -c '
+  ATL_FILE="$1" ATL_JIRA_SITES="$2" ATL_CONF_SITES="$3" ATL_SKIP="$ATL_NOT_KEYS $TICKET_NOT_KEYS" python3 -c '
 import os, re, sys
 from urllib.parse import urlparse
 text = open(os.environ["ATL_FILE"], "rb").read().decode("utf-8", "replace")
-skip = set(os.environ["ATL_SKIP"].split())
+skip = {w.upper() for w in os.environ["ATL_SKIP"].split()}
 def hosts(name):
     out = set()
     for u in os.environ.get(name, "").split():
@@ -11094,8 +11129,32 @@ feedback_private() {
   hostname -s 2>/dev/null || true
 }
 
-# feedback_scrub: stdin to stdout with home paths, private names, emails, git
-# remotes other than llm-wiki's own, and token-like strings replaced.
+# feedback_remotes: the address of every remote the collections and the repositories hold in
+# their own git config, one a line. They are handed to feedback_scrub to be found and replaced,
+# and never printed. An address can hold a user and a token, so no caller shows these lines.
+feedback_remotes() {
+  local r n f
+  { collections; printf 'here\t%s\t\n' "$WIKIS_DIR"; } | while IFS="$TAB" read -r n f _; do
+    git -C "$f" config --local --get-regexp '^remote\..*\.(url|pushurl)$' 2>/dev/null | sed -n 's/^[^ ]* //p' || true
+  done
+  find_repos 2>/dev/null | while IFS= read -r r; do
+    git -C "$r" config --local --get-regexp '^remote\..*\.(url|pushurl)$' 2>/dev/null | sed -n 's/^[^ ]* //p' || true
+  done
+}
+
+# feedback_sites: the addresses in the Jira, Confluence, Jenkins and shared Atlassian settings
+# files and in the environment variables that name the same, one a line. Only the address is
+# read: never token_cmd, never a token. Handed to feedback_scrub, never printed.
+feedback_sites() {
+  local cfg="${XDG_CONFIG_HOME:-$HOME/.config}/llm-wiki"
+  printf '%s\n' "${JIRA_URL:-}" "${CONFLUENCE_URL:-}" "${JENKINS_URL:-}" "${ATLASSIAN_SITE:-}" \
+    "$(atl_conf_get "$cfg/jira" url)" "$(atl_conf_get "$cfg/confluence" url)" \
+    "$(atl_conf_get "$cfg/jenkins" url)" "$(atl_conf_get "$cfg/atlassian" site)"
+}
+
+# feedback_scrub: stdin to stdout with home paths, private names (in any letter case), emails,
+# git remotes other than llm-wiki's own (any host the collections and repositories point at),
+# the hosts of the Jira, Confluence and Jenkins settings, and token-like strings replaced.
 # A project named for a word the handbook itself uses, such as time, turn or sync, is
 # replaced only where it stands as a name: in a path, or before :wiki/. A note about
 # llm-wiki is written in those words, and one came out as "1 <private>(s)".
@@ -11104,32 +11163,67 @@ feedback_scrub() {
   local names words
   names="$(feedback_private | grep -v -x -e '' -e llm-wiki -e "$SHARED" | sort -u)"
   words="$(cat "$TEMPLATE/AGENTS.md" "$TEMPLATE"/rules/*.md 2>/dev/null | LC_ALL=C tr 'A-Z' 'a-z' | LC_ALL=C tr -cs 'a-z' '\n' | sort -u)"
-  FB_NAMES="$names" FB_WORDS="$words" FB_LEFT="${1:-}" FB_HOME="$HOME" FB_REPO="$(feedback_repo)" python3 -c '
+  FB_NAMES="$names" FB_WORDS="$words" FB_LEFT="${1:-}" FB_HOME="$HOME" FB_REPO="$(feedback_repo)" FB_REMOTES="$(feedback_remotes)" FB_SITES="$(feedback_sites)" python3 -c '
 import os, re, sys
+from urllib.parse import urlsplit
 t = sys.stdin.read()
 words = set(os.environ["FB_WORDS"].split())
 left = []
 home, keep = os.environ["FB_HOME"], os.environ["FB_REPO"]
+# What stands in place of what is scrubbed is made of control characters, so that no later step
+# looks for a name inside it. The words go in at the end.
+RM, PV, EM, SE, KP = "\x01\x02", "\x01\x03", "\x01\x04", "\x01\x05", "\x01\x06"
 t = t.replace(home, "~")
 t = re.sub(r"/(Users|home)/[^/\s]+", "~", t)
 # The repository issues go to stays: set it aside before anything else matches it.
-t = t.replace(keep, "\0KEEP\0")
-t = re.sub(r"([\w.-]+@[\w.-]+:|https?://(github|gitlab|bitbucket)\.[\w.]+/)[\w./\x00-]+", lambda m: m.group(0) if "\0KEEP\0" in m.group(0) else "<remote>", t)
-t = re.sub(r"[\w.+-]+@[\w-]+(\.[\w-]+)+(?![\w.-]*:)", "<email>", t)
-t = re.sub(r"\b(gh[pousr]_[A-Za-z0-9]{20,}|sk-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|xox[abprs]-[A-Za-z0-9-]{10,})\b", "<secret>", t)
+t = t.replace(keep, KP)
+t = re.sub(r"([\w.-]+@[\w.-]+:|https?://(github|gitlab|bitbucket)\.[\w.]+/)[\w./\x01-\x06-]+", lambda m: m.group(0) if KP in m.group(0) else RM, t)
+t = re.sub(r"[\w.+-]+@[\w-]+(\.[\w-]+)+(?![\w.-]*:)", EM, t)
+t = re.sub(r"\b(gh[pousr]_[A-Za-z0-9]{20,}|sk-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|xox[abprs]-[A-Za-z0-9-]{10,})\b", SE, t)
+def host_of(u, bare):
+    # Only the host is kept: an address can hold a user and a password, and none of it is shown.
+    u = u.strip()
+    try:
+        if "://" in u:
+            h = urlsplit(u).hostname or ""
+        elif bare:
+            h = urlsplit("https://" + u).hostname or ""
+        else:
+            m = re.match(r"^(?:[^@/:\s]+@)?([^/:@\s]+):", u)
+            h = m.group(1) if m and u[:1] not in "/.~" else ""
+    except ValueError:
+        return ""
+    h = h.lower().rstrip(".")
+    if len(h) < 3 or h == "localhost" or not re.fullmatch(r"[a-z0-9._-]+", h):
+        return ""
+    # The three public hosts are taken by their paths above, never by name.
+    if re.search(r"(^|\.)(github\.com|gitlab\.com|bitbucket\.org)$", h):
+        return ""
+    return h
+git_hosts = {host_of(u, False) for u in os.environ["FB_REMOTES"].split("\n")} - {""}
+site_hosts = {host_of(u, True) for u in os.environ["FB_SITES"].split("\n")} - {""} - git_hosts
+for hosts, mark in ((git_hosts, RM), (site_hosts, PV)):
+    for h in sorted(hosts, key=len, reverse=True):
+        e = re.escape(h)
+        if mark == RM:
+            # The whole address: with its scheme and user, or as user@host:path, with its path.
+            t = re.sub(r"(?i)[a-z][a-z0-9+.-]*://(?:[^\s/@]*@)?" + e + r"(?::\d+)?(?:/[\w./~%+@\x01-\x06-]*)?", lambda m: m.group(0) if KP in m.group(0) else RM, t)
+            t = re.sub(r"(?i)(?<![\w.@-])(?:[\w.+-]+@)?" + e + r":(?!\d)[\w./~%+\x01-\x06-]+", lambda m: m.group(0) if KP in m.group(0) else RM, t)
+        t = re.sub(r"(?i)(?<![\w.-])" + e + r"(?![\w-])", mark, t)
 for n in sorted(os.environ["FB_NAMES"].split("\n"), key=len, reverse=True):
     if not n:
         continue
     e = re.escape(n)
     plain = n.isascii() and n.isalpha() and n.lower() in words
-    if plain and re.search(r"(?<![\w/~-])" + e + r"(?![\w-]|:wiki/)", t):
+    if plain and re.search(r"(?<![\w/~-])" + e + r"(?![\w-]|:wiki/)", t, re.I):
         left.append(n)
     if len(n) >= 4 and not plain:
-        t = re.sub(r"(?<![\w-])" + e + r"(?![\w-])", "<private>", t)
+        t = re.sub(r"(?<![\w-])" + e + r"(?![\w-])", PV, t, flags=re.I)
     else:
         # Short names are often plain words: only where they are clearly names.
-        t = re.sub(r"(?<=[/~])" + e + r"(?=[/:\s]|$)|(?<![\w-])" + e + r"(?=:wiki/)", "<private>", t)
-sys.stdout.write("".join(n + "\n" for n in sorted(left)) if os.environ["FB_LEFT"] else t.replace("\0KEEP\0", keep))'
+        t = re.sub(r"(?<=[/~])" + e + r"(?=[/:\s]|$)|(?<![\w-])" + e + r"(?=:wiki/)", PV, t, flags=re.I)
+out = t.replace(KP, keep).replace(RM, "<remote>").replace(PV, "<private>").replace(EM, "<email>").replace(SE, "<secret>")
+sys.stdout.write("".join(n + "\n" for n in sorted(left)) if os.environ["FB_LEFT"] else out)'
 }
 
 # feedback_draft <note>: the issue text, scrubbed: title on the first line.
@@ -11779,7 +11873,16 @@ cmd_news() {
 TOUR_MARK=".llm-wiki-tour"
 
 tour_ours() { [ -f "$1/$TOUR_MARK" ]; }
-tour_ready() { [ "$(cat "$1/$TOUR_MARK" 2>/dev/null)" = "ready $REPO" ] && [ -x "$1/wiki" ]; }
+# tour_ready <folder>: a sandbox this user built and left whole. The folder, its marker and its
+# command are each this user's own and none is a link: a folder anyone else could have made, in a
+# place anyone can write to, holds a `wiki` that would be run.
+tour_ready() {
+  local f
+  for f in "$1" "$1/$TOUR_MARK" "$1/wiki"; do
+    [ -O "$f" ] && [ ! -L "$f" ] || return 1
+  done
+  [ "$(cat "$1/$TOUR_MARK" 2>/dev/null)" = "ready $REPO" ] && [ -x "$1/wiki" ]
+}
 
 # tour_clean <folder>: remove a sandbox. Refuses anything else.
 tour_clean() {
@@ -11806,8 +11909,9 @@ tour_build() {
   elif [ -e "$dir" ] && [ -n "$(ls -A "$dir" 2>/dev/null)" ]; then
     die "$(tilde "$dir") already holds other files. Name another folder: $WIKI_CMD tour --dir <folder>"
   fi
-  mkdir -p "$dir" 2>/dev/null || die "can't write to $(tilde "$dir"). Name another folder: $WIKI_CMD tour --dir <folder>"
-  printf 'building\n' > "$dir/$TOUR_MARK" 2>/dev/null || die "can't write to $(tilde "$dir"). Name another folder: $WIKI_CMD tour --dir <folder>"
+  # Made for this user alone, with the cache folders above it if they are missing.
+  (umask 077; mkdir -p "$dir") 2>/dev/null || die "can't write to $(tilde "$dir"). Name another folder: $WIKI_CMD tour --dir <folder>"
+  printf 'building\n'> "$dir/$TOUR_MARK" 2>/dev/null || die "can't write to $(tilde "$dir"). Name another folder: $WIKI_CMD tour --dir <folder>"
   w="$dir/wiki"
   {
     printf '#!/usr/bin/env bash\n# The tour sandbox'"'"'s command. Everything it does stays in this folder.\n'
@@ -11865,13 +11969,17 @@ cmd_tour() {
         echo "Usage: $WIKI_CMD tour [--clean] [--dir DIR]"
         echo "  Builds a sandbox on a made-up project and prints the guide an agent follows through it,"
         echo "  or a short hint at a terminal (--guide prints the guide there too). Your wikis aren't touched."
-        echo "  It stays between sessions. --clean removes it. --dir keeps it somewhere other than the temp folder."
+        echo "  It stays between sessions. --clean removes it. --dir keeps it somewhere other than your cache folder."
         return 0
         ;;
       *) die_usage "tour options: --clean, --dir DIR" ;;
     esac
   done
-  [ -n "$dir" ] || { dir="${TMPDIR:-/tmp}"; dir="${dir%/}/llm-wiki-tour"; }
+  # In the user's own cache folder: private to them, and the same from one run to the next, so a
+  # tour can stop and be picked up again. Not the temp folder, where anyone can make the folder first.
+  if [ -z "$dir" ]; then
+    case "${XDG_CACHE_HOME:-}" in /*) dir="${XDG_CACHE_HOME%/}/llm-wiki/tour" ;; *) dir="$HOME/.cache/llm-wiki/tour" ;; esac
+  fi
   case "$dir" in /*) ;; *) dir="$PWD/$dir" ;; esac
   if [ "$mode" = clean ]; then
     if [ ! -e "$dir" ]; then echo "No tour sandbox at $(tilde "$dir")."; return 0; fi
@@ -14667,7 +14775,8 @@ ext_sync_event() {
   [ -n "$want" ] || return 0
   after="$(git -C "$repo" rev-parse -q --verify HEAD 2>/dev/null)" || return 0
   [ "$before" != "$after" ] || return 0
-  changed="$(git -C "$repo" diff --name-only "$before" "$after" -- "$path" 2>/dev/null)" || return 0
+  # The path is a folder's name, never a pattern: a name that starts with a colon, or holds a star, would be read as one.
+  changed="$(git -C "$repo" --literal-pathspecs diff --name-only "$before" "$after" -- "$path" 2>/dev/null)" || return 0
   [ -n "$changed" ] || return 0
   [ "$path" = . ] || changed="$(printf '%s\n' "$changed" | cut -c "$((${#path} + 2))-")"
   ext_collections

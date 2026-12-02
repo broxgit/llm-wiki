@@ -4480,9 +4480,27 @@ touch -t 202001010000 "$RD/old-session.tsv"
 hook "$T/projects/rem" '{"session_id":"s-2","source":"startup"}' >/dev/null
 check "session start sweeps reminder files over a week old" test ! -f "$RD/old-session.tsv"
 check "and keeps the others" test -f "$RD/s-1.tsv"
+mkdir -p "$WIKIS_DIR/demo/wiki/sources" "$WIKIS_DIR/demo/skills/logged"
+for f in wiki/sources/a.md wiki/x.md wiki/y.md skills/logged/SKILL.md; do printf -- '---\ntitle: t\n---\n' > "$WIKIS_DIR/demo/$f"; done
+printf 'Captured: 2026-01-01\n\nA note.\n' > "$WIKIS_DIR/demo/raw/2026-01-01-log-check.md"
 expect "log prints the counts" "2 created, 1 updated" "$W" log demo ingest "Note: smoke" --created wiki/sources/a.md --created wiki/x.md --updated wiki/y.md
 check "log writes the handbook's format" bash -c "tail -n 5 '$WIKIS_DIR/demo/log.md' | grep -q '^- conflicts: 0' && grep -q '^## 20[0-9-]* ingest: Note: smoke' '$WIKIS_DIR/demo/log.md'"
 refuse "log needs a title for an ingest" "$W" log demo ingest
+# A name that isn't there is a typo: logging it would leave the real note waiting (code review L8).
+LG_BEFORE="$(cksum < "$WIKIS_DIR/demo/log.md")"
+expect "log --source with a note that isn't there is refused, with what to do" "there is no note raw/2026-01-01-log-chek.md in demo, so nothing was logged. Do: name one of the waiting notes" "$W" log demo ingest "Typo" --source raw/2026-01-01-log-chek.md
+refuse "and so is a file in a folder of raw/" "$W" log demo ingest "Typo" --source raw/sub/2026-01-01-log-check.md
+refuse "and one that climbs out of raw/" "$W" log demo ingest "Typo" --source raw/../AGENTS.md
+expect "--created with a page that isn't there is refused" "there is no page wiki/nope.md in demo, so nothing was logged" "$W" log demo ingest "Typo" --created wiki/nope.md
+refuse "so is --updated" "$W" log demo ingest "Typo" --updated wiki/nope.md
+expect "and a page named from outside wiki/" "take a page's path from the wiki's folder" "$W" log demo ingest "Typo" --updated AGENTS.md
+refuse "and one with a .. in it" "$W" log demo ingest "Typo" --updated wiki/../AGENTS.md
+check "none of them wrote to log.md" test "$(cksum < "$WIKIS_DIR/demo/log.md")" = "$LG_BEFORE"
+refuse "a real source with a page that isn't there writes nothing either" "$W" log demo ingest "Typo" --source raw/2026-01-01-log-check.md --updated wiki/nope.md
+check "as before" test "$(cksum < "$WIKIS_DIR/demo/log.md")" = "$LG_BEFORE"
+expect "the source as raw/<file>, a page under wiki/ and a skill are logged" "1 created, 1 updated" "$W" log demo ingest "Real" --source raw/2026-01-01-log-check.md --created skills/logged/SKILL.md --updated wiki/x.md
+expect "and the source as the bare file name too" "logged: ingest: Bare" "$W" log demo ingest "Bare" --source 2026-01-01-log-check.md
+check "both wrote their source line" test "$(grep -c '^- source: raw/2026-01-01-log-check.md$' "$WIKIS_DIR/demo/log.md")" = 2
 expect "delegation log records a handoff" "logged: test run" "$W" delegation log "test run" sonnet low ok --project demo
 check "and the log is CSV with a header" bash -c "head -n 1 '$WIKIS_DIR/delegation-log.csv' | grep -q '^date,project,kind'"
 refuse "delegation log refuses an unknown result" "$W" delegation log x sonnet low maybe
@@ -4609,6 +4627,33 @@ case "$out" in *"-f x"* | *"in_a_fence"*) bad "and not double brackets in code" 
 printf -- '---\ntitle: Cited\nsummary:\nupdated: 2026-01-01\nverified: 2026-10-01\n---\n\nBody.\n' > "$L/wiki/concepts/cited.md"
 expect "an empty key is still a missing one" "frontmatter missing summary" "$W" lint lintdemo
 rm "$L/wiki/concepts/cited.md"
+# A link written as an example, in backticks or in a fence, is no link (code review L12). A real
+# one beside it is still checked, and a lone backtick hides nothing on the next line.
+cat > "$L/wiki/concepts/codey.md" <<'EOP'
+---
+title: Codey
+summary: Links written as examples.
+updated: 2026-01-01
+verified: 2026-10-01
+---
+
+A real [broken one](../concepts/nowhere.md), an example `[x](../concepts/ghost-one.md)`,
+one with two backticks ``[y](../concepts/ghost-two.md) and `a` backtick``, and a fence:
+
+```
+[z](../concepts/ghost-three.md)
+```
+
+A lone ` backtick, then a [real second](../concepts/gone-two.md) link.
+EOP
+out="$("$W" lint lintdemo 2>&1)"
+case "$out" in *ghost-one*|*ghost-two*|*ghost-three*) bad "lint doesn't report a link in backticks or in a fence" "$out" ;; *) ok "lint doesn't report a link in backticks or in a fence" ;; esac
+case "$out" in *"codey.md -> ../concepts/nowhere.md"*"codey.md -> ../concepts/gone-two.md"*) ok "and still reports the real ones on that page, a lone backtick or not" ;; *) bad "and still reports the real ones on that page, a lone backtick or not" "$out" ;; esac
+# A citation of a wiki with a capital letter is seen, as wiki new makes such names (code review L13).
+"$W" new Acme-Holdings >/dev/null 2>&1
+printf '\nSee Acme-Holdings:wiki/nope.md for the rest.\n' >> "$L/wiki/concepts/codey.md"
+expect "lint reports a citation of a wiki named with a capital letter" "codey.md -> Acme-Holdings:wiki/nope.md" "$W" lint lintdemo
+rm -rf "$L/wiki/concepts/codey.md" "$WIKIS_DIR/Acme-Holdings"
 check "the template's own ignore file covers Obsidian" grep -qxF .obsidian/ "$L/.gitignore"
 check "and lint leaves a note the user made as theirs" grep -q 'no log entry names' "$REPO/template/rules/lint.md"
 # wiki obsidian, on a collection of its own.
@@ -6685,6 +6730,40 @@ printf 'other %s\n' "$T/other-coll" > "$HOME/.config/llm-wiki/collections"
 printf 'Hit this in the client-secret-wiki wiki.\n' | "$W" feedback add bug "a note naming another collection" >/dev/null
 m="$(cd "$FB" && echo *-a-note-naming-another-collection.md)"; m="${m%.md}"
 lacks "the draft scrubs wiki names from every collection" "client-secret-wiki" "$W" feedback show "$m"
+# What a draft held after the first scrub (code review L19): a name in another letter case, a
+# remote on a server of the user's own, in https and ssh forms, and the Atlassian site. None of it
+# is printed by the scrub, and token_cmd is never run to find a site.
+FBJ="$WIKIS_DIR/journal/config"; rm -f "$T/fbj.keep"; [ ! -f "$FBJ" ] || cp "$FBJ" "$T/fbj.keep"
+mkdir -p "$T/fb-code/svc" "$T/fb-code/go" "$HOME/.config/llm-wiki"
+git -C "$T/fb-code/svc" init -q
+git -C "$T/fb-code/svc" remote add origin "git@git.corp-l19.example:team-l19/svc.git"
+git -C "$T/fb-code/svc" remote add mirror "ssh://deploy@scm-l19.example:2222/team-l19/svc"
+git -C "$T/other-coll" init -q
+git -C "$T/other-coll" remote add origin "https://wikis-l19.example/team/wikis.git"
+git -C "$T/fb-code/svc" remote add backup "https://user:tok-l19@backup-l19.example/svc.git"
+"$W" journal set code_dirs "$T/fb-code" >/dev/null
+printf 'url = https://site-l19.atlassian.net\ntoken_cmd = touch %s\n' "$T/l19-token-ran" > "$HOME/.config/llm-wiki/jira"
+cat > "$T/fb.md" <<EOF
+Cloned git@git.corp-l19.example:team-l19/svc.git and ssh://deploy@scm-l19.example:2222/team-l19/svc, then
+pulled https://wikis-l19.example/team/wikis.git and https://user:tok-l19@backup-l19.example/svc.git. See https://site-l19.atlassian.net/browse/ABC-1.
+The CLIENT-SECRET-WIKI wiki and the Client-Secret-Wiki wiki broke; we go on from here.
+EOF
+"$W" feedback add bug "a note with addresses of its own" --file "$T/fb.md" >/dev/null
+m="$(cd "$FB" && echo *-a-note-with-addresses-of-its-own.md)"; m="${m%.md}"
+out="$("$W" feedback show "$m" 2>&1)"
+case "$out" in *git.corp-l19*|*scm-l19*|*wikis-l19*|*backup-l19*|*tok-l19*|*team-l19*) bad "the draft has remotes on the user's own servers scrubbed, in https and ssh forms" "$out" ;; *"<remote>"*) ok "the draft has remotes on the user's own servers scrubbed, in https and ssh forms" ;; *) bad "the draft has remotes on the user's own servers scrubbed, in https and ssh forms" "$out" ;; esac
+case "$out" in *site-l19*|*atlassian.net*) bad "and the Atlassian site from the settings" "$out" ;; *"<private>/browse/ABC-1"*) ok "and the Atlassian site from the settings, the rest of its address kept" ;; *) bad "and the Atlassian site from the settings, the rest of its address kept" "$out" ;; esac
+case "$out" in *CLIENT-SECRET-WIKI*|*Client-Secret-Wiki*) bad "and a wiki's name in another letter case" "$out" ;; *) ok "and a wiki's name in another letter case" ;; esac
+case "$out" in *"we go on from here"*) ok "while a repository called go leaves the word go alone" ;; *) bad "while a repository called go leaves the word go alone" "$out" ;; esac
+check "and the scrub never ran token_cmd" test ! -e "$T/l19-token-ran"
+printf 'mode=share\n' > "$HOME/.config/llm-wiki/feedback"
+out="$(printf 'n\n' | tty_run "$W" feedback send "$m" 2>&1)"
+case "$out" in *"Not filed"*) ok "send asks about that draft" ;; *) bad "send asks about that draft" "$out" ;; esac
+printf 'mode=notes\n' > "$HOME/.config/llm-wiki/feedback"
+case "$out" in *git.corp-l19*|*scm-l19*|*wikis-l19*|*backup-l19*|*tok-l19*|*site-l19*|*CLIENT-SECRET*|*Client-Secret*) bad "and what it asks never shows what was scrubbed, not even in the line about names left" "$out" ;; *) ok "and what it asks never shows what was scrubbed, not even in the line about names left" ;; esac
+"$W" feedback dismiss "$m" >/dev/null
+rm -rf "$T/fb-code" "$HOME/.config/llm-wiki/jira" "$T/other-coll/.git" "$T/l19-token-ran"
+if [ -f "$T/fbj.keep" ]; then cp "$T/fbj.keep" "$FBJ"; else rm -f "$FBJ"; fi
 # A wiki named for a word the handbook itself uses is a name in a path and a word
 # anywhere else. An issue filed from a machine with a project called time read
 # "Seen: 1 <private>(s)".
@@ -7061,9 +7140,9 @@ if section "Compiled without summary pages (v24)"; then
 V="$WIKIS_DIR/v24"
 for n in a b c d; do printf 'Captured: 2026-10-29\n\nNote %s.\n' "$n" > "$V/raw/2026-10-29-000001-$n.md"; done
 expect "new notes wait" "raw/2026-10-29-000001-d.md" "$W" pending v24
-"$W" log v24 ingest "Note a" --source raw/2026-10-29-000001-a.md --updated wiki/x.md >/dev/null
-check "log --source writes the source line" grep -q '^- source: raw/2026-10-29-000001-a.md$' "$V/log.md"
 mkdir -p "$V/wiki/concepts" && printf -- '---\ntitle: X\nsummary: x\nsources: [raw/2026-10-29-000001-b.md]\nupdated: 2026-10-29\nverified: 2026-10-29\n---\n\nBody.\n' > "$V/wiki/concepts/x.md"
+"$W" log v24 ingest "Note a" --source raw/2026-10-29-000001-a.md --updated wiki/concepts/x.md >/dev/null
+check "log --source writes the source line" grep -q '^- source: raw/2026-10-29-000001-a.md$' "$V/log.md"
 mkdir -p "$V/wiki/sources" && printf -- '---\ntitle: c\n---\n' > "$V/wiki/sources/2026-10-29-000001-c.md"
 out="$("$W" pending v24 2>&1)"
 case "$out" in *"000001-a.md"*) bad "a note named in a log entry is compiled" "$out" ;; *) ok "a note named in a log entry is compiled" ;; esac
@@ -15854,6 +15933,14 @@ echo "third" | ew capture edemo third >/dev/null
 ew sync edemo >/dev/null 2>&1
 out="$(sed -n 2p "$REC/log")"
 case "$out" in *"-second.md"*"-third.md"* | *"-third.md"*"-second.md"*) ok "and the paths it missed come with the next" ;; *) bad "and the paths it missed come with the next" "$out" ;; esac
+# A wiki's folder name is a path, not a pattern: ":edemo" is not "edemo" to git unless it is told so,
+# and a sync there ran the extension for nothing, or not at all (code review Q-9).
+cp -R "$EW/edemo" "$EW/:edemo"
+ew sync :edemo -m "a folder with a colon in its name" >/dev/null 2>&1
+out="$(tail -n 1 "$REC/log")"
+case "$out" in "--wiki-event sync :edemo|"*"changed="*"raw/"*) ok "a sync of a wiki whose folder name starts with a colon reaches the extension, with its paths" ;; *) bad "a sync of a wiki whose folder name starts with a colon reaches the extension, with its paths" "$out" ;; esac
+rm -rf "$EW/:edemo"
+git -C "$EW" --literal-pathspecs commit -q -m "gone again" -- ':edemo' >/dev/null 2>&1
 # tick, from session start, once per interval.
 : > "$REC/log"
 ew start >/dev/null 2>&1
@@ -21044,6 +21131,11 @@ out="$(msg 'Why did msg-88 change the limit?')"
 case "$out" in "- tfmsg wiki: [Quota]("*"/tfmsg/wiki/concepts/quota.md): The limits on a customer.") ok "and finds a page by its text, whatever the case" ;; *) bad "and finds a page by its text, whatever the case" "$out" ;; esac
 out="$(msg 'Where is reconcile_ledger_totals called?')"
 case "$out" in "- tfmsg wiki: [Billing run]("*"/tfmsg/wiki/concepts/billing.md): The nightly billing run.") ok "a name out of code finds a page by its text" ;; *) bad "a name out of code finds a page by its text" "$out" ;; esac
+# A title with parentheses, such as "Quota (v2)", loses nothing: the link is what follows the first "](".
+printf -- '# Quota v2\n\nThe new limits came in with MSG-66.\n' > "$WIKIS_DIR/tfmsg/wiki/concepts/quotav2.md"
+printf -- '- [Quota (v2)](wiki/concepts/quotav2.md): The limits, second try.\n' >> "$WIKIS_DIR/tfmsg/index.md"
+out="$(msg 'What came in with MSG-66?')"
+case "$out" in "- tfmsg wiki: [Quota (v2)]("*"/tfmsg/wiki/concepts/quotav2.md): The limits, second try.") ok "a page whose index title holds parentheses is found by its text, with its link whole" ;; *) bad "a page whose index title holds parentheses is found by its text, with its link whole" "$out" ;; esac
 out="$(msg 'Why do the invoice retries stall?')"
 case "$out" in "- tfmsg wiki: [Invoice retries]("*"/tfmsg/wiki/concepts/invoices.md): How the invoice queue retries failed payments.") ok "two ordinary words in one index line find it" ;; *) bad "two ordinary words in one index line find it" "$out" ;; esac
 check "one ordinary word doesn't" test -z "$(msg 'Tell me about the gateway')"
@@ -21319,6 +21411,13 @@ ES-2022, TS-5, WCAG-2, OAUTH-2
 see https://example.com/?q=ABC-123
 EOF2
 check "a key in a link that isn't Jira's is nothing, even when a wiki holds the project" test -z "$(AHOME="$T/atlneg26" atl "$AP" atn-url 'see https://example.com/?q=VID-5 and https://github.com/acme/x/tree/PAY-9-fix')"
+# A word like PR-12 or STEP-1 is no ticket, even when a wiki holds one: the words the recall
+# already skips (code review W3-1-F7). A real project's key in the same message still is.
+printf -- '- [Merges](wiki/concepts/m.md): PR-3 and STEP-1 were merged, and ZED-4 was the last ticket.\n' >> "$WIKIS_DIR/tfatl/index.md"
+mkdir -p "$T/atlneg28" "$T/atlneg29"
+check "PR-12 and STEP-1 are not tickets, though a wiki holds a PR and a STEP key" test -z "$(AHOME="$T/atlneg28" atl "$AP" atn-28 'PR-12 and STEP-1 are done')"
+out="$(AHOME="$T/atlneg29" atl "$AP" atn-29 'PR-12 is done, and so is ZED-5')"
+case "$out" in "The user's message names a Jira ticket (ZED-5)."*) ok "and a key of a project beside them still is" ;; *) bad "and a key of a project beside them still is" "$out" ;; esac
 # The rules that do say so. Rule 1, a Jira link, is above (ABC-12, in no wiki). Rule 2, the
 # folder or the branch:
 mkdir -p "$T/atlf/QQQ-500" "$T/atlb"
@@ -21550,13 +21649,15 @@ fi
 
 if section "Tour"; then
 TH="$T/tour-home"
-TD="$TH/tmp/llm-wiki-tour"
+# The sandbox is in the user's own cache folder, not the temp folder (code review L22).
+TD="$TH/.cache/llm-wiki/tour"
 mkdir -p "$TH/tmp"
 # shellcheck disable=SC2120
-tour() { env -u WIKIS_DIR -u XDG_CONFIG_HOME -u XDG_STATE_HOME HOME="$TH" TMPDIR="$TH/tmp" "$W" tour "$@"; }
+tour() { env -u WIKIS_DIR -u XDG_CONFIG_HOME -u XDG_STATE_HOME -u XDG_CACHE_HOME HOME="$TH" TMPDIR="$TH/tmp" "$W" tour "$@"; }
 tour_again() { tour >/dev/null && find "$TD/wikis/harbor-api/raw" -name '*tour-note*' | grep -q .; }
 tw() { env -u WIKIS_DIR "$TD/wiki" "$@"; }
 out="$(tour)"
+check "the tour's sandbox is in the cache folder, private to the user, and not in the temp folder" bash -c "[ -d '$TD' ] && [ ! -e '$TH/tmp/llm-wiki-tour' ] && [ \"\$(ls -ld '$TD' | cut -c 1-10)\" = drwx------ ]"
 case "$out" in *"# The llm-wiki tour"*"$TD/wiki"*) ok "the tour prints its guide, naming the sandbox's command" ;; *) bad "the tour prints its guide, naming the sandbox's command" "$out" ;; esac
 case "$out" in *"@DIR@"* | *"@W@"* | *"@REAL@"*) bad "and fills in every placeholder" "$out" ;; *) ok "and fills in every placeholder" ;; esac
 check "the guide's sandbox has the code" test -f "$TD/code/harbor-api/delivery/retry.go"
@@ -21607,6 +21708,19 @@ lacks "the sandbox's status doesn't see it" "real-one\|also:" tw status
 lacks "and --collection can't reach it" "real-one" tw status --collection default
 rm -rf "$TH/wikis"
 check "a repeat keeps the sandbox, so a tour can pick up later" tour_again
+# A sandbox that is a link is not trusted for the marker it leads to: the tour builds its own in
+# its place and leaves what the link led to alone (code review L22).
+mv "$TD" "$TH/decoy"
+ln -s "$TH/decoy" "$TD"
+out="$(tour)"
+check "a link to a folder holding the marker is not a sandbox to reuse" bash -c "[ ! -L '$TD' ] && [ -x '$TD/wiki' ] && [ -f '$TH/decoy/wiki' ]"
+case "$out" in *"$TD/wiki"*) ok "and the tour still names its own command" ;; *) bad "and the tour still names its own command" "$out" ;; esac
+check "and the other folder is left as it was" test -f "$TH/decoy/wikis/harbor-api/index.md"
+rm -rf "$TH/decoy"
+# XDG_CACHE_HOME moves it, and --dir still takes any folder.
+out="$(env -u WIKIS_DIR -u XDG_CONFIG_HOME -u XDG_STATE_HOME XDG_CACHE_HOME="$TH/xdg-cache" HOME="$TH" TMPDIR="$TH/tmp" "$W" tour --guide)"
+check "XDG_CACHE_HOME says where the cache folder is" test -x "$TH/xdg-cache/llm-wiki/tour/wiki"
+env -u WIKIS_DIR -u XDG_CONFIG_HOME -u XDG_STATE_HOME XDG_CACHE_HOME="$TH/xdg-cache" HOME="$TH" "$W" tour --clean >/dev/null
 mkdir -p "$T/not-a-tour" && echo keep > "$T/not-a-tour/keep"
 expect "clean refuses a folder that isn't a sandbox" "isn't a tour's sandbox" tour --dir "$T/not-a-tour" --clean
 expect "and the tour won't build in one" "already holds other files" tour --dir "$T/not-a-tour"
