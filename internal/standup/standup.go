@@ -372,14 +372,9 @@ func notes(b *strings.Builder, o Options, wikis []wiki) error {
 			if err != nil {
 				return err
 			}
-			title := "(no title)"
-			for _, l := range strings.Split(text, "\n") {
-				if strings.HasPrefix(l, "# ") {
-					if l[2:] != "" {
-						title = l[2:]
-					}
-					break
-				}
+			title := noteTitle(text)
+			if title == "" {
+				title = "(no title)"
 			}
 			stem := base
 			if i := strings.LastIndex(base, "."); i >= 0 {
@@ -480,6 +475,52 @@ func callouts(b *strings.Builder, wikis []wiki) error {
 func isFile(p string) bool {
 	st, err := os.Stat(p)
 	return err == nil && st.Mode().IsRegular()
+}
+
+// noteTitle is what a raw note is listed by, as wiki.sh's standup_note_title gives it: its
+// first "# " heading with words in it, or else its first line with an ASCII letter or digit
+// that isn't the Captured: line, outside frontmatter, trimmed, and cut at a space before 120
+// bytes. "" when there is neither.
+func noteTitle(text string) string {
+	heading, first, inFront := "", "", false
+	for i, l := range strings.Split(text, "\n") {
+		if i == 0 && l == "---" {
+			inFront = true
+			continue
+		}
+		if inFront {
+			if l == "---" {
+				inFront = false
+			}
+			continue
+		}
+		if heading == "" && strings.HasPrefix(l, "# ") && len(l) > 2 {
+			heading = l[2:]
+		}
+		if first == "" && hasAlnum(l) && !strings.HasPrefix(l, "Captured:") {
+			first = l
+		}
+	}
+	if heading != "" {
+		return heading
+	}
+	first = strings.TrimRight(strings.TrimLeft(first, " \t"), " \t\r")
+	if len(first) > 120 {
+		if i := strings.LastIndexByte(first[:120], ' '); i > 0 {
+			first = first[:i] + "..."
+		}
+	}
+	return first
+}
+
+func hasAlnum(s string) bool {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' {
+			return true
+		}
+	}
+	return false
 }
 
 // readText reads a file the Bash reads with grep and awk. What they would treat as

@@ -420,6 +420,14 @@ lk_reap() { local p; for p in "$@"; do [ -z "$p" ] || proc_gone "$p" || kill -9 
 # Inside a bash -c, or after env, it is "$TTYRUN".
 TTYRUN="$REPO/tests/tty_run.py"
 tty_run() { python3 -I "$TTYRUN" "$@"; }
+# os_bin <Darwin|Linux>: a folder whose uname says that system for -s, and asks the real one
+# for anything else. Put it first on the PATH to see what a command prints on the other system.
+os_bin() {
+  mkdir -p "$T/os-$1"
+  printf '#!/bin/sh\nif [ "$1" = -s ]; then echo %s; exit 0; fi\nfor u in /usr/bin/uname /bin/uname; do [ -x "$u" ] && exec "$u" "$@"; done\n' "$1" > "$T/os-$1/uname"
+  chmod +x "$T/os-$1/uname"
+  printf '%s' "$T/os-$1"
+}
 # The name of the switch that once stood in for a terminal (code review M5), for the tests that
 # show it does nothing now. It is built here, so that a search for it finds no use in this file.
 OLD_TTY_SWITCH="LLM_WIKI_TEST""_TTY"
@@ -1032,6 +1040,19 @@ else
   printf 'Captured: 2026-01-01\n\nA note.\n' > "$SS/home/wikis/demo/raw/one.md"
   out="$(ssw env PATH="$SSP" "$W" sync demo -m "demo: one" 2>&1)"
   case "$out" in *"committed: demo: one"*"note: this commit wasn't scanned for secrets, because gitleaks wasn't found."*) ok "sync says when a commit went through with no scan" ;; *) bad "sync says when a commit went through with no scan" "$out" ;; esac
+  # How to install it: Homebrew's command on macOS only; elsewhere, gitleaks's releases page.
+  SSL="$(os_bin Linux)"; SSD="$(os_bin Darwin)"
+  printf 'Captured: 2026-01-01\n\nOn Linux.\n' > "$SS/home/wikis/demo/raw/linux.md"
+  out="$(ssw env PATH="$SSL:$SSP" "$W" sync demo -m "demo: linux" 2>&1)"
+  case "$out" in *brew*) bad "on Linux, sync's note says where to get gitleaks, and not brew" "$out" ;; *"gitleaks wasn't found. Do: install gitleaks from https://github.com/gitleaks/gitleaks/releases"*) ok "on Linux, sync's note says where to get gitleaks, and not brew" ;; *) bad "on Linux, sync's note says where to get gitleaks, and not brew" "$out" ;; esac
+  printf 'x\n' > "$SS/home/wikis/demo/raw/hook-linux.md"; ssw env PATH="$SSP" git -C "$SS/home/wikis" add demo/raw/hook-linux.md
+  out="$(ssw env PATH="$SSL:$SSP" git -C "$SS/home/wikis" commit -m "hook on linux" 2>&1)"
+  case "$out" in *brew*) bad "and so does the pre-commit hook" "$out" ;; *"wasn't scanned for secrets. Do: install gitleaks from https://github.com/gitleaks/gitleaks/releases"*) ok "and so does the pre-commit hook" ;; *) bad "and so does the pre-commit hook" "$out" ;; esac
+  out="$(ssw env PATH="$SSL:$SSP" "$W" status 2>&1)"
+  case "$out" in *brew*) bad "and status's To do line" "$out" ;; *"gitleaks isn't installed. Do: install gitleaks from https://github.com/gitleaks/gitleaks/releases"*) ok "and status's To do line" ;; *) bad "and status's To do line" "$out" ;; esac
+  expect "on macOS, status says to install it with Homebrew" "gitleaks isn't installed. Run: brew install gitleaks" ssw env PATH="$SSD:$SSP" "$W" status
+  printf 'x\n' > "$SS/home/wikis/demo/raw/hook-mac.md"; ssw env PATH="$SSP" git -C "$SS/home/wikis" add demo/raw/hook-mac.md
+  expect "and so does the hook" "wasn't scanned for secrets. Run: brew install gitleaks" ssw env PATH="$SSD:$SSP" git -C "$SS/home/wikis" commit -m "hook on mac"
   printf '#!/bin/sh\nexit 0\n' > "$SS/bin/gitleaks"; chmod +x "$SS/bin/gitleaks"
   printf 'Captured: 2026-01-01\n\nAnother.\n' > "$SS/home/wikis/demo/raw/two.md"
   out="$(ssw env PATH="$SS/bin:$SSP" "$W" sync demo -m "demo: two" 2>&1)"
@@ -1047,7 +1068,7 @@ else
   ssat="$(ssrem)"
   printf 'Captured: 2026-01-01\n\nThird.\n' > "$SS/home/wikis/demo/raw/three.md"
   out="$(ssw env PATH="$SSP" "$W" sync demo -m "demo: three" 2>&1)"; code=$?
-  [ "$code" = 1 ] && case "$out" in *"committed: demo: three"*"not pushed: a commit here wasn't scanned for secrets"*"Do: install gitleaks"*) true ;; *) false ;; esac && ok "sync refuses to push a commit that wasn't scanned, and exits 1" || bad "sync refuses to push a commit that wasn't scanned, and exits 1" "exit $code: $out"
+  [ "$code" = 1 ] && case "$out" in *"committed: demo: three"*"not pushed: a commit here wasn't scanned for secrets"*"install gitleaks"*) true ;; *) false ;; esac && ok "sync refuses to push a commit that wasn't scanned, and exits 1" || bad "sync refuses to push a commit that wasn't scanned, and exits 1" "exit $code: $out"
   ssis "nothing reached the remote" "$ssat" "$(ssrem)"
   out="$(ssw env PATH="$SSP" "$W" sync demo 2>&1)"; code=$?
   [ "$code" = 1 ] && ssis "nor on the next sync, which has nothing new to commit" "$ssat" "$(ssrem)" || bad "nor on the next sync, which has nothing new to commit" "exit $code: $out"
@@ -1086,7 +1107,7 @@ else
   ssnow="$(ssrem)"
   printf 'Captured: 2026-01-01\n\nSix.\n' > "$SS/home/wikis/demo/raw/six.md"
   out="$(ssw env PATH="$SSP" "$W" sync demo -m "demo: six" 2>&1)"; code=$?
-  [ "$code" = 1 ] && case "$out" in *"committed: demo: six"*"not pushed: nothing scans commits for secrets in "*"Do: install gitleaks"*) true ;; *) false ;; esac && ok "with no hook and no gitleaks, sync commits and refuses to push" || bad "with no hook and no gitleaks, sync commits and refuses to push" "exit $code: $out"
+  [ "$code" = 1 ] && case "$out" in *"committed: demo: six"*"not pushed: nothing scans commits for secrets in "*"install gitleaks"*) true ;; *) false ;; esac && ok "with no hook and no gitleaks, sync commits and refuses to push" || bad "with no hook and no gitleaks, sync commits and refuses to push" "exit $code: $out"
   check "no mark was left, since no hook ran" test ! -e "$SS/home/wikis/.git/llm-wiki-unscanned"
   ssis "and the remote is as it was" "$ssnow" "$(ssrem)"
   : > "$SS/leak"
@@ -4698,11 +4719,18 @@ refuse "which still exits 1 when nothing covers it" "$W" which demo-api
 expect "an https remote is explained" "signs in with a password or token" "$W" __push-advice "fatal: could not read Username for 'https://gitlab.com'" "https://gitlab.com/kn/w.git"
 expect "and the SSH form names the right host" "git@gitlab.com:" "$W" __push-advice "fatal: could not read Username" "https://gitlab.com/kn/w.git"
 expect "a refused key is explained" "didn't accept the key" "$W" __push-advice "git@gitlab.com: Permission denied (publickey)." "git@gitlab.com:kn/w.git"
+expect "on macOS, its fix keeps the passphrase in the keychain" "ssh-add --apple-use-keychain <key>" env PATH="$(os_bin Darwin):$PATH" "$W" __push-advice "git@gitlab.com: Permission denied (publickey)." "git@gitlab.com:kn/w.git"
+out="$(env PATH="$(os_bin Linux):$PATH" "$W" __push-advice "git@gitlab.com: Permission denied (publickey)." "git@gitlab.com:kn/w.git" 2>&1)"
+case "$out" in *"apple"*) bad "on Linux, its fix is plain ssh-add, which has no keychain flag" "$out" ;; *"Load it with: ssh-add <key>"*) ok "on Linux, its fix is plain ssh-add, which has no keychain flag" ;; *) bad "on Linux, its fix is plain ssh-add, which has no keychain flag" "$out" ;; esac
 expect "a blocked port is explained" "port 443" "$W" __push-advice "ssh: connect to host gitlab.com port 22: Operation timed out" "git@gitlab.com:kn/w.git"
 expect "a missing repository is explained" "isn't at that address" "$W" __push-advice "fatal: repository not found" "git@gitlab.com:kn/w.git"
 out="$(hook "$T/projects/web" | context 2>&1)"
 case "$out" in *"means $T/data/bin/wiki"* | *"means ~/"*"/bin/wiki"*) ok "the hook gives sessions the stable wiki command" ;; *) bad "the hook gives sessions the stable wiki command" "$out" ;; esac
 expect "the report defers to the user's reply style" "usual reply style" "$W" report
+# That line is for an agent: a person at a terminal doesn't get it, and an agent's shell at one does.
+out="$(tty_run "$W" report </dev/null 2>&1)"
+case "$out" in *"Agents:"*) bad "a person at a terminal gets the report without the agents' line" "$out" ;; *"# Wiki report"*"## Needs you"*) ok "a person at a terminal gets the report without the agents' line" ;; *) bad "a person at a terminal gets the report without the agents' line" "$out" ;; esac
+expect "and an agent's shell at a terminal gets it" "usual reply style" env CLAUDECODE=1 "$TTYRUN" "$W" report </dev/null
 check "save writes journal lines" grep -q 'journal note' "$REPO/commands/save.md"
 fi
 
@@ -4944,6 +4972,25 @@ expect "without one, link asks before touching the shell profile" "link --yes" e
 check "and leaves the profile alone" test ! -e "$HOME/.zshrc"
 expect "link --yes adds ~/.local/bin to the profile" "added it to your PATH" env PATH="$base_path" SHELL=/bin/zsh "$T/pdata/bin/wiki" link --yes
 check "the profile line is there" grep -qF 'export PATH="$HOME/.local/bin:$PATH"' "$HOME/.zshrc"
+# bash gets the PATH line and the tab completion line in one file, the one a new terminal reads:
+# ~/.bash_profile on macOS, whose Terminal starts a login shell, and ~/.bashrc elsewhere.
+# What setup writes in the settings folder is put back after, for the sections that follow.
+BCF="${XDG_CONFIG_HOME:-$HOME/.config}/llm-wiki"
+rm -rf "$T/bash-settings.before"; mkdir -p "$BCF"; cp -R "$BCF" "$T/bash-settings.before"
+for os in Darwin Linux; do
+  os_bin "$os" >/dev/null
+  case "$os" in Darwin) want=.bash_profile other=.bashrc ;; *) want=.bashrc other=.bash_profile ;; esac
+  rm -f "$HOME/.local/bin/wiki" "$HOME/.bash_profile" "$HOME/.bashrc"
+  out="$(env PATH="$T/os-$os:$base_path" SHELL=/bin/bash "$T/pdata/bin/wiki" link --yes 2>&1)"
+  out="$out$(printf 'y\n' | tty_run env PATH="$T/os-$os:$base_path" SHELL=/bin/bash "$T/pdata/bin/wiki" setup completion 2>&1)"
+  check "on $os, bash's PATH line and tab completion line are both in ~/$want" bash -c "grep -qF '.local/bin:' '$HOME/$want' && grep -qF 'completion.bash' '$HOME/$want' && test ! -e '$HOME/$other' || { printf '%s\n' \"\$1\"; exit 1; }" _ "$out"
+done
+# A file that already holds one of the lines gets the other, whichever it is.
+printf '# mine\nexport PATH="$HOME/.local/bin:$PATH"\n' > "$HOME/.bash_profile"; rm -f "$HOME/.bashrc"
+printf 'y\n' | tty_run env PATH="$T/os-Linux:$base_path" SHELL=/bin/bash "$T/pdata/bin/wiki" setup completion >/dev/null 2>&1
+check "a ~/.bash_profile that has the PATH line gets the tab completion line too, on Linux" bash -c "grep -qF 'completion.bash' '$HOME/.bash_profile' && test ! -e '$HOME/.bashrc'"
+rm -f "$HOME/.local/bin/wiki" "$HOME/.bash_profile" "$HOME/.bashrc"
+rm -rf "$BCF"; mv "$T/bash-settings.before" "$BCF"
 mkdir -p "$T/otherbin" && printf '#!/bin/sh\n' > "$T/otherbin/wiki" && chmod +x "$T/otherbin/wiki"
 refuse "link leaves someone else's wiki command alone" env PATH="$T/otherbin:$base_path" "$T/pdata/bin/wiki" link
 printf '{"extraKnownMarketplaces":{"mk":{"source":{"source":"github","repo":"x/y"}}}}\n' > "$HOME/.claude/settings.json"
@@ -5051,6 +5098,11 @@ case "$(sed -n 's/^authors=//p' "$WIKIS_DIR/journal/config")" in 'a*') ok "an au
 # A star in a code_dirs entry means nothing: an entry is a folder.
 "$W" journal set code_dirs "$T/co*" >/dev/null
 expect "a code_dirs entry with a star is a folder of that name, not the folders it matches" "No git repositories found under" "$W" standup --since 2d
+# The line for agents goes to an agent's shell and to a pipe, not to a person at a terminal.
+expect "standup tells agents how to write it up" "Agents: write it up as rules/journal.md says." "$W" standup --since 2d
+out="$(tty_run "$W" standup --since 2d </dev/null 2>&1)"
+case "$out" in *"Agents:"*) bad "and a person at a terminal doesn't get that line" "$out" ;; *"Report format: "*"## Commits"*) ok "and a person at a terminal doesn't get that line" ;; *) bad "and a person at a terminal doesn't get that line" "$out" ;; esac
+expect "an agent's shell at a terminal does" "Agents: write it up" env CLAUDECODE=1 "$TTYRUN" "$W" standup --since 2d </dev/null
 "$W" journal set code_dirs "$T/code" >/dev/null
 "$W" journal set code_dirs "$T/code" >/dev/null
 # The compiled helper, against the Bash, on a fixture with fixed dates. The weekly
@@ -5079,6 +5131,10 @@ if [ -x "$T/bin/llm-wiki" ]; then
   printf 'no heading\n' > "$Z/raw/2026-01-15-120001-untitled.md"
   printf '# \n\n# second\n' > "$Z/raw/2026-01-15-120002-empty-title.md"
   printf '# no extension\n' > "$Z/raw/2026-01-15-120003-noext"
+  # Captured notes with no heading, as most are: their first line of words, cut at a space.
+  printf 'Captured: 2026-01-15\n\n  We keep the old port.  \n' > "$Z/raw/2026-01-15-120005-captured.md"
+  { printf -- '---\ntitle: x\n---\nCaptured: 2026-01-15\n\n'; for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30; do printf 'word '; done; printf 'end\n'; } > "$Z/raw/2026-01-15-120006-long.md"
+  printf 'Captured: 2026-01-15\n\n---\n' > "$Z/raw/2026-01-15-120007-empty.md"
   printf '# day only\n' > "$Z/raw/2026-01-16.md"
   printf '# day and word\n' > "$Z/raw/2026-01-16-word.v2.md"
   printf '# too old\n' > "$Z/raw/2025-01-15-120000-old.md"
@@ -5096,7 +5152,7 @@ if [ -x "$T/bin/llm-wiki" ]; then
   sbash="$(LLM_WIKI_NO_GO=1 "$W" standup "${SP[@]}" 2>&1)"
   sgo="$(LLM_WIKI_GO="$T/bin/llm-wiki" "$W" standup "${SP[@]}" 2>&1)"
   # What the Bash printed for this fixture.
-  case "$sbash" in *"### named-remote"*"(2 of 9 repo(s) couldn't be read"*"(1 repo(s) skipped: no user.email"*"- 2026-01-15 10:00 [plain] a day of work"*"- 2026-01-15 no brackets at all"*"- 2026-01-15-120000-titled: A title: with colon"*"- 2026-01-15-120001-untitled: (no title)"*"- 2026-01-15-120002-empty-title: (no title)"*"- 2026-01-15-120003-noext: no extension"*"- 2026-01-16-word.v2: day and word"*"- 2026-01-16: day only"*"- Zeta: 2026-01-15 ingest: spaced out words"*"- Zeta: 2026-01-16 lint"*"- named-remote: branch main, 2 uncommitted file(s), 0 unpushed commit(s)"*"- Zeta: **Check:** a-b one"*"- Zeta: **Check:** a.b one"*"- Zeta: **Check:** a one"*"- Zeta: **Check:** b one"*"- Zeta: **Conflict:** b two"*"Totals: "*) ok "the Bash reports the standup fixture's cases" ;; *) bad "the Bash reports the standup fixture's cases" "$sbash" ;; esac
+  case "$sbash" in *"### named-remote"*"(2 of 9 repo(s) couldn't be read"*"(1 repo(s) skipped: no user.email"*"- 2026-01-15 10:00 [plain] a day of work"*"- 2026-01-15 no brackets at all"*"- 2026-01-15-120000-titled: A title: with colon"*"- 2026-01-15-120001-untitled: no heading"*"- 2026-01-15-120002-empty-title: second"*"- 2026-01-15-120003-noext: no extension"*"- 2026-01-15-120005-captured: We keep the old port."*"- 2026-01-15-120006-long: word word word word word word word word word word word word word word word word word word word word word word word word..."*"- 2026-01-15-120007-empty: (no title)"*"- 2026-01-16-word.v2: day and word"*"- 2026-01-16: day only"*"- Zeta: 2026-01-15 ingest: spaced out words"*"- Zeta: 2026-01-16 lint"*"- named-remote: branch main, 2 uncommitted file(s), 0 unpushed commit(s)"*"- Zeta: **Check:** a-b one"*"- Zeta: **Check:** a.b one"*"- Zeta: **Check:** a one"*"- Zeta: **Check:** b one"*"- Zeta: **Conflict:** b two"*"Totals: "*) ok "the Bash reports the standup fixture's cases" ;; *) bad "the Bash reports the standup fixture's cases" "$sbash" ;; esac
   case "$sbash" in *"sub one"*) bad "only a wiki's first five callouts are listed, by file" "$sbash" ;; *) ok "only a wiki's first five callouts are listed, by file" ;; esac
   case "$sbash" in *"too old"*|*"fenced"*|*"not dated"*|*"not a wiki"*|*"# hidden"*|*"someone else"*|*"not a bullet"*|*"no space"*|*"two spaces"*) bad "and what the range or the rules leave out stays out" "$sbash" ;; *) ok "and what the range or the rules leave out stays out" ;; esac
   [ "$sbash" = "$sgo" ] && ok "the Go helper prints the same standup as the Bash" || bad "the Go helper prints the same standup as the Bash" "$(diff <(printf '%s\n' "$sbash") <(printf '%s\n' "$sgo"))"
@@ -5535,8 +5591,23 @@ fi
 
 if section "Antigravity plugin"; then
 lacks "without Antigravity, setup --list says nothing about it" "antigravity    " "$W" setup --list
-mkdir -p "$HOME/.gemini"
-expect "with Antigravity, setup --list shows the plugin missing" "plugin missing" "$W" setup --list
+# Gemini CLI keeps its files in ~/.gemini too: that folder alone isn't Antigravity. The PATH
+# here has no agy, whatever this machine has, and a gemini of its own.
+GC="$T/gemini-cli"; mkdir -p "$GC/bin" "$HOME/.gemini"
+printf '#!/bin/sh\nexit 0\n' > "$GC/bin/gemini"; chmod +x "$GC/bin/gemini"
+GCP="$GC/bin:$(printf '%s\n' "$PATH" | tr ':' '\n' | while IFS= read -r d; do [ -z "$d" ] || [ -x "$d/agy" ] || printf '%s:' "$d"; done)"
+printf '{}\n' > "$HOME/.gemini/settings.json"
+printf 'My knowledge wikis live in ~/wikis. Mine, for Gemini CLI.\n' > "$HOME/.gemini/GEMINI.md"
+cp "$HOME/.gemini/GEMINI.md" "$GC/gemini.before"
+lacks "with only Gemini CLI's ~/.gemini, setup --list says nothing of Antigravity" "antigravity" env PATH="$GCP" "$W" setup --list
+out="$(printf 'y\ny\ny\n' | env PATH="$GCP" "$TTYRUN" "$W" setup antigravity 2>&1)"
+case "$out" in *"Antigravity"*) bad "and setup antigravity offers nothing" "$out" ;; *) ok "and setup antigravity offers nothing" ;; esac
+check "nor writes a plugin, nor touches GEMINI.md" bash -c "test ! -e '$HOME/.gemini/config' && cmp -s '$GC/gemini.before' '$HOME/.gemini/GEMINI.md'"
+printf '#!/bin/sh\nexit 0\n' > "$GC/bin/agy"; chmod +x "$GC/bin/agy"
+expect "with Antigravity's agy command on the PATH, it is Antigravity" "plugin missing" env PATH="$GCP" "$W" setup --list
+rm -f "$GC/bin/agy" "$HOME/.gemini/settings.json" "$HOME/.gemini/GEMINI.md"
+mkdir -p "$HOME/.gemini/antigravity"
+expect "with Antigravity, setup --list shows the plugin missing" "plugin missing" env PATH="$GCP" "$W" setup --list
 expect "and names the section" "| antigravity |" "$W" setup --list
 expect "and setup --new would ask about it" "antigravity" bash -c "'$W' setup --list; true"
 out="$(printf '{"workspacePaths":["%s"],"conversationId":"c1"}' "$T/projects/web" | "$W" __agy-start)"
@@ -6484,6 +6555,13 @@ rm -rf "$LH/.claude/plugins"
 mkdir -p "$LH/.gemini/config/plugins/llm-wiki"
 printf '{}' > "$LH/.gemini/config/plugins/llm-wiki/plugin.json"
 printf '{}' | cwk "$W" __agy-start >/dev/null 2>&1
+# With Gemini CLI here too, which reads the same file, Enter keeps the line.
+mkdir -p "$CAREFUL/gembin"; printf '#!/bin/sh\nexit 0\n' > "$CAREFUL/gembin/gemini"; chmod +x "$CAREFUL/gembin/gemini"
+printf 'My knowledge wikis live in ~/old. Run ~/old/wiki.sh.\n' > "$LH/.gemini/GEMINI.md"
+out="$(printf '\nn\nn\nn\n' | cwk env PATH="$CAREFUL/gembin:$PATH" "$TTYRUN" "$W" setup antigravity 2>&1)"
+case "$out" in *"Gemini CLI is on this machine too, and reads that file."*"Remove that line?"*) ok "with Gemini CLI here too, setup antigravity says it reads GEMINI.md" ;; *) bad "with Gemini CLI here too, setup antigravity says it reads GEMINI.md" "$out" ;; esac
+check "and Enter keeps the line" grep -q 'knowledge wikis live in' "$LH/.gemini/GEMINI.md"
+rm "$LH/.gemini/GEMINI.md"
 printf 'My knowledge wikis live in ~/old. Run ~/old/wiki.sh.\n' > "$LH/dotfiles/gemini.md"
 ln -s "$LH/dotfiles/gemini.md" "$LH/.gemini/GEMINI.md"
 out="$(printf 'y\nn\nn\nn\n' | cwk "$TTYRUN" "$W" setup antigravity 2>&1)"; code=$?
@@ -6583,11 +6661,15 @@ $cmds"
 expect "and setup --list sees the plugin current" "codex               plugin current" cqk env PATH="$CAREFUL/bin:$PATH" "$CL/wiki.sh" setup --list
 # The tab completion line in the profile, for a settings folder with a $ in its name.
 XC="$CAREFUL/x\$dg"
+# bash's file: the one a new terminal reads, ~/.bash_profile on macOS and ~/.bashrc elsewhere.
+case "$(uname -s)" in Darwin) BRC=.bash_profile ;; *) BRC=.bashrc ;; esac
 printf 'y\n' | cqk env SHELL=/bin/bash XDG_CONFIG_HOME="$XC" "$TTYRUN" "$W" setup completion >/dev/null 2>&1
-check "the tab completion line for a settings folder with a \$ in its name loads the completion in bash" cqk bash -c ". \"\$HOME/.bashrc\" && complete -p wiki"
+check "the tab completion line for a settings folder with a \$ in its name loads the completion in bash" cqk bash -c ". \"\$HOME/$BRC\" && complete -p wiki"
 printf 'y\n' | cqk env SHELL=/bin/bash XDG_CONFIG_HOME="$XC" "$TTYRUN" "$W" setup completion >/dev/null 2>&1
-check "and setup doesn't add it twice" test "$(grep -c 'completion.bash' "$QH/.bashrc")" = 1
-expect "and uninstall would take it out" "the tab completion line in ~/.bashrc" cqk env XDG_CONFIG_HOME="$XC" "$W" uninstall --dry-run
+check "and setup doesn't add it twice" test "$(grep -c 'completion.bash' "$QH/$BRC")" = 1
+expect "and uninstall would take it out" "the tab completion line in ~/$BRC" cqk env XDG_CONFIG_HOME="$XC" "$W" uninstall --dry-run
+# Below, the line is in ~/.bashrc, where versions before put it on macOS too.
+rm -f "$QH/.bash_profile"
 # The line an earlier version wrote for that folder, in double quotes, loads nothing: it doesn't
 # count as on, and setup puts it right.
 printf '# mine\n[ -f "%s" ] && source "%s"\n' "$XC/llm-wiki/completion.bash" "$XC/llm-wiki/completion.bash" > "$QH/.bashrc"
@@ -17553,6 +17635,9 @@ check "and one that would be more than an address in a command" test "$(tc_code 
 check "and one with a line break in it" test "$(tc_code "$W" extensions certs "$(printf 'https://jira.example\n.com')")" = 2
 check "and too many words" test "$(tc_code "$W" extensions certs https://a.example https://b.example)" = 2
 expect "certs --help says what it is for" "the proxy" "$W" extensions certs --help
+expect "on a Mac, it reads the System keychain" "this Mac's System keychain" env LLM_WIKI_TEST_OS=darwin "$W" extensions certs --help
+out="$(env LLM_WIKI_TEST_OS=linux "$W" extensions certs --help 2>&1)"
+case "$out" in *"Mac"* | *keychain*) bad "elsewhere, it names no keychain, and takes a .pem file" "$out" ;; *"With --from and your company's root certificate as a .pem file"*) ok "elsewhere, it names no keychain, and takes a .pem file" ;; *) bad "elsewhere, it names no keychain, and takes a .pem file" "$out" ;; esac
 if command -v openssl >/dev/null 2>&1; then
 tc_ca() {
   printf '[req]\ndistinguished_name=dn\nx509_extensions=v3\nprompt=no\n[dn]\nCN=%s\nO=Acme Corp\n[v3]\nbasicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign,cRLSign\nsubjectKeyIdentifier=hash\n' "$1" > "$TC/fx/$2.cnf"
@@ -18013,6 +18098,12 @@ check "and no git was made" test ! -e "$HC/.git"
 printf 'y\n--force\n' | env HOME="$HT/n2" WIKIS_DIR="$HT/n2/wikis" "$TTYRUN" "$W" setup git >/dev/null 2>&1 || true
 expect "run again, setup git says the history is kept and asks nothing" "A history of your wikis is kept on this machine. Obsidian Sync carries them to your other devices. Git isn't needed." env HOME="$HT/home" WIKIS_DIR="$HC" "$TTYRUN" "$W" setup git </dev/null
 expect "the guide's git row names the history" "history on" hw setup --guide git
+# A whole setup asks about Obsidian before git, so a vault made then gets the history offer.
+HO="$HT/ob/home"; mkdir -p "$HO/Library/Application Support/obsidian" "$HO/.config/obsidian"
+env HOME="$HO" WIKIS_DIR="$HO/wikis" "$W" init >/dev/null 2>&1
+out="$(printf 'y\ny\n\n' | env HOME="$HO" WIKIS_DIR="$HO/wikis" "$TTYRUN" "$W" setup 2>&1)"
+case "$out" in *"SETUP  Git"*"SETUP  Obsidian"*) bad "a whole setup asks about Obsidian before git, and a vault made there gets the history offer" "$out" ;; *"SETUP  Obsidian"*"Write the starter settings?"*"SETUP  Git"*"Does an app carry this folder to your other devices?"*"A history of "*) ok "a whole setup asks about Obsidian before git, and a vault made there gets the history offer" ;; *) bad "a whole setup asks about Obsidian before git, and a vault made there gets the history offer" "$out" ;; esac
+check "and no git was made" test ! -e "$HO/wikis/.git"
 # A collection inside someone's larger repository, such as a home folder kept in git, has no git of its own.
 mkdir -p "$HT/p/home/wikis"
 git -C "$HT/p/home" init -q 2>/dev/null
