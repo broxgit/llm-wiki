@@ -556,7 +556,7 @@ You can also do it in your session. Ask your agent to walk you through setup (in
 - `wiki setup --new` asks only about what's new since you last ran it.
 - `wiki setup --pending` lists the topics setup has no answer on, without asking anything. `wiki setup keep <topic>` leaves one as it is and stops setup asking about it.
 - `wiki setup --guide journal`, or any other section, gives your agent just that section.
-- `wiki setup <section>` reruns one section: `collection`, `collections`, `tools`, `git`, `workflows`, `claude`, `permissions`, `antigravity`, `codex`, `cursor`, `upgrade`, `delegation`, `feedback`, `palette`, `theme`, `chat`, `obsidian`, `extensions` or `journal`.
+- `wiki setup <section>` reruns one section: `collection`, `collections`, `tools`, `git`, `workflows`, `claude`, `plugin`, `permissions`, `antigravity`, `codex`, `cursor`, `microsoft-copilot`, `upgrade`, `skills`, `completion`, `delegation`, `feedback`, `palette`, `theme`, `helper`, `chat`, `obsidian`, `extensions` or `journal`.
 - `wiki setup format`, or any journal setting's name, edits that one setting. `wiki setup git.identity` sets the name and email wiki commits use.
 - `wiki setup palette`, `theme` and `feedback` take a value too, such as `wiki setup theme dark`, so an agent can set them without questions.
 - `wiki setup --fresh` undoes what setup did on this machine, keeping your wikis, then walks through setup as if for the first time. `wiki uninstall` only undoes it. `--dry-run` says what it would do.
