@@ -1647,9 +1647,12 @@ def wiki_set(args):
                 die_usage("watch takes folder=job entries separated by commas, such as ~/dev/app=team/app")
             # Taking an entry off is always safe. One that isn't watched yet is looked at with nobody watching, and
             # noted in a wiki once remember is on, so a person adds it, as in wiki-github: an entry is compared as its
-            # folder on disk, every link followed, and its job.
-            have = [(os.path.realpath(os.path.expanduser(f)), j) for f, j in conf["watch"]]
-            entries = []
+            # folder on disk, every link followed, and its job. An entry written as it is in the list stays so. Any
+            # other is kept as that folder on disk too: a link that leads to a watched clone today could be pointed at
+            # another tomorrow.
+            listed = list(conf["watch"])
+            have = [(os.path.realpath(os.path.expanduser(f)), j) for f, j in listed]
+            entries, seen = [], set()
             for p in parts:
                 if "=" not in p:
                     die_usage(f"{p} isn't folder=job, such as ~/dev/app=team/app")
@@ -1662,11 +1665,15 @@ def wiki_set(args):
                 why = job_problem(j.strip())
                 if why:
                     die_usage(f"the job {clean(j, 60)!r} {why}")
-                if (os.path.realpath(full), j.strip()) not in have:
+                job = j.strip()
+                real = os.path.realpath(full)
+                keep = full if (full, job) in listed else real
+                if (keep, job) not in listed and (real, job) not in have:
                     die_usage(f"a session can only take entries off watch, and {clean(p, 120)} isn't watched yet. The tick reads a watched job's "
                               f"builds by itself, and notes them in a wiki once remember is on, so the user adds one: {CMD} jenkins watch <folder> <job>")
-                if (full, j.strip()) not in entries:
-                    entries.append((full, j.strip()))
+                if (real, job) not in seen:
+                    seen.add((real, job))
+                    entries.append((keep, job))
             out = ", ".join(f"{f}={j}" for f, j in entries)
     elif key == "job_pattern":
         if not clear:

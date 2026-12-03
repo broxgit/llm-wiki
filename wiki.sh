@@ -14740,11 +14740,13 @@ ext_events() { head -n 10 "$1" 2>/dev/null | LC_ALL=C tr -d '\000' | LC_ALL=C se
 # watching, and a person turns it on (person_only).
 ext_unattended() { case " $(ext_events "$1") " in *" tick "* | *" sync "*) return 0 ;; esac; return 1; }
 # ext_add_person <name>: stops, as person_only does, when turning that shipped extension on would
-# have it run by itself and no person is at a terminal. One already on, or with no event, passes.
+# have it run by itself and no person is at a terminal. One already on, or with no event, passes. A file of
+# the user's own with its name doesn't: the name still goes on the list of what is on, and the one that
+# ships runs by itself the day that file is gone.
 ext_add_person() {
   local f
   f="$(ext_shipped "$1")" || return 0
-  ! ext_on "$1" && [ ! -f "$EXT_DIR/wiki-$1" ] && ext_unattended "$f" || return 0
+  ! ext_on "$1" && ext_unattended "$f" || return 0
   person_only "turning $1 on has it run by itself, with nobody watching" "$WIKI_CMD extensions add $1"
 }
 # ext_wanting <event>: the extensions `wiki <name>` would run that ask for it.
@@ -15409,8 +15411,9 @@ offer_answer() {
       # The user's yes: turn it on, as `extensions add` does, and say what comes next. The
       # count of times it was offered is cleared, so the offer to watch this clone can still
       # follow: the two share it. One that runs by itself is turned on by a person, as add is:
-      # checked before anything is written.
-      ext_add_person "$n"
+      # checked before anything is written. A file of the user's own with its name is on while it is there,
+      # and a yes writes nothing for it, so there is nothing for a person to turn on.
+      [ -f "$EXT_DIR/wiki-$n" ] || ext_add_person "$n"
       rm -f "$OFFER_DIR/$n.$key" 2>/dev/null || true
       if ext_shipped "$n" >/dev/null && ! ext_on "$n" && [ ! -f "$EXT_DIR/wiki-$n" ]; then
         ext_set "$n" on
