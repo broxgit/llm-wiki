@@ -94,7 +94,7 @@ Any agent that can run commands can do it. If it doesn't know the tour, say:
 Run `wiki tour` and follow what it prints.
 ```
 
-It all happens in a sandbox in your temp folder, with its own wikis, code and settings, so your wikis and tips aren't touched. Only the last chapter looks at your real setup, it only reads, and it ends with what would help you most. The sandbox stays between sessions, so you can pick up later. `wiki tour --clean` removes it, and `--dir` puts it somewhere else if your agent can't write to the temp folder.
+It all happens in a sandbox in your cache folder, `~/.cache/llm-wiki/tour`, with its own wikis, code and settings, so your wikis and tips aren't touched. Only the last chapter looks at your real setup, it only reads, and it ends with what would help you most. The sandbox stays between sessions, so you can pick up later. `wiki tour --clean` removes it, and `--dir` puts it somewhere else if your agent can't write to your cache folder.
 
 The desktop app's Chat tab can't take the tour, because it can't run commands.
 
@@ -550,7 +550,7 @@ Before a draft is shown, it's scrubbed: home paths, emails, git remotes, and the
 
 This part is for changing how llm-wiki is set up on this machine. `wiki setup` walks through every setting. Rerun it any time: it shows what you have and changes only what you change.
 
-You can also do it in your session. Ask your agent to walk you through setup (in Claude Code, `/llm-wiki:setup`) and it goes through each setting with you, the unanswered ones first, using `wiki setup --guide`. A token stays yours to store.
+You can also do it in your session. Ask your agent to walk you through setup (in Claude Code, `/llm-wiki:setup`) and it goes through each setting with you, the unanswered ones first, using `wiki setup --guide`. A token stays yours to store. So is anything that makes llm-wiki work with nobody watching: turning on [background compile](#background-compile), turning on an [extension](extensions.md#what-an-agent-may-do-and-what-only-you-may) that runs by itself, a shorter time between an extension's runs, and the [schedule](extensions.md#running-on-a-schedule). `wiki setup`'s own questions are refused in an agent's shell, even one that looks like a terminal, because some answers turn those on. The agent tells you what to run yourself.
 
 - `wiki setup --list` prints every setting and marks the ones still at their default.
 - `wiki setup --new` asks only about what's new since you last ran it.
@@ -565,14 +565,14 @@ You can also do it in your session. Ask your agent to walk you through setup (in
 
 ### Tab completion
 
-Press Tab after `wiki` to fill in commands, wiki names, journal settings and their values, tip names, and folders for `wiki seed`. `wiki setup` offers to turn it on for zsh or bash: it adds one line to `~/.zshrc` or `~/.bashrc` that loads a small file in `~/.config/llm-wiki/`. Setup rewrites that file each time, and the candidates come from `wiki` itself, so updates never leave completion stale. Rerun the step alone with `wiki setup completion`.
+Press Tab after `wiki` to fill in commands, wiki names, journal settings and their values, tip names, and folders for `wiki seed`. `wiki setup` offers to turn it on for zsh or bash: it adds one line that loads a small file in `~/.config/llm-wiki/`. The line goes in `~/.zshrc` for zsh. For bash it goes in `~/.bash_profile` on a Mac and `~/.bashrc` on Linux, or in whichever of the two already has the `PATH` line `wiki link` added. Setup rewrites that file each time, and the candidates come from `wiki` itself, so updates never leave completion stale. Rerun the step alone with `wiki setup completion`.
 
 ### Background compile
 
-An experiment, off by default: a headless agent compiles a wiki's waiting notes, so your session doesn't start with them.
+An experiment, off by default: a headless agent compiles a wiki's waiting notes, so your session doesn't start with them. It runs with nobody watching, so you turn it on yourself, at a terminal.
 
 - `wiki compile <wiki>` compiles that wiki's notes now and waits. `--background` doesn't wait.
-- `wiki compile on` makes session start do it in the background. `off` stops it.
+- `wiki compile on` makes session start do it in the background. A session can't run it: from an agent's shell it is refused, with the command to type. `off` stops it, and a session may run that.
 - `wiki compile` alone shows the setting and the last runs.
 - `wiki compile <wiki> --clear`, at a terminal, lets a held wiki sync and compile again once you have looked at what its run changed.
 
@@ -647,7 +647,7 @@ Run `wiki --help` for the full list with every option. Commands marked "mostly f
 | `wiki index <wiki> [--check]` | Bring `index.md` in step with the pages' titles and summaries, keeping its order and headings. |
 | `wiki lint <wiki>...`, `--all` | The mechanical health checks: broken links and citations, index gaps, frontmatter, size, stale pages, waiting notes. Changes nothing. |
 | `wiki sync <wiki> [-m MSG]` | Commit this wiki's changes, pull with a merge, and push. |
-| `wiki compile [<wiki>] [--background \| --clear]`, `on`, `off` | Compile with a headless agent. `--clear` lets a held wiki sync again. See [Background compile](#background-compile). |
+| `wiki compile [<wiki>] [--background \| --clear]`, `on`, `off` | Compile with a headless agent. `on` is yours, at a terminal. `--clear` lets a held wiki sync again. See [Background compile](#background-compile). |
 | `wiki upgrade <name>`, `--all` | Bring a wiki's handbook, or every wiki's, up to the template's. Edited files are kept beside the new ones. |
 
 ### Journal and reports
@@ -675,7 +675,7 @@ Run `wiki --help` for the full list with every option. Commands marked "mostly f
 | `wiki mcp [--print]` | A local MCP server over your wikis, for sessions with no file access, such as the desktop app's Chat tab. `wiki setup chat` adds it there. |
 | `wiki setup microsoft-copilot` | A Microsoft 365 Copilot agent that reads a wiki repository on GitHub. [Set up with another agent](other-agents.md) has what it needs. |
 | `wiki helper [fetch \| auto on\|off]` | Which compiled helper is in use, and download the one released for this version. See [The compiled helper](#the-compiled-helper). |
-| `wiki extensions` | Commands of your own, and optional ones that ship with llm-wiki, such as `wiki jira` and `wiki confluence`. `wiki extensions add <name>` turns one on. [Extensions](extensions.md) has the rest. |
+| `wiki extensions` | Commands of your own, and optional ones that ship with llm-wiki, such as `wiki jira` and `wiki confluence`. `wiki extensions add <name>` turns one on, which you do at a terminal for one that runs by itself. [Extensions](extensions.md) has the rest. |
 | `wiki completion zsh\|bash` | Tab completion for your shell. `wiki setup` turns it on. |
 
 An extension you turn on adds its own command, such as `wiki jira`. `wiki extensions` lists the ones you have.
