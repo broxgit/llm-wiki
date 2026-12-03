@@ -165,7 +165,7 @@ An extension is an executable named `wiki-<name>`. Comment lines near its top de
 | `wiki-gitlab` | The same for GitLab CI. Read only. | The `glab` program |
 | `wiki-jenkins` | The same for a Jenkins job. | HTTPS from Python |
 
-`ci_common.py` holds what the three CI extensions share. `tls_trust.py` holds the certificate authorities a user chose to trust, for a company proxy.
+`ci_common.py` holds what the three CI extensions share, and the test for a person at a terminal (`at_a_terminal`, `person_only`) that all five use before they turn on what runs with nobody watching. `tls_trust.py` holds the certificate authorities a user chose to trust, for a company proxy.
 
 ### The kit
 

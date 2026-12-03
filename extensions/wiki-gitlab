@@ -528,6 +528,9 @@ def cmd_watch(args):
     if top in [os.path.realpath(p) for p in paths]:
         print(f"{top} is already watched.")
         return 0
+    # The tick reads a watched clone's pipelines with nobody watching, and notes them in a wiki once remember is on, so a
+    # person adds one. unwatch, which narrows, stays open to a session.
+    cc.person_only("watch has the tick read this clone's pipelines by itself, with nobody watching", f"{CMD} gitlab watch {top}")
     write_watch(paths + [top])
     print(f"Watching {top}. The tick event looks at it with the other watched folders, once a day unless {CMD} extensions every gitlab says otherwise.")
     print(f"To look now: {CMD} gitlab check {top}")
@@ -1161,17 +1164,24 @@ def source(own, key):
 def setting_rows():
     own = read_conf(CONFIG)
     conf = settings()
+    # What the tick does with nobody watching is widened by a person, at a terminal: a clone added to watch, remember
+    # and comments turned on (wiki_set). A session may narrow each, as in wiki-github.
+    term_setup = f"{CMD} extensions setup gitlab"
+
+    def on_off(key, what):
+        return (key, "yes" if conf[key] else "no", source(own, key),
+                what + (f". A session may turn it off (no); the user turns it on, in a terminal: {term_setup}" if conf[key]
+                        else f". The user turns it on, in a terminal: {term_setup}"), "set" if conf[key] else "terminal")
     return [
         ("watch", ", ".join(conf["watch"]), source(own, "watch"),
-         "Clones whose project the tick looks at: absolute paths separated by commas", "set"),
-        ("remember", "yes" if conf["remember"] else "no", source(own, "remember"),
-         "yes: save a note when a failure is fixed (the error's first line, never the log)", "set"),
+         "Clones whose project the tick looks at: absolute paths separated by commas. A session may take one off; "
+         f"the user adds one: {CMD} gitlab watch, in the clone", "set"),
+        on_off("remember", "yes: save a note when a failure is fixed (the error's first line, never the log)"),
         ("notice", "yes" if conf["notice"] else "no", source(own, "notice"),
          "yes: a pipeline that starts failing is handed to the next session in that clone", "set"),
         ("desktop", "yes" if conf["desktop"] else "no", source(own, "desktop"),
          "yes: a failing pipeline also shows a desktop notification, if this machine can", "set"),
-        ("comments", "yes" if conf["comments"] else "no", source(own, "comments"),
-         "yes: a new comment from someone else on one of your open merge requests is handed to the next session on that branch", "set"),
+        on_off("comments", "yes: a new comment from someone else on one of your open merge requests is handed to the next session on that branch"),
     ]
 
 
@@ -1211,19 +1221,39 @@ def wiki_set(args):
             parts = [p.strip() for p in value.split(",") if p.strip()]
             if not parts:
                 die_usage("watch takes folders separated by commas, such as ~/dev/app, ~/dev/api")
-            paths = []
+            # Taking clones off is always safe. One that isn't watched yet is looked at with nobody watching, and noted
+            # in a wiki once remember is on, so a person adds it, as in wiki-github: an entry kept as it is written in the
+            # list stays so, and any other is compared, and kept, as the folder it is on disk, every link followed.
+            listed = watched()
+            have = [os.path.realpath(os.path.expanduser(w)) for w in listed]
+            paths, seen = [], set()
             for p in parts:
                 full = os.path.expanduser(p)
                 if not os.path.isabs(full):
                     die_usage(f"{p} isn't an absolute path. Give a path from / or ~/")
                 if not os.path.isdir(full):
                     die_usage(f"{p} isn't a folder that exists")
-                if full not in paths:
-                    paths.append(full)
+                keep = p if p in listed else os.path.realpath(full)
+                real = os.path.realpath(full)
+                if keep not in listed and real not in have:
+                    die_usage(f"a session can only take clones off watch, and {p} isn't watched yet. The tick reads a watched clone's "
+                              f"pipelines by itself, and notes them in a wiki once remember is on, so the user adds one, in that clone: {CMD} gitlab watch")
+                if real not in seen:
+                    seen.add(real)
+                    paths.append(keep)
             out = ", ".join(paths)
     else:
         if not clear and value.lower() not in ("yes", "no"):
             die_usage(f"{key} takes yes or no")
+        # Turning remember or comments off is always safe. Turning one on widens what the tick does with nobody
+        # watching: notes written into a wiki, or other people's comments read. The setter is run with no terminal,
+        # so the user does it in the terminal setup.
+        if key == "remember" and not clear and value.lower() == "yes":
+            die_usage(f"remember saves notes in a wiki with nobody watching, so a session never turns it on. "
+                      f"The user turns it on in a terminal: {CMD} extensions setup gitlab. A session may turn it off: no")
+        if key == "comments" and not clear and value.lower() == "yes":
+            die_usage(f"comments has the tick read other people's comments with nobody watching, so a session never turns it on. "
+                      f"The user turns it on in a terminal: {CMD} extensions setup gitlab. A session may turn it off: no")
         out = "" if clear else value.lower()
     set_conf(CONFIG, key, out)
     print(f"{key} {'cleared' if not out else 'set'} in {CONFIG}")
@@ -1245,8 +1275,9 @@ def main(argv):
             print(msg)
         return 1 if msg else 0
     if argv and argv[0] == "--wiki-setup":
-        # Its answers are saved as settings, a sign-in among them, which a session never sets.
-        if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        # Its answers are saved as settings, a sign-in among them, which a session never sets: so a person answers
+        # them, at a terminal and not from an agent's shell, run through wiki.sh or as this file.
+        if not cc.at_a_terminal():
             die(f"setup asks questions and saves what you answer, so a person answers them at a terminal. "
                 f"Agents: run {CMD} setup --guide gitlab and follow it with the user in this session, "
                 f"or tell the user to run {CMD} extensions setup gitlab in a terminal.")
