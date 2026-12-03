@@ -16,6 +16,7 @@ import binascii
 import datetime
 import hashlib
 import http.client
+import importlib.util
 import os
 import re
 import ssl
@@ -369,6 +370,24 @@ def cmd_remove():
     return 0
 
 
+def at_a_terminal():
+    """Whether a person is typing here, which only ci_common.py knows how to tell: no agent's shell, and standard input and
+    output a terminal. An agent's shell can be a pseudo-terminal, so isatty alone is no answer. It is read from this file's
+    own folder, as the extensions that import this file read it, so that the list of agents' shells is kept in one place.
+    Without it, nobody counts as a person: what only a person answers is refused, never asked."""
+    path = os.path.join(os.path.dirname(os.path.realpath(__file__)), "ci_common.py")
+    if not os.path.isfile(path):
+        return False
+    sys.dont_write_bytecode = True
+    try:
+        spec = importlib.util.spec_from_file_location("ci_common", path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+    except (ImportError, OSError, SyntaxError):
+        return False
+    return mod.at_a_terminal()
+
+
 def cmd_offer(address, source):
     o = "" if any(unicodedata.category(c)[0] in "CZ" for c in address) else origin_of(address)
     if not o:
@@ -387,7 +406,7 @@ def cmd_offer(address, source):
         die(f"can't reach {o}: {clean(getattr(err, 'reason', err), 120)}. Do: check the network and the address")
     if getattr(err, "verify_code", 0) not in UNKNOWN_ISSUER:
         die(hint(err, o))
-    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+    if not at_a_terminal():
         die(f"{o} is signed by an authority Python doesn't know. Trusting one is a question for a person, at a terminal, and an agent never answers it. "
             f"Do: run it yourself, in a terminal: {CMD} extensions certs {o}")
 

@@ -10086,6 +10086,21 @@ chmod +x "$QR/extensions/wiki-quiet"
 expect "extensions add of one with no event is open to a session" "on: quiet" "$QR/wiki.sh" extensions add quiet
 "$QR/wiki.sh" extensions remove quiet >/dev/null 2>&1
 rm -rf "$QR"
+# A file of the user's own that has the name of one that ships is on while it is there, and it is no stand-in
+# for the person: the name still goes on the list of what is on, and the one that ships runs by itself from
+# the day the file is gone. So an agent's shell, at a terminal or not, can't turn it on that way (G272-2).
+"$W" extensions remove github >/dev/null 2>&1
+mkdir -p "$XD"
+: > "$XD/wiki-github"
+before="$(snap "$EON")"
+out="$(env CLAUDECODE=1 "$TTYRUN" "$W" extensions add github </dev/null 2>&1)"; code=$?
+[ "$code" = 1 ] && case "$out" in *"error: turning github on has it run by itself, with nobody watching, so a person does it at a terminal, not an agent. Do: run this yourself in a terminal: "*" extensions add github"*) true ;; *) false ;; esac && ok "with a file of your own in the way, extensions add from an agent's shell at a terminal is still refused" || bad "with a file of your own in the way, extensions add from an agent's shell at a terminal is still refused" "exit $code: $out"
+refuse "and with no terminal, as cron or a script would run it" "$W" extensions add github
+check "and the list of extensions that are on is as it was" test "$(snap "$EON")" = "$before"
+expect "a person at a terminal can still add it" "on: github" person "$W" extensions add github
+check "and the list has it" grep -qx github "$EON"
+rm -f "$XD/wiki-github"
+"$W" extensions remove github >/dev/null 2>&1
 # The extensions ask the same question as wiki.sh: their list of agents' shells is wiki.sh's.
 py_shells="$(python3 -I -B -c 'import sys; sys.path.insert(0, sys.argv[1]); import ci_common; print(" ".join(ci_common.AGENT_SHELLS))' "$REPO/extensions" 2>&1)"
 sh_shells="$(sed -n 's/^UN_AGENT_SHELLS="\(.*\)"$/\1/p' "$REPO/wiki.sh")"
@@ -16377,6 +16392,28 @@ expect "and says the user adds one with jenkins watch" "isn't watched yet. The t
 check "and nothing is written" test "$(cat "$JKCF")" = "$jkbefore"
 printf 'watch = %s, %s\n' "$JK/jkdemo=team/app" "$JK/jkdemo=team/other" >> "$JKCF"
 check "a session takes one off, and the rest is written" bash -c "'$JKEXT' --wiki-set watch '$JK/jkdemo=team/app' >/dev/null && grep -qx 'watch = $JK/jkdemo=team/app' '$JKCF'"
+# An entry is compared as its folder on disk, every link followed, so it is kept as that too, as wiki-github does:
+# a link that leads to a watched clone today could be pointed at another tomorrow. One written as it is in the list
+# is kept as it is (G272-4).
+jkreal() { python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$1"; }
+JKR="$(jkreal "$JK/jkdemo")"
+ln -s "$JK/jkdemo" "$JK/jklink"
+mkdir -p "$JK/jkelse"
+check "an entry that is a link to a watched folder is accepted" jkset watch "$JK/jklink=team/app"
+check "and is kept as the folder it leads to, not as the link" grep -qx "watch = $JKR=team/app" "$JKCF"
+ln -sfn "$JK/jkelse" "$JK/jklink"
+check "so pointing the link at another folder changes nothing it watches" bash -c "! grep -q jklink '$JKCF' && grep -qx 'watch = $JKR=team/app' '$JKCF'"
+conf_put "$JKCF" watch "$JK/jkdemo=team/app"
+check "a path with .. in it is kept as the folder it leads to" bash -c "'$JKEXT' --wiki-set watch '$JK/jkelse/../jkdemo=team/app' >/dev/null && grep -qx 'watch = $JKR=team/app' '$JKCF'"
+ln -sfn "$JK/jkdemo" "$JK/jklink"
+conf_put "$JKCF" watch "$JK/jklink=team/app"
+check "an entry written as it is in the list stays as written, even a link" bash -c "'$JKEXT' --wiki-set watch '$JK/jklink=team/app' >/dev/null && grep -qx 'watch = $JK/jklink=team/app' '$JKCF'"
+jkbefore="$(cat "$JKCF")"
+check "a link to a watched folder with another job is not watched, so it is refused" jkexits 2 jkset watch "$JK/jklink=team/other"
+check "and nothing is written" test "$(cat "$JKCF")" = "$jkbefore"
+rm -f "$JK/jklink"
+rmdir "$JK/jkelse"
+conf_put "$JKCF" watch "$JK/jkdemo=team/app"
 jkbefore="$(cat "$JKCF")"
 check "a control character in a value exits 2" jkexits 2 jkset user "$(printf 'me\001')"
 check "and so does a line separator" jkexits 2 jkset user "$(printf 'me\xe2\x80\xa8x')"
@@ -17913,6 +17950,15 @@ check "a yes for an extension there isn't is refused" bash -c "! '$W' extensions
 "$W" extensions remove jenkins >/dev/null 2>&1
 check "a word that is no answer is refused with exit 2" bash -c "'$W' extensions offer jenkins maybe '$OX/other' >/dev/null 2>&1; [ \$? = 2 ]"
 check "so is an extension there isn't" bash -c "! '$W' extensions offer nothere no '$OX/other' >/dev/null 2>&1"
+# A file of the user's own that has its name is on while it is there. A yes changes nothing then, and from an
+# agent's shell it writes nothing to the list of what is on, as extensions add doesn't (G272-2).
+: > "$OX/ext/wiki-jenkins"
+cp "$XDG_CONFIG_HOME/llm-wiki/extensions-on" "$OX/on.keep" 2>/dev/null || : > "$OX/on.keep"
+env CLAUDECODE=1 "$TTYRUN" "$W" extensions offer jenkins yes "$OX/other" </dev/null >/dev/null 2>&1 || true
+check "offer <name> yes from an agent's shell, with a file of your own in the way, writes nothing to the list" bash -c "cmp -s '$OX/on.keep' '$XDG_CONFIG_HOME/llm-wiki/extensions-on' || { [ ! -s '$OX/on.keep' ] && [ ! -s '$XDG_CONFIG_HOME/llm-wiki/extensions-on' ]; }"
+check "and extensions add from an agent's shell is refused there too, whatever the file" bash -c "! env CLAUDECODE=1 '$TTYRUN' '$W' extensions add jenkins </dev/null >/dev/null 2>&1"
+"$W" extensions remove jenkins >/dev/null 2>&1
+rm -f "$OX/ext/wiki-jenkins"
 # On, and not watching this clone.
 person "$W" extensions add gitlab >/dev/null 2>&1
 "$W" extensions offer gitlab again "$OX/repo" >/dev/null 2>&1
@@ -18660,6 +18706,16 @@ out="$("$W" extensions certs "$TCO" --from "$TC/fx/keychain.pem" < /dev/null 2>&
 out="$(printf 'y\n' | env "$OLD_TTY_SWITCH=1" "$W" extensions certs "$TCO" --from "$TC/fx/keychain.pem" 2>&1)"
 case "$out" in *"at a terminal"*) ok "a yes through a pipe is not an answer, even with the old test switch set" ;; *) bad "a yes through a pipe is not an answer, even with the old test switch set" "$out" ;; esac
 check "and nothing was saved" test ! -e "$TRUSTED"
+# An agent's shell can be a pseudo-terminal, where a terminal is what it has: it is no person either, whichever of
+# the variables that say so is set, and a yes it types is not an answer (G272-5).
+for v in $(sed -n 's/^UN_AGENT_SHELLS="\(.*\)"$/\1/p' "$REPO/wiki.sh"); do
+  out="$(printf 'y\n' | env "$v=1" "$TTYRUN" "$W" extensions certs "$TCO" --from "$TC/fx/keychain.pem" 2>&1)"; code=$?
+  [ "$code" = 1 ] && case "$out" in *"a question for a person, at a terminal, and an agent never answers it"*"Do: run it yourself, in a terminal: "*"extensions certs $TCO"*) true ;; *) false ;; esac && ok "from an agent's shell at a terminal ($v), certs asks nothing and exits 1, with what to do" || bad "from an agent's shell at a terminal ($v), certs asks nothing and exits 1, with what to do" "exit $code: $out"
+  case "$out" in *"Trust it for llm-wiki"*) bad "and it never asks ($v)" "$out" ;; *) ok "and it never asks ($v)" ;; esac
+done
+check "and nothing was saved by any of them" test ! -e "$TRUSTED"
+expect "a person at a terminal with none of them set is asked" "Trust it for llm-wiki's extensions?" tcask n "$TCO" --from "$TC/fx/keychain.pem"
+expect "listing what is trusted stays open to an agent's shell at a terminal" "No certificate authority is trusted beyond Python's own list." env CLAUDECODE=1 "$TTYRUN" "$W" extensions certs </dev/null
 # A no.
 out="$(tcask n "$TCO" --from "$TC/fx/keychain.pem" 2>&1)"; code=$?
 case "$out" in *"$TCO is signed by an authority that Python doesn't know"*"Acme Proxy Root"*"from     Acme Corp"*"SHA-256  "*"your API tokens included"*"Trust it for llm-wiki's extensions?"*"Nothing was changed."*) ok "at a terminal it shows the authority by name, says what a yes means, and asks" ;; *) bad "at a terminal it shows the authority by name, says what a yes means, and asks" "exit $code: $out" ;; esac
@@ -18690,6 +18746,8 @@ out="$("$W" extensions certs 2>&1)"
 want="$(openssl x509 -in "$TC/fx/ca.pem" -noout -fingerprint -sha256 | sed 's/.*=//' | tr ':' ' ')"
 case "$out" in *"1 you chose"*"Acme Proxy Root"*"SHA-256  $want"*"added "*" for localhost:"*"extensions certs --remove"*) ok "certs lists it, with the fingerprint openssl gives" ;; *) bad "certs lists it, with the fingerprint openssl gives" "want $want: $out" ;; esac
 expect "the address checks out now, with no terminal needed to say so" "already checks out. Nothing to add." "$W" extensions certs "$TCO"
+expect "and so does asking about it, from an agent's shell at a terminal" "already checks out. Nothing to add." env CLAUDECODE=1 "$TTYRUN" "$W" extensions certs "$TCO" </dev/null
+expect "and listing them" "1 you chose" env CLAUDECODE=1 "$TTYRUN" "$W" extensions certs </dev/null
 lacks "Jenkins gets through" "certificate" tcjk
 lacks "so does Jira" "certificate" tcji
 lacks "and Confluence" "certificate" tccf
