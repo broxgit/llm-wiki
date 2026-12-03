@@ -132,7 +132,7 @@ It's the counterpart of the Claude Code plugin:
 
 The agent captures notes with `wiki capture <wiki> <slug> --file <note>`, a command with no pipe or heredoc, which an approval can cover from then on.
 
-**If you also use Google's Gemini CLI.** Gemini CLI and Antigravity both keep their settings in `~/.gemini`, so `wiki setup` offers the Antigravity plugin to anyone who has that folder. Gemini CLI reads the session line from `~/.gemini/GEMINI.md`. Once the Antigravity plugin is in place, setup offers to remove that line, so Antigravity conversations don't get it twice. If you use Gemini CLI, answer no: Gemini CLI still needs it.
+**If you also use Google's Gemini CLI.** Gemini CLI and Antigravity both keep their settings in `~/.gemini`, so that folder alone doesn't show Antigravity is installed. `wiki setup` offers the Antigravity plugin only where Antigravity is: the `agy` command is on your `PATH`, or `~/.gemini` has Antigravity's own `antigravity` or `config` folder. Gemini CLI reads the session line from `~/.gemini/GEMINI.md`. Once the Antigravity plugin is in place, setup offers to remove that line, so Antigravity conversations don't get it twice. Where Gemini CLI is installed, the question's default is no and says why, because Gemini CLI still needs the line. Answer yes only if you don't use Gemini CLI.
 
 **Check its work from its transcripts.** Antigravity keeps them at `~/.gemini/antigravity/brain/<conversation>/.system_generated/logs/transcript_full.jsonl`, so a Claude Code session can read what it ran and grade a run against the handbook.
 

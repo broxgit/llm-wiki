@@ -41,7 +41,7 @@ This page takes you from nothing to a working vault. About ten minutes.
      ln -s ~/dev/llm-wiki/wiki.sh ~/.local/bin/wiki
      ```
 
-     If `wiki` isn't found after that, `~/.local/bin` isn't on your `PATH`. Add `export PATH="$HOME/.local/bin:$PATH"` to `~/.zshrc` (zsh, the Mac's default) or `~/.bashrc` (bash), then open a new terminal.
+     If `wiki` isn't found after that, `~/.local/bin` isn't on your `PATH`. Add `export PATH="$HOME/.local/bin:$PATH"` to `~/.zshrc` (zsh, the Mac's default). For bash, add it to `~/.bash_profile` on a Mac or `~/.bashrc` on Linux. Then open a new terminal.
 
    Type `wiki status` to check. It should print a short table, or say there are no wikis yet.
 
@@ -132,7 +132,7 @@ WIKIS_DIR="$HOME/My Vault" wiki obsidian --plugin
 
 Your own notes are left as they are. The folder gains a `WIKIS.md` file, a `global` wiki, an `inbox` folder, and two small items llm-wiki keeps for itself, `journal` and `delegation.md`.
 
-The plugin's commands then work in that vault with nothing more. Your assistant is different: it looks in `~/wikis` unless told otherwise. For sessions started from a terminal, add this line to your shell's startup file, `~/.zshrc` for zsh or `~/.bashrc` for bash:
+The plugin's commands then work in that vault with nothing more. Your assistant is different: it looks in `~/wikis` unless told otherwise. For sessions started from a terminal, add this line to your shell's startup file: `~/.zshrc` for zsh, or for bash `~/.bash_profile` on a Mac and `~/.bashrc` on Linux:
 
 ```bash
 export WIKIS_DIR="$HOME/My Vault"

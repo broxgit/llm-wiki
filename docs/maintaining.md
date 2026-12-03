@@ -53,6 +53,7 @@ scripts/
   gallery.sh       Renders every command a person reads into tests/gallery/. --check compares.
   handbook-hashes.sh  Keeps handbook-hashes.tsv. Run it as part of every handbook change.
   ci-changes.sh    Says whether a change needs the test suite. CI's changes job runs it.
+  ci-news-merge.sh  Says whether a pull request's new commit only resolves NEWS.md against main, so the suite can be skipped. The changes job runs it after ci-changes.sh.
   migrate-to-plugin.sh  Moves a machine from the clone-and-line setup to the plugin.
   microsoft_copilot_setup.py  wiki setup microsoft-copilot: a read-only GitHub App and a Microsoft 365 Copilot agent. Pins Microsoft's toolkit version.
 tests/
@@ -60,11 +61,12 @@ tests/
   smoke-parts.sh   Checks that the four parts add up to the whole suite.
   budget.sh, budget.tsv  The size budget: bytes of text an agent is handed, against the recorded sizes.
   ui-lint.sh       Fails on a colour code outside ui.sh, or a command printing without the kit.
+  docs-drift.sh    Fails when a command ships with no guide naming it, or a link in the guides finds no file or heading. CI's lint job runs it.
   gallery/         What each command a person reads prints, kept by scripts/gallery.sh.
   obsidian-plugin.test.js  The Obsidian plugin, with stand-ins for Obsidian. The suite runs it when node is installed.
   tty_run.py       Runs a command at a real pseudo-terminal and types its answers, for the suite.
   wiki-use-cases.tsv  Command lines and whether each counts as a wiki lookup, upkeep or neither.
-.github/workflows/ci.yml  CI: lint (shellcheck, plugin validation), the Go checks, the helper build and release, and the smoke parts on Linux and macOS.
+.github/workflows/ci.yml  CI: lint (shellcheck, the docs check, the News section, plugin validation), the Go checks, the helper build and release, and the smoke parts on Linux and macOS.
 ```
 
 ## The compiled helper
@@ -161,7 +163,7 @@ Merging to `main` is the release. The plugin has no version number, so every com
 
 1. Work on a branch.
 2. Run the sections of the smoke tests that cover what you changed: `tests/smoke.sh --section "<name>"`, once for each, and `tests/smoke.sh --list` names them. They run in a temp folder with their own `HOME`, and never touch your wikis. Install gitleaks first, or the secret-scan tests are skipped. The whole suite, `tests/smoke.sh` with no option, is CI's job: it takes many minutes on one machine, and a change that breaks a section you didn't run shows there, on the pull request.
-3. Push the branch and open a pull request. CI's `lint` job runs shellcheck on the scripts it lists by name (a new script goes on that list, and a smoke test fails until it is), checks the smoke matrix names every part, and runs `claude plugin validate .` with a pinned Claude Code. Then the `go` job runs `gofmt`, `go vet` and `go test`, the `helper` job builds every platform and compares it with `helper.lock`, and the smoke tests run on Linux and on macOS with Apple's bash 3.2, in four parts at once on each. When every one has passed, the `release` job publishes the helper if this commit names a new one. A change only to files nothing reads, such as the README, the roadmap and most guides in `docs/`, skips the `go`, `helper`, smoke and `release` jobs: `scripts/ci-changes.sh` has the list.
+3. Push the branch and open a pull request. CI's `lint` job runs shellcheck on the scripts it lists by name (a new script goes on that list, and a smoke test fails until it is), `tests/docs-drift.sh`, the suite's News section (which checks `NEWS.md`'s entries), a check that the smoke matrix names every part, and `claude plugin validate .` with a pinned Claude Code. Then the `go` job runs `gofmt`, `go vet` and `go test`, the `helper` job builds every platform and compares it with `helper.lock`, and the smoke tests run on Linux and on macOS with Apple's bash 3.2, in four parts at once on each. When every one has passed, the `release` job publishes the helper if this commit names a new one. A change only to files nothing reads, such as the README, the roadmap and most guides in `docs/`, skips the `go`, `helper`, smoke and `release` jobs: `scripts/ci-changes.sh` has the list. So does a pull request's new commit that only merges `main` into the branch, where git's one conflict was `NEWS.md` and every entry was kept, once the checks on the branch's commit before it have passed: `scripts/ci-news-merge.sh` decides, and anything it can't tell runs the suite. A merge with no conflict runs it too.
 4. Merge when CI is green. GitHub enforces this: `main` is protected, so it takes a pull request with the required checks passing, for admins too. The required checks are `smoke (ubuntu-latest)` and `smoke (macos-latest)`, and each stands for the whole workflow: it fails when any job that had to run didn't pass. In an emergency, untick "Do not allow bypassing the above settings" in the repository's Settings → Branches, and tick it again afterwards.
 
 Add a smoke test when you fix a bug or add a command. Each one is a line or two: see the helpers at the top of `tests/smoke.sh`.
