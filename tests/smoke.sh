@@ -4618,8 +4618,13 @@ cp "$RD/r2-tool.tsv" "$T/dash/-e/llm-wiki/reminders/"
 out="$(cd "$T/dash" && printf '%s' '{"session_id":"r2-tool","tool_name":"mcp__srv__op","tool_input":{}}' | XDG_STATE_HOME=-e CLAUDE_PLUGIN_ROOT="$REPO" sh "$REPO/hooks/pre-tool-use.sh" 2>&1)"
 case "$out" in *"Ask the server first."*) ok "a state folder named -e is read" ;; *) bad "a state folder named -e is read" "$out" ;; esac
 rm -rf "$T/dash" "$RD/r2-tool.tsv" "$RD/r2-tool.seen" "$RD/r2-bash.tsv" "$RD/r2-bash.seen"
-out="$(printf '%s' '{"session_id":"x","tool_name":"Agent","tool_input":{"prompt":"x"}}' | env -u HOME -u XDG_STATE_HOME CLAUDE_PLUGIN_ROOT="$REPO" sh "$REPO/hooks/pre-tool-use.sh" 2>&1; echo "rc=$?")"
-[ "$out" = "rc=0" ] && ok "with no HOME and no state folder the hook does nothing, and exits 0" || bad "with no HOME and no state folder the hook does nothing, and exits 0" "$out"
+# A stand-in python3 leaves a mark if started: with no HOME, Python takes the account's home, so
+# the real one would write the real handoff log.
+mkdir -p "$T/nohome"
+printf '#!/bin/sh\ncat >/dev/null\n: > "%s/nohome/ran"\n' "$T" > "$T/nohome/python3"; chmod +x "$T/nohome/python3"
+out="$(printf '%s' '{"session_id":"x","tool_name":"Agent","tool_input":{"prompt":"x"}}' | env -u HOME -u XDG_STATE_HOME PATH="$T/nohome:$PATH" CLAUDE_PLUGIN_ROOT="$REPO" sh "$REPO/hooks/pre-tool-use.sh" 2>&1; echo "rc=$?")"
+[ "$out" = "rc=0" ] && [ ! -e "$T/nohome/ran" ] && ok "with no HOME and no state folder the hook starts no Python, and exits 0" || bad "with no HOME and no state folder the hook starts no Python, and exits 0" "$out"
+rm -rf "$T/nohome"
 out="$(printf '%s' "$push" | LLM_WIKI_BACKGROUND=1 CLAUDE_PLUGIN_ROOT="$REPO" sh "$REPO/hooks/pre-tool-use.sh")"
 [ -z "$out" ] && ok "a background compile's session gets no reminders" || bad "a background compile's session gets no reminders" "$out"
 # A read of a wiki page logs itself as a lookup, and a handoff logs its start. Neither
@@ -23904,9 +23909,17 @@ printf '{"tool_name":"Agent", ' | hw sh "$REPO/hooks/pre-tool-use.sh"
 # With no home and no XDG_STATE_HOME, a note is no failure: nothing is written, and the caller goes on.
 out="$(env -u HOME -u XDG_STATE_HOME sh -c 'set -u; . "$1/hooks/hook-note.sh"; hook_note user-prompt 1 call error; echo went on' _ "$REPO" 2>&1)"
 [ "$out" = "went on" ] && ok "with no home, hook_note writes nothing and its caller goes on" || bad "with no home, hook_note writes nothing and its caller goes on" "$out"
-printf '{"tool_name":"Agent", ' | env -u HOME -u XDG_STATE_HOME sh "$REPO/hooks/pre-tool-use.sh"; c1=$?
+# The tool-call hook gets a stand-in python3 that leaves a mark if started: with no HOME, Python
+# takes the account's home, and this bad input once put a line in the real hooks.log at each run.
+printf '#!/bin/sh\ncat >/dev/null\n: > "%s/py-ran"\n' "$HK" > "$HK/bin/python3"; chmod +x "$HK/bin/python3"
+printf '{"tool_name":"Agent", ' | env -u HOME -u XDG_STATE_HOME PATH="$HK/bin:$PATH" sh "$REPO/hooks/pre-tool-use.sh"; c1=$?
+rm -f "$HK/bin/python3"
 printf '{"prompt":"x","session_id":"hk5","cwd":"/"}' | env -u HOME -u XDG_STATE_HOME HOOK_FAIL=__prompt-hook CLAUDE_PLUGIN_ROOT="$HK/root" sh "$REPO/hooks/user-prompt.sh"; c2=$?
 [ "$c1:$c2" = 0:0 ] && ok "and the hooks at a tool call and a message still exit 0" || bad "and the hooks at a tool call and a message still exit 0" "$c1:$c2"
+[ ! -e "$HK/py-ran" ] && ok "and the tool-call hook starts no Python" || bad "and the tool-call hook starts no Python"
+# reminders.py's own note, as hook_note's. The account's home is stood in for by a folder here.
+out="$(env -u HOME -u XDG_STATE_HOME python3 -I -c 'import os, sys; sys.dont_write_bytecode = True; sys.path.insert(0, sys.argv[1]); import reminders; os.path.expanduser = lambda p: p.replace("~", sys.argv[2], 1); reminders.hook_note("pre-tool-use", ValueError()); print("wrote" if os.path.exists(sys.argv[2]) else "nothing")' "$REPO/hooks" "$HK/account" </dev/null 2>&1)"
+[ "$out" = nothing ] && ok "and reminders.py writes no hooks.log under the account's home" || bad "and reminders.py writes no hooks.log under the account's home" "$out"
 # A recall folder it can't write is no failure to note at every message.
 : > "$HLOG"
 mkdir -p "$HK/home/.local/state/llm-wiki/recall"

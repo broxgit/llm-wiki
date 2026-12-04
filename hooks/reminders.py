@@ -94,9 +94,13 @@ def hook_note(hook, error):
     the hook goes on), and "reminders.py line N: <the exception's name>". Only the name: what
     follows it can quote the input. Written only when hooks.log is a plain file or isn't
     there, never through a link, never into a pipe. Keeps the last 200 lines, trimmed through
-    a file made beside it, which goes whatever happens. It never fails."""
+    a file made beside it, which goes whatever happens. With no HOME and no XDG_STATE_HOME it
+    writes nothing, as hooks/hook-note.sh does. It never fails."""
     tmp = None
     try:
+        # expanduser would take the home from the account, which no caller named.
+        if not (os.environ.get("XDG_STATE_HOME") or os.environ.get("HOME")):
+            return
         # The last line of this file the error passed through.
         tb, line = error.__traceback__, 0
         while tb is not None:
