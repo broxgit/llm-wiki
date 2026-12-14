@@ -27,15 +27,15 @@ start: a clone with two notes waiting	871
 start: a ticket folder with pages that mention it	1342
 start: a ticket folder, the Jira extension set up	1441
 start: a ticket folder, two wikis, no pattern	1466
-template/AGENTS.md	16129
-template/rules/compile.md	13220
+template/AGENTS.md	16202
+template/rules/compile.md	13316
 template/rules/conflicts.md	1581
 template/rules/delegation.md	4985
 template/rules/dependencies.md	3612
 template/rules/extensions.md	1996
 template/rules/feedback.md	2202
 template/rules/journal.md	6505
-template/rules/lint.md	3170
+template/rules/lint.md	3207
 template/rules/open.md	4369
 template/rules/patterns.md	10029
 template/rules/peers.md	5989

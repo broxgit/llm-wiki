@@ -641,7 +641,7 @@ Run `wiki --help` for the full list with every option. Commands marked "mostly f
 |---|---|
 | `wiki start [<repo>]` | Session start in one call: the wiki for this folder, a pull, the indexes, `For agents`, and what waits. |
 | `wiki capture <wiki> <slug>` | Save a note piped in, named from the clock. `--file NOTE` reads it from a file, `--copy FILE` stores a document unchanged. |
-| `wiki lock <wiki>` | Take the compile lock. `--release`, `--renew`, `--who`, `--as <name>`. |
+| `wiki lock <wiki>` | Take the compile lock. `--release [<token>]`, `--renew [<token>]`, `--who`, `--as <name>`. A renew works from the folder that took the lock, or with its token. |
 | `wiki unlock <wiki>` | Free a stuck compile lock. |
 | `wiki log <wiki> <type> [title]` | Append a `log.md` entry and print its counts. `wiki log --help` has the options. |
 | `wiki index <wiki> [--check]` | Bring `index.md` in step with the pages' titles and summaries, keeping its order and headings. |

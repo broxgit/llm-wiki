@@ -1,6 +1,6 @@
 # Lint
 
-Run when the user asks, or when a compile finds 10 or more ingests since the last lint. Lint is compile work. Read `rules/compile.md` and take the lock first.
+Run when the user asks, when a compile finds 10 or more ingests since the last lint, or when session start says lint is due. Lint is compile work. Read `rules/compile.md` and take the lock first.
 
 `wiki.sh lint <wiki>` does the mechanical checks: links, citations, index lines, frontmatter, `sources:` files, size, stale dates, open `Check` and `Conflict` lines, and waiting notes. Run it first and fix what it reports, then do the rest of this list yourself.
 
