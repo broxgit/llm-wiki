@@ -4,6 +4,13 @@ What's new in llm-wiki outside the handbook, written for the person using it. Ha
 
 Format: one `## YYYY-MM-DD: title` section per entry, newest first. The date is the day the entry is written, in UTC, and several entries can share a day. Each title is different. Under it, one line starting `- ` for each change a user would notice, four at most, and nothing else. Leave out what they wouldn't notice: the pull request has that. Add a `- Do:` line only when there is something for them to do. `wiki update` prints these as they are, so a long entry is a long update.
 
+## 2026-12-14: Background compile lints, and the compile lock is the holder's
+
+- With background compile on, each run now runs `wiki lint`'s checks itself, and `wiki compile` shows how many it found.
+- With background compile on, session start says when a wiki is due for lint.
+- `wiki lock --renew` renews only the holder's lock: from the folder that took it, or with its token (`--renew <token>`).
+- `wiki lock` refuses conflicting flags such as `--release --renew`, where it used to quietly pick one.
+
 ## 2026-12-03: An agent's shell is refused in three more places
 
 - A file of your own named like a shipped extension no longer lets an agent turn that extension on. A person at a terminal does.
