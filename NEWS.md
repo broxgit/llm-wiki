@@ -11,6 +11,13 @@ Format: one `## YYYY-MM-DD: title` section per entry, newest first. The date is 
 - `wiki github comments` and `wiki gitlab comments` say when they can't tell who you are, so your own comments may be shown.
 - Codex, Cursor and Antigravity session starts run extensions only from the usual folder, as Claude Code's already did.
 
+## 2026-12-14: llm-wiki has a version, and releases
+
+- llm-wiki has a version, 1.0.0. `wiki update` says which version it left and which it reached, or that you're already on it.
+- The plugin updates when a new version comes out, not at every change merged. Between versions you are up to date.
+- `wiki status` no longer calls the plugin behind its marketplace when only newer commits under the same version are there.
+- A feedback note's `llm-wiki:` line names the version as well as the commit.
+
 ## 2026-12-14: Setup and update say more, and report fits your terminal
 
 - `wiki update` says what to do when a network blocks GitHub's SSH port 22: send SSH over port 443.

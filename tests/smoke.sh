@@ -86,6 +86,7 @@ read -r -d '' PARTS <<'TABLE' || true
 3 | Size budget |
 3 | Uninstall | Collection
 3 | What CI skips |
+2 | Releases |
 2 | A wiki that passes for a repository |
 2 | Git variables that name another repository |
 2 | A folder that only looks like a wiki |
@@ -163,6 +164,9 @@ unset COLORTERM COLORFGBG LLM_PALETTE LLM_THEME
 # The suite is no agent's shell, even when an agent runs it: some steps refuse one. A test that is
 # about an agent's shell sets its variable itself.
 unset CLAUDECODE CLAUDE_CODE_ENTRYPOINT CODEX_SANDBOX CODEX_CI GEMINI_CLI CURSOR_AGENT
+# Claude Code's folder is the one under the test HOME, never the runner's: a test that is about
+# another one sets CLAUDE_CONFIG_DIR itself.
+unset CLAUDE_CONFIG_DIR
 # The fixtures are dated with `date -u`, and the report's range ends on the journal's
 # day, which is the local date, or the day before until day_starts. One clock for both:
 # UTC here, and day_starts 00:00 once the collection exists. Without it the report
@@ -6456,7 +6460,56 @@ expect "and setup --list says Cursor runs that plugin" "cursor              runs
 lacks "status is quiet while the plugin copy matches its marketplace" "behind its marketplace" "$W" status
 git -C "$T/mkt" commit -q --allow-empty -m two
 expect "status says when the plugin copy is behind its marketplace, for Cursor too" "llm-wiki@mk is installed from ${first:0:7}, behind its marketplace at $(git -C "$T/mkt" rev-parse --short=7 HEAD). Claude Code and Cursor run that copy" "$W" status
-rm -rf "$HOME/.cursor" "$HOME/.claude/plugins/installed_plugins.json" "$HOME/.claude/plugins/known_marketplaces.json" "$T/mkt"
+# A marketplace whose manifest has a version: Claude Code installs it again only when the version
+# changes, so a new commit under the same version isn't behind, and status says nothing of it.
+mkdir -p "$T/mkt/.claude-plugin"
+printf '{\n  "name": "llm-wiki",\n  "version": "1.0.0"\n}\n' > "$T/mkt/.claude-plugin/plugin.json"
+git -C "$T/mkt" add -A && git -C "$T/mkt" commit -q -m three
+printf '{"version":2,"plugins":{"llm-wiki@mk":[{"scope":"user","installPath":"%s","gitCommitSha":"%s","version":"1.0.0"}]}}\n' "$T/mkt" "$first" > "$HOME/.claude/plugins/installed_plugins.json"
+lacks "with a version in the marketplace's manifest, new commits under the same version aren't behind" "llm-wiki@mk is installed" "$W" status
+printf '{\n  "name": "llm-wiki",\n  "version": "1.1.0"\n}\n' > "$T/mkt/.claude-plugin/plugin.json"
+git -C "$T/mkt" commit -q -am four
+expect "a new version there is: status names both versions" "plugin: llm-wiki@mk is installed as 1.0.0, and its marketplace has 1.1.0. Claude Code and Cursor run that copy. Run: " "$W" status
+printf '{"version":2,"plugins":{"llm-wiki@mk":[{"scope":"user","installPath":"%s","gitCommitSha":"%s","version":"1.0.0\\u001b[2J"}]}}\n' "$T/mkt" "$first" > "$HOME/.claude/plugins/installed_plugins.json"
+lacks "a recorded version that isn't a plain word is never printed" "2J" "$W" status
+# The record is written by Claude Code, and may be odd: an empty field, a value that isn't a
+# string, a control character, a file far too big. None may shift, stop or spoil the rest.
+CRP="$HOME/.claude/plugins/installed_plugins.json"
+printf '{"version":2,"plugins":{"llm-wiki@mk":[{"scope":"user","installPath":"%s","version":"1.0.0"}]}}\n' "$T/mkt" > "$CRP"
+expect "a record with no commit still gives the version it was installed as" "plugin: llm-wiki@mk is installed as 1.0.0, and its marketplace has 1.1.0." "$W" status
+printf '{"version":2,"plugins":{"llm-wiki@zz":[{"scope":"user","gitCommitSha":5,"version":["1"]}],"llm-wiki@mk":[{"scope":"user","installPath":"%s","gitCommitSha":"%s","version":"1.0.0"}]}}\n' "$T/mkt" "$first" > "$CRP"
+expect "a value that isn't a string, in an earlier entry, doesn't lose the next one" "plugin: llm-wiki@mk is installed as 1.0.0, and its marketplace has 1.1.0." "$W" status
+printf '{"version":2,"plugins":{"llm-wiki@zz":"not a list","llm-wiki@yy":[5, null],"llm-wiki@mk":[{"scope":"user","installPath":"%s","gitCommitSha":"%s","version":"1.0.0"}]}}\n' "$T/mkt" "$first" > "$CRP"
+expect "nor does an entry that isn't a list of records" "plugin: llm-wiki@mk is installed as 1.0.0, and its marketplace has 1.1.0." "$W" status
+cp "$HOME/.claude/plugins/known_marketplaces.json" "$T/known.json"
+printf '{"mk":{"source":{"source":"directory","path":"%s"}}}\n' "$T/mkt" > "$HOME/.claude/plugins/known_marketplaces.json"
+lacks "a marketplace with no folder recorded is passed over, not read in the wrong field" "llm-wiki@mk is installed" "$W" status
+printf '{"mk":"not a record"}\n' > "$HOME/.claude/plugins/known_marketplaces.json"
+lacks "and so is one whose record isn't one" "llm-wiki@mk is installed" "$W" status
+cp "$T/known.json" "$HOME/.claude/plugins/known_marketplaces.json"
+python3 -c 'import json, sys; json.dump({"version": 2, "pad": "x" * (5 << 20), "plugins": {"llm-wiki@mk": [{"scope": "user", "installPath": sys.argv[2], "gitCommitSha": sys.argv[3], "version": "1.0.0"}]}}, open(sys.argv[1], "w"))' "$CRP" "$T/mkt" "$first"
+lacks "a record over 4 MB isn't read" "llm-wiki@mk is installed" "$W" status
+# With no version in the marketplace's manifest, the commit is printed: a control character in
+# it, or in the key, drops the value rather than print it.
+printf '{\n  "name": "llm-wiki"\n}\n' > "$T/mkt/.claude-plugin/plugin.json"
+git -C "$T/mkt" commit -q -am five
+printf '{"version":2,"plugins":{"llm-wiki@mk":[{"scope":"user","installPath":"%s","gitCommitSha":"\\u001b[2J%s","version":"1.0.0"}]}}\n' "$T/mkt" "$first" > "$CRP"
+lacks "a commit with an escape code in it is never printed" "2J" "$W" status
+printf '{"version":2,"plugins":{"llm-wiki@mk\\u001b[2J":[{"scope":"user","installPath":"%s","gitCommitSha":"%s"}]}}\n' "$T/mkt" "$first" > "$CRP"
+lacks "nor a key with one" "2J" "$W" status
+# Claude Code's folder elsewhere (CLAUDE_CONFIG_DIR): the record and the marketplaces are read
+# there, and the ones under ~/.claude aren't.
+printf '{\n  "name": "llm-wiki",\n  "version": "1.1.0"\n}\n' > "$T/mkt/.claude-plugin/plugin.json"
+git -C "$T/mkt" commit -q -am six
+mkdir -p "$T/ccd/plugins"
+printf '{"version":2,"plugins":{"llm-wiki@mk":[{"scope":"user","installPath":"%s","gitCommitSha":"%s","version":"1.0.0"}]}}\n' "$T/mkt" "$first" > "$T/ccd/plugins/installed_plugins.json"
+cp "$T/known.json" "$T/ccd/plugins/known_marketplaces.json"
+printf '{"version":2,"plugins":{}}\n' > "$CRP"
+expect "with CLAUDE_CONFIG_DIR set, status reads the install record in that folder" "plugin: llm-wiki@mk is installed as 1.0.0, and its marketplace has 1.1.0." env CLAUDE_CONFIG_DIR="$T/ccd" "$W" status
+expect "and setup --list says Cursor runs that plugin" "cursor              runs the Claude Code plugin" env CLAUDE_CONFIG_DIR="$T/ccd" "$W" setup --list
+lacks "without it, the one under ~/.claude, which has no llm-wiki, is read" "llm-wiki@mk is installed" "$W" status
+rm -rf "$HOME/.cursor" "$HOME/.claude/plugins/installed_plugins.json" "$HOME/.claude/plugins/known_marketplaces.json" "$T/mkt" "$T/ccd" "$T/known.json"
+unset CRP
 fi
 
 if section "Setup writes carefully"; then
@@ -7246,6 +7299,9 @@ EOF
 expect "add saves a note" "feedback: saved" "$W" feedback add bug "sync without a name only says name a wiki" --agent "Smoke, test model" --file "$T/fb.md"
 n="$(ls "$FB" | head -n 1)"; n="${n%.md}"
 check "the note records its kind, agent, version and system" bash -c "grep -q '^Kind: bug' '$FB/$n.md' && grep -q '^Agent: Smoke, test model' '$FB/$n.md' && grep -q '^Handbook: v' '$FB/$n.md' && grep -q '^System: ' '$FB/$n.md'"
+# llm-wiki's version is the release in .claude-plugin/plugin.json, and the commit when there is one.
+FBV="$(sed -n 's/^  "version": *"\([0-9.]*\)",*$/\1/p' "$REPO/.claude-plugin/plugin.json")"
+check "the note's llm-wiki line names the release, from plugin.json" bash -c "[ -n '$FBV' ] && grep -qE '^llm-wiki: $FBV( \([0-9a-f]+\))?\$' '$FB/$n.md'"
 expect "the same summary again counts as seen again" "seen again" bash -c "printf 'more\n' | '$W' feedback add bug 'Sync without a name only says name a wiki' --agent other"
 check "in one note, seen twice" bash -c "[ \$(ls '$FB' | wc -l) -eq 1 ] && grep -q '^Seen: 2' '$FB/$n.md'"
 expect "feedback lists it" "seen 2   sync without a name only says name a wiki" "$W" feedback
@@ -9531,6 +9587,74 @@ printf '{"version":2,"plugins":{"llm-wiki@mk":[{"scope":"user","installPath":"%s
 printf '#!/bin/sh\nexit 0\n' > "$T/bin/claude" && chmod +x "$T/bin/claude"
 out="$(PATH="$T/bin:$PATH" "$T/upd-clone/wiki.sh" update </dev/null 2>&1)"
 case "$out" in *"updated the installed plugin's copy (llm-wiki@mk)"*"Quit and reopen the Claude app and Cursor"*) ok "update in a clone refreshes the plugin's copy and says to restart Claude and Cursor" ;; *) bad "update in a clone refreshes the plugin's copy and says to restart Claude and Cursor" "$out" ;; esac
+# The marketplace's name comes from the record: one that starts with a dash would be read by
+# claude as an option, so it isn't given to it.
+printf '{"version":2,"plugins":{"llm-wiki@--help":[{"scope":"user","installPath":"%s"}]}}\n' "$T/upd-clone" > "$HOME/.claude/plugins/installed_plugins.json"
+printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s"\nexit 0\n' "$T/upd-claude.log" > "$T/bin/claude" && chmod +x "$T/bin/claude"
+: > "$T/upd-claude.log"
+PATH="$T/bin:$PATH" "$T/upd-clone/wiki.sh" update </dev/null >/dev/null 2>&1
+check "a marketplace name from the record that starts with a dash is never given to claude" test ! -s "$T/upd-claude.log"
+rm -rf "$HOME/.cursor" "$HOME/.claude/plugins/installed_plugins.json" "$T/bin/claude" "$T/upd-claude.log"
+# update says which version it left and which it reached. In a clone, from the manifest before
+# and after the pull, and only when they differ: new commits under the same version are no news.
+UVW="$(sed -n 's/^  "version": *"\([^"]*\)",*$/\1/p' "$U/.claude-plugin/plugin.json")"
+sed "s/^  \"version\": .*/  \"version\": \"9.9.9\",/" "$U/.claude-plugin/plugin.json" > "$U/pj" && mv "$U/pj" "$U/.claude-plugin/plugin.json"
+git -C "$U" commit -qam v3
+out="$("$T/upd-clone/wiki.sh" update </dev/null 2>&1)"
+case "$out" in *"pulled"*"updated llm-wiki from $UVW to 9.9.9"*"NEW VERSION RAN"*) ok "update in a clone says which version it left and which it reached" ;; *) bad "update in a clone says which version it left and which it reached" "$out" ;; esac
+printf 'more\n' >> "$U/README.md"; git -C "$U" commit -qam v4
+out="$("$T/upd-clone/wiki.sh" update </dev/null 2>&1)"
+case "$out" in *"pulled"*"NEW VERSION RAN"*) ok "a pull under the same version still hands over" ;; *) bad "a pull under the same version still hands over" "$out" ;; esac
+case "$out" in *"updated llm-wiki"*|*"is already on"*) bad "and says nothing of a version" "$out" ;; *) ok "and says nothing of a version" ;; esac
+# From the plugin: Claude Code's install record, read before and after. A fake claude moves the
+# record as an update would; the version installed after it is a stand-in that says it ran.
+UV="$T/upd-ver"
+UVP="$HOME/.claude/plugins/cache/mk/llm-wiki/1.0.0"
+mkdir -p "$UV/bin" "$UV/next" "$UV/cc/plugins"
+copy_repo "$UVP"
+printf '#!/bin/sh\necho "NEXT RAN $*"\n' > "$UV/next/wiki.sh"; chmod +x "$UV/next/wiki.sh"
+cat > "$UV/bin/claude" <<'EOF'
+#!/bin/sh
+printf '%s\n' "$*" >> "$UV_LOG"
+case "$*" in
+  "plugin update "*) [ -z "$UV_TO" ] || printf '{"version":2,"plugins":{"llm-wiki@mk":[{"scope":"user","installPath":"%s","version":"%s","gitCommitSha":"b2"}]}}\n' "$UV_NEXT" "$UV_TO" > "$UV_RECORD" ;;
+esac
+exit 0
+EOF
+chmod +x "$UV/bin/claude"
+UVR="$HOME/.claude/plugins/installed_plugins.json"
+# uvrec <file> <version as JSON>: a record of llm-wiki@mk at the stand-in, with that version.
+uvrec() { printf '{"version":2,"plugins":{"llm-wiki@mk":[{"scope":"user","installPath":"%s",%s"gitCommitSha":"a1"}]}}\n' "$UV/next" "${2:+\"version\":$2,}" > "$1"; }
+# uvrun <version the update reaches> <record the fake writes> [VAR=value...]: wiki update from
+# the plugin's copy.
+uvrun() { local to="$1" rec="$2"; shift 2; env -u CLAUDE_CONFIG_DIR UV_LOG="$UV/log" UV_TO="$to" UV_NEXT="$UV/next" UV_RECORD="$rec" PATH="$UV/bin:$PATH" "$@" "$UVP/wiki.sh" update </dev/null 2>&1; }
+uvrec "$UVR" '"1.0.0"'
+out="$(uvrun 1.1.0 "$UVR")"
+case "$out" in *"updated llm-wiki from 1.0.0 to 1.1.0"*"NEXT RAN update --wikis-only"*) ok "update from the plugin says which version it left and which it reached" ;; *) bad "update from the plugin says which version it left and which it reached" "$out" ;; esac
+check "it asked claude to refresh the marketplace, then to update the plugin" bash -c "[ \"\$(cat '$UV/log')\" = \"\$(printf 'plugin marketplace update mk\nplugin update llm-wiki@mk')\" ]"
+uvrec "$UVR" '"1.1.0"'
+expect "with nothing newer, it says the version it is already on" "llm-wiki is already on 1.1.0" uvrun "" "$UVR"
+uvrec "$UVR" '"1.1.0"'
+expect "going back, as a release taken back moves it, is said the same way" "updated llm-wiki from 1.1.0 to 1.0.0" uvrun 1.0.0 "$UVR"
+uvrec "$UVR" ""
+out="$(uvrun 1.1.0 "$UVR")"
+case "$out" in *"NEXT RAN"*) case "$out" in *"llm-wiki from"*|*"already on"*) bad "a record with no version before says nothing extra" "$out" ;; *) ok "a record with no version before says nothing extra" ;; esac ;; *) bad "a record with no version before says nothing extra" "$out" ;; esac
+printf '{"plugins": ' > "$UVR"
+out="$(uvrun 1.1.0 "$UVR")"
+case "$out" in *"NEXT RAN"*) case "$out" in *"llm-wiki from"*|*"already on"*|*Traceback*|*Error*) bad "a record it can't read before says nothing extra, and no error" "$out" ;; *) ok "a record it can't read before says nothing extra, and no error" ;; esac ;; *) bad "a record it can't read before says nothing extra, and no error" "$out" ;; esac
+uvrec "$UVR" '"1.0.0"'
+out="$(uvrun '1.1.0\u001b[2J; rm' "$UVR")"
+case "$out" in *"NEXT RAN"*) case "$out" in *"llm-wiki from"*|*"2J"*) bad "a version that isn't a plain word is never printed" "$out" ;; *) ok "a version that isn't a plain word is never printed" ;; esac ;; *) bad "a version that isn't a plain word is never printed" "$out" ;; esac
+# Claude Code's settings in another folder: the record there is the one read.
+uvrec "$UVR" '"0.0.1"'
+uvrec "$UV/cc/plugins/installed_plugins.json" '"1.0.0"'
+expect "with CLAUDE_CONFIG_DIR set, the record in that folder is read" "updated llm-wiki from 1.0.0 to 1.2.0" uvrun 1.2.0 "$UV/cc/plugins/installed_plugins.json" CLAUDE_CONFIG_DIR="$UV/cc"
+printf '{"version":2,"plugins":{"llm-wiki@mk":[{"scope":"user","installPath":"%s","version":"0.0.1"}]}}\n' "$UV/nowhere" > "$UVR"
+uvrec "$UV/cc/plugins/installed_plugins.json" '"1.0.0"'
+expect "and the copy it hands over to is the one that record names" "NEXT RAN update --wikis-only" uvrun 1.3.0 "$UV/cc/plugins/installed_plugins.json" CLAUDE_CONFIG_DIR="$UV/cc"
+rm -rf "$UV" "$HOME/.claude/plugins/cache/mk" "$UVR"
+unset UV UVP UVR UVW
+unset -f uvrec uvrun
 rm -rf "$HOME/.cursor" "$HOME/.claude/plugins/installed_plugins.json" "$T/bin/claude"
 # From the plugin, a marketplace refresh that fails on port 22 (a work network that blocks it,
 # or a git rewrite rule that sent an HTTPS address over SSH) says what to do, and still shows
@@ -22072,6 +22196,279 @@ EOF
 check "CI's shellcheck line names every shell file in the repository" bash -c "[ '$SCSEEN' -gt 100 ] || { echo 'git listed $SCSEEN files'; exit 1; }; [ -z '$SCMISS' ] || { echo 'not on it:$SCMISS'; exit 1; }"
 check "and every file it names is there" bash -c "for f in $SCLINE; do [ -f '$REPO/'\"\$f\" ] || { echo \"\$f isn't there\"; exit 1; }; done"
 check "lint is never skipped: it waits for nothing and has no condition" bash -c "! sed -n '/^  lint:/,/^  go:/p' '$CIY' | grep -q 'needs:\|^    if:'"
+fi
+
+if section "Releases"; then
+# scripts/release.sh: llm-wiki's version in .claude-plugin/plugin.json, and whether a commit may
+# be released, with its notes from NEWS.md. Made-up repositories with no remote, so main is the
+# branch main. Run with the bash on the PATH, which is Apple's 3.2 in CI's macOS jobs.
+RL="$T/releases"; mkdir -p "$RL"
+rlg() { git -C "$RLD" -c user.name=t -c user.email=t@example.com -c commit.gpgsign=false -c tag.gpgsign=false "$@"; }
+# rlnew <name>: a new repository on main. rlset <version> [<heading>...]: plugin.json at that
+# version, and NEWS.md with an entry for each heading, newest first, after a preamble.
+rlnew() { RLD="$RL/$1"; mkdir -p "$RLD"; git -C "$RLD" init -q; git -C "$RLD" symbolic-ref HEAD refs/heads/main; }
+rlset() {
+  local v="$1" h
+  shift
+  mkdir -p "$RLD/.claude-plugin"
+  printf '{\n  "name": "llm-wiki",\n  "version": "%s",\n  "description": "x"\n}\n' "$v" > "$RLD/.claude-plugin/plugin.json"
+  { printf '# News\n\nWhat this file is: not an entry.\n'; for h in "$@"; do printf '\n## %s\n\n- A line for %s.\n' "$h" "${h#*: }"; done; } > "$RLD/NEWS.md"
+}
+rlcommit() { rlg add -A; rlg commit -q -m "$1"; }
+# rel <args>: the script in the repository, its notes in $RL/out, what it said in $RL/err.
+rel() { (cd "$RLD" && bash "$REPO/scripts/release.sh" "$@" >"$RL/out" 2>"$RL/err"); }
+# relis <exit code> <text in what it said> <name> <args>...
+relis() {
+  local want="$1" text="$2" name="$3" code
+  shift 3
+  rel "$@"; code=$?
+  if [ "$code" = "$want" ] && cat "$RL/out" "$RL/err" | grep -qF -- "$text"; then ok "$name"; else bad "$name" "exit $code: $(cat "$RL/err")"; fi
+}
+rlnew good
+rlset 0.9.0 "2026-01-01: First"
+rlcommit "before versions"
+rlset 1.0.0 "2026-01-02: Second" '2026-01-01: First'
+rlcommit "release 1.0.0"
+relis 0 "v1.0.0 at $(rlg rev-parse --short HEAD) may be released" "a first release on main, with a new version and NEWS.md entries, may be made" check
+check "its notes are every entry, with no preamble" bash -c "grep -qx '## 2026-01-02: Second' '$RL/out' && grep -qx '## 2026-01-01: First' '$RL/out' && ! grep -q 'not an entry' '$RL/out'"
+check "the notes start at the first entry and end with no blank line" bash -c "[ \"\$(sed -n 1p '$RL/out')\" = '## 2026-01-02: Second' ] && [ -n \"\$(tail -n 1 '$RL/out')\" ] && [ \"\$(grep -c '^\$' '$RL/out')\" = 3 ]"
+rlg tag v1.0.0
+relis 0 "may be released" "the release workflow's run, with the tag that was pushed, passes" check --tag v1.0.0
+relis 1 "v1.0.0 is already a release" "a version that has a tag is never released again" check
+relis 0 "version 1.0.0, newest release v1.0.0" "lint passes with main at the last release's version" lint
+# main ahead of the last release with the same version: lint doesn't ask for a new one.
+rlset 1.0.0 "2026-01-03: Third" "2026-01-02: Second" "2026-01-01: First"
+rlcommit "more work"
+relis 0 "version 1.0.0" "lint passes with main ahead of the last release, under the same version" lint
+relis 1 "v1.0.0 is already a release" "check refuses it" check
+case "$(cat "$RL/err")" in *"already said 1.0.0 before"*"installed $(rlg rev-parse --short v1.0.0) as 1.0.0"*"Do: tag $(rlg rev-parse --short v1.0.0), the commit that set 1.0.0"*) ok "and says which commit set the version, which people who follow main have" ;; *) bad "and says which commit set the version, which people who follow main have" "$(cat "$RL/err")" ;; esac
+# The second release: notes since v1.0.0 only.
+rlset 1.1.0 "2026-01-04: Fourth" "2026-01-03: Third" "2026-01-02: Second" "2026-01-01: First"
+rlcommit "release 1.1.0"
+relis 0 "after v1.0.0" "a second release may be made, after the first" check
+check "its notes are the entries since v1.0.0, and none from before" bash -c "grep -qx '## 2026-01-04: Fourth' '$RL/out' && grep -qx '## 2026-01-03: Third' '$RL/out' && ! grep -q 'Second\|First' '$RL/out'"
+rlg tag v1.1.0
+# The tag names another version than plugin.json does.
+rlg tag v2.0.0
+relis 1 "the tag is v2.0.0, but .claude-plugin/plugin.json at $(rlg rev-parse --short HEAD) says 1.1.0" "a tag that names another version than plugin.json is refused" check --tag v2.0.0
+check "and nothing is printed as notes" test ! -s "$RL/out"
+rlg tag -d v2.0.0 >/dev/null
+# A version lower than a release, and one no higher.
+rlset 1.0.5 "2026-01-05: Fifth" "2026-01-04: Fourth"
+rlcommit "lower"
+relis 1 "1.0.5 isn't above the newest release tag, v1.1.0" "a version below the newest release is refused" check
+relis 1 "lower than the newest release tag, v1.1.0" "and lint fails on it" lint
+# No NEWS.md entry since the last release.
+rlset 1.2.0 "2026-01-04: Fourth" "2026-01-03: Third"
+rlcommit "no news"
+relis 1 "NEWS.md at $(rlg rev-parse --short HEAD) has no entry since v1.1.0" "a release with no NEWS.md entry since the last one is refused" check
+# Not on main: a branch's commit, and the branch commit a merge brought in.
+rlset 1.2.0 "2026-01-06: Sixth" "2026-01-04: Fourth"
+rlcommit "news for 1.2.0"
+relis 1 "already said 1.2.0 before $(rlg rev-parse --short HEAD). People who follow main installed $(rlg rev-parse --short HEAD~1) as 1.2.0" "a commit after the one that set its version is refused, and the one that set it is named" check
+rlg checkout -q -b topic
+rlset 1.3.0 "2026-01-07: Seventh" "2026-01-06: Sixth"
+rlcommit "on a branch"
+RLB="$(rlg rev-parse HEAD)"
+relis 1 "$(rlg rev-parse --short HEAD) isn't on main's own line" "a commit that isn't on main is refused" check
+rlg checkout -q main
+rlg merge -q --no-ff --no-edit topic
+rlg tag v1.3.0 "$RLB"
+relis 1 "isn't on main's own line" "a branch's commit that a merge took into main is refused: people who follow main installed the merge" check --tag v1.3.0
+rlg tag -d v1.3.0 >/dev/null
+relis 0 "v1.3.0 at $(rlg rev-parse --short HEAD) may be released" "the merge into main may be released" check
+check "its notes are since v1.1.0, the release before it" bash -c "grep -qx '## 2026-01-07: Seventh' '$RL/out' && grep -qx '## 2026-01-06: Sixth' '$RL/out' && ! grep -q 'Fourth' '$RL/out'"
+# What isn't MAJOR.MINOR.PATCH.
+for v in 1.2 01.2.3 v1.2.3 1.2.3-rc1 1.2.3.4; do
+  rlset "$v" "2026-01-08: Eighth"
+  relis 1 "isn't MAJOR.MINOR.PATCH" "lint refuses the version \"$v\"" lint
+done
+printf '{"name": "llm-wiki", "version": "9.0.0"}\n' > "$RLD/.claude-plugin/plugin.json"
+relis 1 'has no "version" line' "a version that isn't on a line of its own, where wiki.sh reads it, is refused" lint
+printf '{\n  "name": "llm-wiki",\n  "version": "9.0.0",\n  "version": "9.1.0"\n}\n' > "$RLD/.claude-plugin/plugin.json"
+if command -v python3 >/dev/null 2>&1; then
+  relis 1 'line says 9.0.0, but as JSON its version is "9.1.0"' "a line that JSON reads another way is refused" lint
+else
+  skipped "a version line that JSON reads another way (python3 isn't installed)"
+fi
+rlg checkout -q -- .claude-plugin/plugin.json NEWS.md
+# A heading with a backslash in the last release's NEWS.md is that release's, not new.
+rlnew slash
+rlset 2.0.0 '2026-02-01: A path, C:\new\table'
+rlcommit "release 2.0.0"; rlg tag v2.0.0
+rlset 2.1.0 "2026-02-02: Next" '2026-02-01: A path, C:\new\table'
+rlcommit "release 2.1.0"
+rel check
+check "a heading with backslashes, from the release before, is left out of the notes" bash -c "grep -qx '## 2026-02-02: Next' '$RL/out' && ! grep -q 'table' '$RL/out'"
+# NEWS.md longer than one environment variable may hold on Linux (128 KiB), and than all of them
+# together on macOS (1 MiB): the headings of the last release's go through a file.
+rlnew big
+awk 'BEGIN { print "# News"; for (i = 10000; i >= 1; i--) printf "\n## 2025-01-01: Entry %d of a long history\n\n- What entry %d changed, in a line long enough to make the file grow quickly.\n", i, i }' > "$RL/big-news"
+rlset 3.0.0
+cp "$RL/big-news" "$RLD/NEWS.md"
+rlcommit "release 3.0.0"; rlg tag v3.0.0
+rlset 3.1.0
+{ printf '# News\n\n## 2026-03-01: After the long history\n\n- New.\n'; sed 1d "$RL/big-news"; } > "$RLD/NEWS.md"
+rlcommit "release 3.1.0"
+check "a NEWS.md of over 1 MB is read" test "$(wc -c < "$RLD/NEWS.md" | tr -d ' ')" -gt 1100000
+relis 0 "after v3.0.0" "with a NEWS.md that large, the release may be made" check
+check "and its notes are the one entry since the last release" test "$(cat "$RL/out")" = "$(printf '## 2026-03-01: After the long history\n\n- New.')"
+# A shallow clone: neither mode passes on history that isn't there.
+git clone -q --depth 1 "file://$RL/good" "$RL/shallow" 2>/dev/null
+out="$(cd "$RL/shallow" && bash "$REPO/scripts/release.sh" lint 2>&1)"; code=$?
+[ "$code" = 1 ] && case "$out" in *"shallow clone"*"git fetch --unshallow --tags"*) true ;; *) false ;; esac && ok "lint refuses a shallow clone, and says to fetch the whole history" || bad "lint refuses a shallow clone, and says to fetch the whole history" "exit $code: $out"
+out="$(cd "$RL/shallow" && bash "$REPO/scripts/release.sh" check 2>&1)"; code=$?
+[ "$code" = 1 ] && case "$out" in *"shallow clone"*) true ;; *) false ;; esac && ok "and so does check" || bad "and so does check" "exit $code: $out"
+# A release that failed: its tag is there, and stable never reached it. The next release's notes
+# start from the last one stable holds, and its number still can't be used again.
+rlnew failed
+rlset 1.0.0 "2026-04-01: One"
+rlcommit "release 1.0.0"; rlg tag v1.0.0
+rlg update-ref refs/remotes/origin/stable v1.0.0
+rlset 1.1.0 "2026-04-02: Feature X" "2026-04-01: One"
+rlcommit "release 1.1.0, which failed"; rlg tag v1.1.0
+rlset 1.1.1 "2026-04-03: The fix" "2026-04-02: Feature X" "2026-04-01: One"
+rlcommit "release 1.1.1"
+relis 0 "after v1.0.0" "after a release that failed, the previous release is the last one stable has" check
+check "and the notes keep what the failed one would have said" bash -c "grep -qx '## 2026-04-03: The fix' '$RL/out' && grep -qx '## 2026-04-02: Feature X' '$RL/out' && ! grep -q 'One' '$RL/out'"
+relis 0 "after v1.0.0" "stable can be named" check --stable refs/remotes/origin/stable
+relis 1 "there is no refs/heads/nothing here" "a stable that isn't there, named, is refused" check --stable refs/heads/nothing
+rlg update-ref -d refs/remotes/origin/stable
+relis 0 "after v1.1.0" "with no stable, the previous release is the newest tag below" check
+rlg tag v9.0.0
+relis 1 "if v9.0.0 was tagged by mistake, delete it (git push origin :refs/tags/v9.0.0" "lint names a stray tag above the version, and says deleting a mistaken one is the fix" lint
+relis 1 "never used twice, even one whose release failed" "check says a number is never used again" check
+rlg tag -d v9.0.0 >/dev/null
+# A version set, taken back and set again: people who follow main may have the first one.
+rlnew again
+rlset 0.9.0 "2026-05-01: Start"
+rlcommit "start"
+rlset 1.0.0 "2026-05-02: First try" "2026-05-01: Start"
+rlcommit "set 1.0.0"; RLA="$(rlg rev-parse --short HEAD)"
+rlset 0.9.0 "2026-05-03: Taken back" "2026-05-02: First try" "2026-05-01: Start"
+rlcommit "take it back"
+rlset 1.0.0 "2026-05-04: Second try" "2026-05-03: Taken back" "2026-05-02: First try" "2026-05-01: Start"
+rlcommit "set 1.0.0 again"
+relis 1 "an earlier commit of main, $RLA, already set 1.0.0" "a version an earlier commit of main had, before it was taken back, is refused, naming that commit" check
+# The ways it is called wrongly, or somewhere else.
+relis 2 "usage: scripts/release.sh" "an unknown mode is a usage error" ship
+relis 2 "usage: scripts/release.sh" "so is --tag with nothing after it" check --tag
+relis 1 "there is no tag v9.9.9 here" "a tag that isn't here is refused, with what to do" check --tag v9.9.9
+mkdir -p "$RL/nogit"
+out="$(cd "$RL/nogit" && GIT_CEILING_DIRECTORIES="$RL" bash "$REPO/scripts/release.sh" lint 2>&1)"; code=$?
+[ "$code" = 1 ] && case "$out" in *"isn't a git checkout"*) true ;; *) false ;; esac && ok "outside a checkout it says so" || bad "outside a checkout it says so" "exit $code: $out"
+if [ "$(git -C "$REPO" rev-parse --is-shallow-repository 2>/dev/null)" = true ]; then
+  # CI's smoke jobs check out one commit. Its lint job fetches the whole history.
+  expect "this checkout is shallow, and lint says so rather than passing" "shallow clone" bash -c "cd '$REPO' && bash scripts/release.sh lint"
+elif git -C "$REPO" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  check "this checkout's version passes the lint CI runs" bash -c "cd '$REPO' && bash scripts/release.sh lint"
+else
+  skipped "this checkout's version against its tags (not a git checkout)"
+fi
+# The workflow can't run here. What it is made of can be read.
+RLY="$REPO/.github/workflows/release.yml"
+CIY="$REPO/.github/workflows/ci.yml"
+check "the release workflow runs on a pushed tag v*, and nothing else" bash -c "[ \"\$(grep -A3 '^on:' '$RLY')\" = \"\$(printf 'on:\n  push:\n    tags: [%sv*%s]\n' \"'\" \"'\")\" ]"
+check "its token may do nothing unless a job says so" grep -qx 'permissions: {}' "$RLY"
+check "every job says what its token may do" bash -c "[ \"\$(grep -c '^    permissions:' '$RLY')\" = \"\$(sed -n '/^jobs:/,\$p' '$RLY' | grep -c '^  [a-z][a-z-]*:\$')\" ]"
+check "only publish may write, and it needs every other job" bash -c "[ \"\$(grep -c 'contents: write' '$RLY')\" = 1 ] && sed -n '/^  publish:/,\$p' '$RLY' | grep -q 'contents: write' && sed -n '/^  publish:/,\$p' '$RLY' | grep -qx '    needs: \[check, go, helper, smoke\]'"
+check "publish checks out none of the repository's code" bash -c "! sed -n '/^  publish:/,\$p' '$RLY' | grep -q 'actions/checkout'"
+check "the tag is checked by the script, given through the environment" bash -c "grep -q 'run: scripts/release.sh check --tag \"\$TAG\" ' '$RLY' && grep -q 'TAG: \${{ github.ref_name }}' '$RLY'"
+check "stable moves only forward: force is off and never on" bash -c "grep -q -- '-F force=false' '$RLY' && ! grep -q -e 'force=true' -e '--force' -e 'push -f' -e '+refs/heads/stable' '$RLY'"
+check "the release is published before stable moves" bash -c "a=\$(grep -n 'name: Publish the release, or check' '$RLY' | cut -d: -f1); b=\$(grep -n 'name: Move stable' '$RLY' | cut -d: -f1); [ -n \"\$a\" ] && [ -n \"\$b\" ] && [ \"\$a\" -lt \"\$b\" ]"
+check "it uses no action ci.yml doesn't, pinned the same" bash -c "[ -z \"\$(comm -23 <(grep -o 'uses: [^ ]*' '$RLY' | sort -u) <(grep -o 'uses: [^ ]*' '$CIY' | sort -u))\" ]"
+check "it validates the plugin with the Claude Code ci.yml pins" bash -c "[ \"\$(grep -o 'claude-code@[0-9.]*' '$RLY')\" = \"\$(grep -o 'claude-code@[0-9.]*' '$CIY')\" ]"
+check "its smoke parts are ci.yml's" bash -c "[ \"\$(sed -n '/^  smoke:/,/^  [a-z]/p' '$RLY' | grep -A3 '^      matrix:')\" = \"\$(sed -n '/^  smoke:/,/^  [a-z]/p' '$CIY' | grep -A3 '^      matrix:')\" ]"
+check "it uses no secret but the built-in token" bash -c "! grep -q 'secrets\.' '$RLY'"
+# Inside a run: block only the runner's and the matrix's values are pasted in: anything from the
+# tag, a commit or another job goes through env, so it can't become shell code.
+rl_pasted() {
+  awk '
+    { match($0, /^ */); ind = RLENGTH }
+    inrun && $0 !~ /^ *$/ && ind <= col { inrun = 0 }
+    inrun { print FILENAME ":" FNR ": " $0; next }
+    /^ *(- )?run: *[|>]-?$/ { col = index($0, "run:") - 1; inrun = 1; next }
+    /^ *(- )?run: / { print FILENAME ":" FNR ": " $0 }
+  ' "$@" | sed -E 's/\$\{\{ *(runner|matrix)\.[a-z]+ *\}\}//g' | grep -F '${{' || true
+}
+check "no run: line of either workflow pastes in a value other than the runner's or the matrix's" bash -c "[ -z \"\$1\" ] || { printf '%s\n' \"\$1\"; exit 1; }" _ "$(rl_pasted "$RLY" "$CIY")"
+check "the check sees a line that would paste the tag in" bash -c "[ -n \"\$1\" ]" _ "$(printf 'jobs:\n  x:\n    steps:\n      - run: |\n          echo ok\n          git tag \${{ github.ref_name }}\n' > "$RL/bad.yml"; rl_pasted "$RL/bad.yml")"
+# The steps that guard the tag and the release, run with a fake gh: each step's run: block, as
+# the runner would get it.
+rl_step() {
+  awk -v want="$2" '
+    { match($0, /^ */); ind = RLENGTH }
+    inrun && $0 !~ /^ *$/ && ind <= col { exit }
+    inrun { if (!cut && $0 !~ /^ *$/) cut = ind; print substr($0, cut + 1); next }
+    index($0, "- name: ") && substr($0, index($0, "- name: ") + 8) == want { found = 1; next }
+    found && /^ *run: *\|$/ { col = index($0, "run:") - 1; inrun = 1 }
+  ' "$1"
+}
+mkdir -p "$RL/bin"
+cat > "$RL/bin/gh" <<'EOF'
+#!/usr/bin/env bash
+# A fake gh: answers from RLGH_* and logs every call.
+printf '%s\n' "$*" >> "$RLGH_LOG"
+case "$1 $2" in
+  "api repos/o/r/git/ref/tags/"*) [ -n "${RLGH_TAG:-}" ] || { echo '{"message":"Not Found"}' >&2; exit 1; }; printf '%s\n' "$RLGH_TAG" ;;
+  "api repos/o/r/git/tags/t1") printf 'tag\tt2\n' ;;
+  "api repos/o/r/git/tags/t2") printf 'commit\t%s\n' "$RLGH_SHA" ;;
+  "api repos/o/r/git/ref/heads/stable") [ -n "${RLGH_STABLE:-}" ] || exit 1; printf '%s\n' "$RLGH_STABLE" ;;
+  "api -X") exit 0 ;;
+  "release view") [ -n "${RLGH_RELEASE:-}" ] || exit 1; printf '%s\n' "$RLGH_RELEASE" ;;
+  "release create") exit 0 ;;
+  *) exit 1 ;;
+esac
+EOF
+chmod +x "$RL/bin/gh"
+rl_gh() { # <step name> <expected exit> <test name> [VAR=value...]
+  local step="$1" want="$2" name="$3" got
+  shift 3
+  rl_step "$RLY" "$step" > "$RL/step.sh"
+  : > "$RL/gh.log"
+  if [ ! -s "$RL/step.sh" ]; then bad "$name" "no step named $step"; return; fi
+  env PATH="$RL/bin:$PATH" RLGH_LOG="$RL/gh.log" GH_REPO=o/r TAG=v1.0.0 SHA=abc RLGH_SHA=abc "$@" bash -e "$RL/step.sh" > "$RL/out" 2>&1
+  got=$?
+  if [ "$got" = "$want" ]; then ok "$name"; else bad "$name" "exit $got, not $want: $(cat "$RL/out")"; fi
+}
+RLTAB="$(printf '\t')"
+RLS="The tag still names the commit that was tested"
+rl_gh "$RLS" 0 "publish goes on when the tag names the commit that was tested" "RLGH_TAG=refs/tags/v1.0.0${RLTAB}commit${RLTAB}abc"
+rl_gh "$RLS" 0 "it follows an annotated tag, and a tag of a tag, to the commit" "RLGH_TAG=refs/tags/v1.0.0${RLTAB}tag${RLTAB}t1"
+rl_gh "$RLS" 1 "it stops when the tag was moved to another commit" "RLGH_TAG=refs/tags/v1.0.0${RLTAB}commit${RLTAB}def"
+check "and says so, naming both commits" grep -q 'v1.0.0 names def (commit) now, not abc' "$RL/out"
+rl_gh "$RLS" 1 "it stops when an annotated tag now leads to another commit" "RLGH_TAG=refs/tags/v1.0.0${RLTAB}tag${RLTAB}t1" RLGH_SHA=def
+rl_gh "$RLS" 1 "it stops when the tag is gone"
+rl_gh "$RLS" 1 "it stops on a ref that isn't exactly the tag's" "RLGH_TAG=refs/tags/v1.0.0-x${RLTAB}commit${RLTAB}abc"
+check "the tag is checked before anything is published" bash -c "a=\$(grep -n 'name: $RLS' '$RLY' | cut -d: -f1); b=\$(grep -n 'name: Publish the release, or check' '$RLY' | cut -d: -f1); h=\$(grep -n 'name: Publish the helper release' '$RLY' | cut -d: -f1); [ -n \"\$a\" ] && [ \"\$a\" -lt \"\$b\" ] && [ \"\$a\" -lt \"\$h\" ]"
+RLS="Publish the release, or check the one already published"
+rl_gh "$RLS" 0 "a release not made yet is made" 
+check "with the notes from check" grep -q '^release create v1.0.0 --verify-tag --latest .*--notes-file notes/notes.md' "$RL/gh.log"
+rl_gh "$RLS" 0 "run again, a release already published is kept, and the job goes on to stable" "RLGH_RELEASE=v1.0.0${RLTAB}false"
+check "and isn't made a second time" bash -c "! grep -q '^release create' '$RL/gh.log'"
+rl_gh "$RLS" 1 "a draft of the release is not taken for it" "RLGH_RELEASE=v1.0.0${RLTAB}true"
+RLS="Move stable to the release, forward only"
+rl_gh "$RLS" 0 "stable, where it is exactly refs/heads/stable, is moved forward" RLGH_STABLE=refs/heads/stable
+check "by a PATCH with force off" grep -q '^api -X PATCH repos/o/r/git/refs/heads/stable -f sha=abc -F force=false' "$RL/gh.log"
+rl_gh "$RLS" 0 "with no stable, it is made" 
+check "by a POST of refs/heads/stable" grep -q '^api -X POST repos/o/r/git/refs -f ref=refs/heads/stable -f sha=abc' "$RL/gh.log"
+rl_gh "$RLS" 0 "an answer for another ref isn't taken for stable" RLGH_STABLE=refs/heads/stable-old
+check "so stable is made, not another branch moved" bash -c "grep -q '^api -X POST' '$RL/gh.log' && ! grep -q PATCH '$RL/gh.log'"
+# The check job: the tag, read now, must still name the commit the run was started for.
+RLS="The tag still names the commit this run was started for"
+rl_step "$RLY" "$RLS" > "$RL/step.sh"
+rlnew moved
+rlset 1.0.0 "2026-06-01: One"
+rlcommit one
+rlset 1.0.0 "2026-06-02: Two" "2026-06-01: One"
+rlcommit two
+rlg tag v1.0.0
+check "the check job goes on when the tag names the commit the run started for" bash -c "[ -s '$RL/step.sh' ] && cd '$RLD' && GITHUB_SHA=\$(git rev-parse HEAD) TAG=v1.0.0 bash -e '$RL/step.sh'"
+expect "and stops when the tag was moved after the run started" "the tag moved" bash -c "cd '$RLD' && GITHUB_SHA=\$(git rev-parse HEAD~1) TAG=v1.0.0 bash -e '$RL/step.sh'"
+check "it runs before the release check reads the tag" bash -c "a=\$(grep -n 'name: $RLS' '$RLY' | cut -d: -f1); b=\$(grep -n 'run: scripts/release.sh check --tag' '$RLY' | cut -d: -f1); [ -n \"\$a\" ] && [ \"\$a\" -lt \"\$b\" ]"
+check "CI's lint job checks the version, with the tags fetched" bash -c "sed -n '/^  lint:/,/^  go:/p' '$CIY' | grep -q 'run: scripts/release.sh lint\$' && sed -n '/^  lint:/,/^  go:/p' '$CIY' | grep -q 'fetch-depth: 0'"
+unset RL RLD RLB RLY RLA RLS RLTAB
+unset -f rlg rlnew rlset rlcommit rel relis rl_pasted rl_step rl_gh
 fi
 
 if section "Guided setup"; then

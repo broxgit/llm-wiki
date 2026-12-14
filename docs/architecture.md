@@ -23,7 +23,7 @@ The mental model has three layers:
 | Obsidian plugin | `obsidian-plugin/` | JavaScript |
 | The guided tour | `tour/` | Markdown and sample code |
 
-Merging to `main` is the release: the plugin carries no version number, so every commit on `main` reaches plugin users.
+llm-wiki has a release version, set in `.claude-plugin/plugin.json`. A release is a tag `v<version>`, which CI checks, tests and publishes before it moves the branch `stable` to it. Claude Code installs the plugin again only when that version changes, so a commit on `main` reaches people who follow `main` only when it changes the version, and people who follow `stable` only at a release.
 
 ## Repository layout
 
@@ -45,11 +45,11 @@ Two files hold most of the code: `wiki.sh` (about 18,300 lines, 742 functions) a
 | `mcp/server.py` | The Python MCP server, used where there is no compiled helper. |
 | `extensions/` | Five shipped extensions (`wiki-jira`, `wiki-confluence`, `wiki-github`, `wiki-gitlab`, `wiki-jenkins`) and two shared Python modules. |
 | `obsidian-plugin/` | An Obsidian plugin that puts llm-wiki's commands inside Obsidian. |
-| `scripts/` | Maintainer and setup scripts: helper build, gallery, handbook hashes, CI change filters, plugin migration, Microsoft Copilot setup. `scripts/demos/` holds the terminal demos: `vhs` tapes, the made-up week of work their sandbox starts from, `build.sh`, which renders them into `docs/assets/`, `record.sh`, which a person runs to record a real agent's answers into `transcripts/`, and `chat.py`, which the chat demos use to replay them. |
+| `scripts/` | Maintainer and setup scripts: helper build, gallery, handbook hashes, CI change filters, the release check (`release.sh`), plugin migration, Microsoft Copilot setup. `scripts/demos/` holds the terminal demos: `vhs` tapes, the made-up week of work their sandbox starts from, `build.sh`, which renders them into `docs/assets/`, `record.sh`, which a person runs to record a real agent's answers into `transcripts/`, and `chat.py`, which the chat demos use to replay them. |
 | `tests/` | The smoke suite, its part checker, the size budget, the UI lint, the docs drift check, a pseudo-terminal runner, the Obsidian plugin test, and the output gallery. |
 | `tour/` | The guided tour: `guide.md`, three sample wikis and a sample code repository. The Go under it is sample code, not part of the helper. |
 | `docs/` | User guides (`claude-code`, `other-agents`, `using`, `teams`, `obsidian`, `extensions`, `troubleshooting`), and for maintainers `maintaining`, `conventions`, `agent-test` and this map. `docs/assets/` holds what the guides show: the Mermaid diagrams' sources and the rendered terminal demos. |
-| `.github/workflows/ci.yml` | The one CI workflow. |
+| `.github/workflows/` | Two workflows: `ci.yml`, for every pull request and push to `main`, and `release.yml`, for a pushed release tag `v*`. |
 | `README.md`, `LICENSE` | The landing page, and the MIT licence. |
 | `AGENTS.md`, `CLAUDE.md` | Instructions for an agent working on this repo. `CLAUDE.md` only imports `AGENTS.md`. |
 | `CHANGELOG.md`, `NEWS.md`, `ROADMAP.md` | Handbook changes by version, user-visible changes outside the handbook, and what is planned or untested. |
@@ -353,7 +353,7 @@ One large smoke suite covers the shell, the hooks, the extensions and the helper
 
 | Test | What it checks | How to run |
 | --- | --- | --- |
-| `tests/smoke.sh` | 79 named sections of end-to-end checks against `wiki.sh`, the hooks, the secret scan, each extension, the MCP servers and the plugin setups. Everything runs in a temp folder with its own `HOME`, so real wikis are never touched. | `tests/smoke.sh --section "<name>"` for one section, `--list` to name them, `--part <n>` for a CI part, no option for everything. |
+| `tests/smoke.sh` | 80 named sections of end-to-end checks against `wiki.sh`, the hooks, the secret scan, each extension, the MCP servers and the plugin setups. Everything runs in a temp folder with its own `HOME`, so real wikis are never touched. | `tests/smoke.sh --section "<name>"` for one section, `--list` to name them, `--part <n>` for a CI part, no option for everything. |
 | Helper parity | Inside the smoke suite: when `go` is installed it builds the helper and compares each ported command's output with the Bash, and the two MCP servers' replies as JSON. | Runs with the sections that cover a ported command. |
 | Go unit tests | 15 test files across `cmd/llm-wiki` and `internal/`. | `go test ./cmd/... ./internal/...`, with `gofmt -l cmd internal` and `go vet ./cmd/... ./internal/...`. Name the packages: `tour/` holds sample Go. |
 | `tests/smoke-parts.sh` | That the four parts add up to the whole suite: every check runs in exactly one part. | `tests/smoke-parts.sh` |
@@ -379,25 +379,40 @@ The suite never uses the network or the machine's real services. `LLM_WIKI_*` va
 | Job | Runs on | Does |
 | --- | --- | --- |
 | `changes` | Linux | Decides whether the `go`, `helper` and smoke jobs run. `scripts/ci-changes.sh` says no only when every changed file is one nothing reads, such as the README, the roadmap and most guides in `docs/`. For a pull request whose new commit only merges `main` into the branch, where git's one conflict was `NEWS.md` and every entry was kept, `scripts/ci-news-merge.sh` says no too, once the checks on the branch's commit before it passed (read through the API, so this job's token can also read checks). When it can't tell what changed, they run. |
-| `lint` | Linux | `shellcheck` on the shell scripts its step in `ci.yml` lists by name (a new script has to be added there, and a smoke test fails until it is), `tests/docs-drift.sh`, which fails when the docs fall behind the code (so a change to the guides alone, which skips the suite, is still checked), the suite's News section, which checks `NEWS.md`'s entries (so a commit that skips the suite still has them checked), a check that the smoke matrix lists every part, and `claude plugin validate .` with a pinned Claude Code version. Always runs. |
+| `lint` | Linux | `shellcheck` on the shell scripts its step in `ci.yml` lists by name (a new script has to be added there, and a smoke test fails until it is), `tests/docs-drift.sh`, which fails when the docs fall behind the code (so a change to the guides alone, which skips the suite, is still checked), the suite's News section, which checks `NEWS.md`'s entries (so a commit that skips the suite still has them checked), a check that the smoke matrix lists every part, `scripts/release.sh lint` (the version in `plugin.json` is MAJOR.MINOR.PATCH and not below the newest release tag; it needn't change, and the job fetches the whole history for the tags), and `claude plugin validate .` with a pinned Claude Code version. Always runs. |
 | `go` | Linux | `gofmt`, `go vet`, `go test` on the helper's packages, with the compiler `helper.lock` names. |
 | `helper` | Linux | Builds every platform with the compiler `helper.lock` names and fails unless the bytes match the lock. It publishes nothing. |
 | `release` | Linux | Once `lint`, `go`, `helper` and every smoke part have passed, publishes what `helper` built as the release `helper-<source hash>`, if it is not there yet. The one job whose token can write, and it checks out and runs none of the change's code. |
 | `smoke part 1..4` | Linux and macOS | Eight jobs. macOS uses Apple's bash 3.2 and a terminal's locale. Both install a pinned gitleaks, the lock's Go compiler and Node 20. A check the suite skips is also a warning on the run. |
 | `smoke (ubuntu-latest)`, `smoke (macos-latest)` | Linux | The two checks branch protection requires, standing for the whole workflow: they need every other job. Each passes when `changes` and `lint` passed, `go`, `helper` and every part passed or no suite was needed, and `release` passed or had nothing to do. A job that failed or was cancelled fails them. |
 
-Every job's token can only read, except `release`'s, which can write, and `changes`'s, which can read checks too. Every job that uses Go installs the compiler `helper.lock` names, read from that one line. The `release` job publishes from the pull request, before the merge but only after every test has passed on its commit, as a prerelease, so the release is there by the time a merged `wiki.sh` names it. A pull request from a fork can't publish: push its branch to this repository and open the pull request from that, or run the workflow by hand on the branch.
+Every job's token can only read, except `release`'s, which can write, and `changes`'s, which can read checks too. Every job that uses Go installs the compiler `helper.lock` names, read from that one line. The `release` job publishes from the pull request, before the merge but only after every test has passed on its commit, as a prerelease, so the release is there by the time a merged `wiki.sh` names it. A pull request from a fork can't publish: push its branch to this repository and open the pull request from that, or run the workflow by hand on the branch. That job publishes the helper, at every merge as before; the release of llm-wiki itself is the next workflow's.
+
+### The release workflow
+
+`.github/workflows/release.yml` runs when a tag `v*` is pushed, and on nothing else. Its token may do nothing by default: each job names what it may do, and only `publish` may write.
+
+| Job | Runs on | Does |
+| --- | --- | --- |
+| `check` | Linux | First, that the tag still names the commit the run was started for. Then `scripts/release.sh check --tag <tag>`, which refuses a shallow clone: the tag names the version in `plugin.json`, which is MAJOR.MINOR.PATCH, has no tag of its own yet and is above every release tag; the commit is on `main`'s own line, is the one that set the version, and no earlier commit of that line had the version (set, taken back, set again); `NEWS.md` has entries since the last release, which become the notes. The last release is the newest release tag below the version that `stable` holds, so a tag whose release failed isn't one. Then: the release isn't published yet, and `stable` can move to the tag without force. Validates the plugin as `ci.yml`'s lint does. Nothing else runs until it passes. |
+| `go`, `helper`, `smoke part 1..4` | Linux, and macOS for the suite | As in `ci.yml`, on the tag's commit: the whole suite on both systems, and the helper built and compared with `helper.lock`. |
+| `publish` | Linux | Once all of them passed, and with nothing checked out: that the tag, read from GitHub now and followed through an annotated tag to its commit, still names the commit that was tested; the helper release, if CI on `main` hasn't made it yet; the GitHub release `v<version>` with the notes, or, run again, a check of the one already published; and only then `stable`, matched as exactly `refs/heads/stable`, moved to the tag through the API with force off, so only forward. It can be re-run. |
 
 ## Release and distribution
 
-Merging to `main` is the release. There is no tag, package or version number for the plugin, so a broken commit on `main` breaks every plugin user's sessions at once. `main` is protected: it takes a pull request with the required CI checks passing, for admins too.
+A release is a tag `v<version>` on the commit of `main` that set the version in `.claude-plugin/plugin.json`, made on purpose and published by the release workflow, which then moves the branch `stable` to it. `main` may be ahead of the last release. `main` is protected: it takes a pull request with the required CI checks passing, for admins too.
+
+Claude Code follows the ref a marketplace was added at: `owner/repo` follows `main`, `owner/repo@stable` follows `stable`, and `owner/repo@v1.2.0` stays on that release. It installs the plugin again only when the version in the manifest changes, and keeps the files it cached for a version it has seen. So:
+
+- **Following `stable`**: a release reaches them when the workflow moves `stable`, after every test has passed on the tag. Moving `stable` back to an older release takes them back.
+- **Following `main`** (everyone who installed before stable existed): a change reaches them only when the version on `main` changes, at the merge that changes it, before the release workflow runs. Commits after it under the same version reach nobody until the next version. That is why `scripts/release.sh` only lets the commit that set a version be released as it.
 
 ### How a change reaches a user
 
 | The user installed | Gets new code by | Then |
 | --- | --- | --- |
-| The Claude Code plugin | Claude Code's plugin auto-update, or `wiki update`, which runs `claude plugin marketplace update` and `claude plugin update`. | The next session's hook repoints the `wiki` command and fetches the matching helper in the background. |
-| A clone of this repo | `wiki update`, which runs `git pull` in the clone. | `wiki update` downloads the helper. |
+| The Claude Code plugin | Claude Code's plugin auto-update, or `wiki update`, which runs `claude plugin marketplace update` and `claude plugin update`, and says which version it left and reached, from Claude Code's install record (`plugins/installed_plugins.json` in `CLAUDE_CONFIG_DIR` or `~/.claude`). Either installs only a new version. | The next session's hook repoints the `wiki` command and fetches the matching helper in the background. |
+| A clone of this repo | `wiki update`, which runs `git pull` in the clone, and says so when the version in its manifest changed. | `wiki update` downloads the helper. |
 
 Either way `wiki update` then pulls every collection, upgrades each wiki's handbook to the template's, pushes, asks about new settings, and prints unseen news.
 
@@ -405,6 +420,7 @@ Either way `wiki update` then pulls every collection, upgrades each wiki's handb
 
 | Thing | Version today | Where it is set | Bump it when |
 | --- | --- | --- | --- |
+| llm-wiki, a release | 1.0.0 | `"version"` in `.claude-plugin/plugin.json`, read by `llm_release` in `wiki.sh` and checked by `scripts/release.sh` | A release: MAJOR.MINOR.PATCH, for fixes, additions, and "read this first". Then tag the merge that set it `v<version>`. Never reuse one. |
 | The handbook | 46 | Top of `template/AGENTS.md` | Any change to `template/AGENTS.md` or `template/rules/`. At most one a day. |
 | The helper protocol | 28 | `cmd/llm-wiki/main.go` and `GO_PROTOCOL` in `wiki.sh` | A ported command's arguments or output change. |
 | The helper release | `helper-<source hash>` | `helper.lock` | Any non-test change under `cmd/` or `internal/`, or to `scripts/helper.sh`. |
@@ -456,4 +472,5 @@ Function names are given instead of line numbers, because `wiki.sh` moves every 
 | The list of git variables that are cleared | Top of `wiki.sh`, `cmd/llm-wiki/main.go`, `mcp/server.py`, `hooks/session-start.sh`, `hooks/reminders.py`, `scripts/migrate-to-plugin.sh` | Six copies. A smoke test checks they agree. |
 | A smoke test | Its `if section "<name>"` block in `tests/smoke.sh`, and its line in the table at the top | A new part also goes in the CI matrix. |
 | What CI runs or skips | `.github/workflows/ci.yml`, `scripts/ci-changes.sh`, `scripts/ci-news-merge.sh` | |
+| Cutting a release | `scripts/release.sh`, `.github/workflows/release.yml`, the "Releases" section of `tests/smoke.sh` | The workflow's smoke matrix and pinned Claude Code are `ci.yml`'s: a smoke test checks they agree. |
 | The tour | `tour/guide.md`, `cmd_tour` in `wiki.sh` | It runs on the real handbook, so check it after a handbook change. |
