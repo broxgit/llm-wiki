@@ -11,6 +11,13 @@ Format: one `## YYYY-MM-DD: title` section per entry, newest first. The date is 
 - `wiki status` no longer calls the plugin behind its marketplace when only newer commits under the same version are there.
 - A feedback note's `llm-wiki:` line names the version as well as the commit.
 
+## 2026-12-14: Setup and update say more, and report fits your terminal
+
+- `wiki update` says what to do when a network blocks GitHub's SSH port 22: send SSH over port 443.
+- `wiki setup --guide` asks about the plugin's auto-update, and `wiki setup keep plugin` stops the question.
+- `wiki setup microsoft-copilot` is refused from an agent's shell: it creates an app on GitHub as you, so you run it.
+- `wiki report` at a terminal breaks long lines at the terminal's width. Piped, or read by an agent, it is unchanged.
+
 ## 2026-12-14: Background compile lints, and the compile lock is the holder's
 
 - With background compile on, each run now runs `wiki lint`'s checks itself, and `wiki compile` shows how many it found.

@@ -28,6 +28,9 @@ MCP_URL = "https://api.githubcopilot.com/mcp/x/repos/readonly"
 OAUTH_CALLBACK = "https://teams.microsoft.com/api/platform/v1.0/oAuthRedirect"
 TOOLKIT = "@microsoft/m365agentstoolkit-cli@1.1.18"
 GITHUB_API = os.environ.get("LLM_WIKI_GITHUB_API", "https://api.github.com")
+# An agent's shell can be a pseudo-terminal, where isatty() is true. These variables say it is one:
+# wiki.sh's UN_AGENT_SHELLS, in order, and a test holds the two lists together.
+AGENT_SHELLS = ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CODEX_SANDBOX", "CODEX_CI", "GEMINI_CLI", "CURSOR_AGENT")
 GITHUB = "https://github.com"
 COPILOT_CHAT = "https://m365.cloud.microsoft/chat"
 WAIT_FOR_CREATE = int(os.environ.get("LLM_WIKI_APP_WAIT", "900"))
@@ -343,6 +346,8 @@ def main():
     parser.add_argument("--update", action="store_true", help="update an existing agent on this machine: same agent, app and sign-in, with current instructions and wiki names")
     args = parser.parse_args()
 
+    if any(os.environ.get(v) for v in AGENT_SHELLS):
+        die("This creates an app on GitHub and signs in to Microsoft 365 as you, so a person runs it, not an agent. Agents: tell the user to run it.")
     if not sys.stdin.isatty():
         die("This needs you at a terminal: you'll select Create and Install on GitHub and sign in to Microsoft 365. Agents: tell the user to run it.")
     if not re.fullmatch(r"[A-Za-z][A-Za-z0-9-]{0,24}", args.name):
