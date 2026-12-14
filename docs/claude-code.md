@@ -118,7 +118,7 @@ It updates the plugin, fetches the compiled helper for the new version, pulls, u
 - **When an update changes the handbook**, the next session brings your wikis up to it: it pulls, runs `wiki upgrade --all`, commits and pushes, then tells you what changed. Nothing for you to do.
 - **When an update adds a setting**, `wiki status` says so. Run `wiki setup --new` to answer just the new ones, or `/llm-wiki:setup` in a session.
 
-`claude plugin list` shows the installed version, which is the commit it came from. `wiki news` shows what changed for you.
+`claude plugin list` shows the installed version, such as `1.0.0`. `wiki news` shows what changed for you.
 
 ## A session that's already running
 
