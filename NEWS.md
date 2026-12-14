@@ -4,6 +4,13 @@ What's new in llm-wiki outside the handbook, written for the person using it. Ha
 
 Format: one `## YYYY-MM-DD: title` section per entry, newest first. The date is the day the entry is written, in UTC, and several entries can share a day. Each title is different. Under it, one line starting `- ` for each change a user would notice, four at most, and nothing else. Leave out what they wouldn't notice: the pull request has that. Add a `- Do:` line only when there is something for them to do. `wiki update` prints these as they are, so a long entry is a long update.
 
+## 2026-12-14: llm-wiki has a version, and releases
+
+- llm-wiki has a version, 1.0.0. `wiki update` says which version it left and which it reached, or that you're already on it.
+- The plugin updates when a new version comes out, not at every change merged. Between versions you are up to date.
+- `wiki status` no longer calls the plugin behind its marketplace when only newer commits under the same version are there.
+- A feedback note's `llm-wiki:` line names the version as well as the commit.
+
 ## 2026-12-14: Setup and update say more, and report fits your terminal
 
 - `wiki update` says what to do when a network blocks GitHub's SSH port 22: send SSH over port 443.
