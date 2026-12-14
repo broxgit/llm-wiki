@@ -34,6 +34,8 @@ unset hook_n hook_k hook_v
 # the notifiers.
 unset LLM_WIKI_GO LLM_WIKI_EXTENSIONS_DIR LLM_WIKI_HELPER_DIR \
   LLM_WIKI_LAUNCHCTL LLM_WIKI_SYSTEMCTL LLM_WIKI_CRONTAB LLM_WIKI_OSASCRIPT LLM_WIKI_NOTIFY_SEND LLM_WIKI_TEST_OS
+# And every command it runs is a hook's run, which wiki.sh guards in one place, at its top.
+export LLM_WIKI_HOOK_RUN=1
 # With no HOME, as when a hook runner clears the environment, there is no collection to find
 # and no state folder to write: the session starts with no wiki, and the hook exits 0. Under
 # set -u, the first $HOME stopped it with an error instead.
@@ -487,12 +489,14 @@ fi
 # interval has passed. Started apart, with nothing to read from it, so the hook neither waits
 # for it nor holds the session's start: wiki.sh decides what is due and runs it in the
 # background. Only when an extension could be on: its folder holds one, or some are turned on.
-# And only from the usual folders: a project's settings can set XDG_DATA_HOME and
-# XDG_CONFIG_HOME for this hook, and with them which programs run. Someone who moved those
-# folders gets the tick from wiki start and the schedule, which run as they do.
+# And only from the usual folders: a project's settings can set XDG_DATA_HOME, XDG_CONFIG_HOME
+# and XDG_STATE_HOME for this hook, and with them which programs run and what they do. Someone
+# who moved those folders gets the tick from wiki start and the schedule, which run as they do.
+# wiki.sh's tick asks the same again (ext_usual_dirs): change them together.
 ext_some=""
-case "${XDG_DATA_HOME:-$HOME/.local/share}:${XDG_CONFIG_HOME:-$HOME/.config}" in
-  "$HOME/.local/share:$HOME/.config" | "$HOME/.local/share/:$HOME/.config" | "$HOME/.local/share:$HOME/.config/" | "$HOME/.local/share/:$HOME/.config/")
+case "${XDG_DATA_HOME:-$HOME/.local/share}:${XDG_CONFIG_HOME:-$HOME/.config}:${XDG_STATE_HOME:-$HOME/.local/state}" in
+  "$HOME/.local/share:$HOME/.config:$HOME/.local/state" | "$HOME/.local/share/:$HOME/.config:$HOME/.local/state" | "$HOME/.local/share:$HOME/.config/:$HOME/.local/state" | "$HOME/.local/share/:$HOME/.config/:$HOME/.local/state" | \
+  "$HOME/.local/share:$HOME/.config:$HOME/.local/state/" | "$HOME/.local/share/:$HOME/.config:$HOME/.local/state/" | "$HOME/.local/share:$HOME/.config/:$HOME/.local/state/" | "$HOME/.local/share/:$HOME/.config/:$HOME/.local/state/")
     [ ! -s "$HOME/.config/llm-wiki/extensions-on" ] || ext_some=1
     for f in "$HOME/.local/share/llm-wiki/extensions"/wiki-*; do
       if [ -e "$f" ]; then ext_some=1; break; fi

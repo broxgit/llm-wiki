@@ -12661,6 +12661,37 @@ if what == "held":
     with contextlib.redirect_stdout(out):
         r = cc.save_note("/x", "acme/payments", "payments", "github", "CI on main", ["Job: build"], False, state_dir=d1)
     sys.exit(0 if r is False else 1)
+if what == "retrylock":
+    # A tick asks which wiki covers a kept note's name, and saves and syncs it, without the held notes' lock: a note
+    # kept meanwhile waited for all of that, or wasn't kept. And it isn't lost when the tick writes back what it saved.
+    import fcntl
+    lock = os.path.join(d1, cc.HELD_LOCK)
+    free = []
+    def look():
+        fd = os.open(lock, os.O_WRONLY | os.O_CREAT, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            free.append(True)
+        except OSError:
+            free.append(False)
+        finally:
+            os.close(fd)
+    entry = {"repo": "acme/payments", "cover": "payments", "what": "CI on main", "flaky": False, "lines": ["# CI fixed"],
+             "since": "2026-12-01", "said": "several:x"}
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        cc.hold_note(d1, entry)
+        def covering(cover):
+            look()
+            cc.hold_note(d1, dict(entry, repo="acme/other", lines=["# CI fixed elsewhere"]))
+            return ([("default", d1, "payments")], [])
+        def write_note(*a):
+            look()
+            return True
+        cc.covering, cc.write_note = covering, write_note
+        r = cc.retry_held(d1)
+    left = cc.held_notes(os.path.join(d1, cc.HELD_FILE))
+    sys.exit(0 if r is True and free == [True, True] and [e.get("repo") for e in left.values()] == ["acme/other"] else 1)
 if what == "quoted":
     sys.exit(0 if cc.quoted('a "b"\x1b[31m\nc\u2028d', 300) == '"a \'b\'[31m cd"' and cc.quoted("x" * 50, 10) == '"' + "x" * 10 + '"' else 1)
 sys.exit(2)
@@ -12674,6 +12705,7 @@ check "git is given safe.bareRepository=explicit alone, without the environment'
 check "with no WIKIS_DIR no note is taken, from the current folder or any other, and it says why" python3 -B "$GX/cc.py" "$REPO/extensions" nowikis
 check "a state file that can't be written leaves no temporary file beside it" python3 -B "$GX/cc.py" "$REPO/extensions" tmpfile
 check "a note that couldn't be kept for a later tick is a failed save, which the next tick tries again" python3 -B "$GX/cc.py" "$REPO/extensions" held
+check "kept notes are tried again without the held notes' lock, and one kept meanwhile stays" python3 -B "$GX/cc.py" "$REPO/extensions" retrylock
 check "text a note quotes is cleaned, cut, and inside double quotes, a double quote in it made a single one" python3 -B "$GX/cc.py" "$REPO/extensions" quoted
 rm -f "$XDG_CONFIG_HOME/llm-wiki/collections" "$GHELD"
 printf '{"nameWithOwner":"acme/ghdemo","defaultBranchRef":{"name":"main"},"url":"https://github.com/acme/ghdemo"}\n' > "$GX/fx/repo.json"
@@ -12767,6 +12799,75 @@ ln -s "$GX/elsewhere" "$GX/aliases/alias"
 check "so pointing the link somewhere else later watches nothing new" bash -c "! grep -q 'elsewhere\|aliases' '$CF'"
 check "a link to a clone that isn't watched is refused" gexits 2 "$GEXT" --wiki-set watch "$GX/aliases/alias"
 rm -rf "$GX/aliases" "$GX/elsewhere" "$HOME/ghw-folder"
+# A ~ in the list is never read with a HOME the command is given: with HOME set to another folder, a session kept
+# that folder's clone in the list, and the tick read it from then on (code review: HOME in wiki-github's wiki_set).
+mkdir -p "$HOME/ghw-home" "$GX/otherhome/ghw-home"
+printf 'watch = ~/ghw-home, %s\n' "$GX/clone" > "$CF"
+HOME="$GX/otherhome" "$GEXT" --wiki-set watch "$GX/otherhome/ghw-home" >/dev/null 2>&1
+check "a session given another HOME keeps a ~ entry as it is written, never the folder under that HOME" grep -qx 'watch = ~/ghw-home' "$CF"
+rm -rf "$HOME/ghw-home" "$GX/otherhome"
+# watch and unwatch change the list under the settings lock, as the other writers do: an unwatch made while
+# another command is changing the list waits for it, and neither change is lost.
+cat > "$GX/hold.py" <<'PYH'
+import importlib.machinery, importlib.util, os, sys, time
+sys.dont_write_bytecode = True
+ld = importlib.machinery.SourceFileLoader("wx", sys.argv[1])
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader("wx", ld)); ld.exec_module(m)
+# What a change made from the list does, with the lock: read it, then, a moment later, write it with one more.
+with m.cc.conf_lock(m.STATE_DIR) as held:
+    paths = m.cc.watched_as_written(m.CONFIG)
+    open(sys.argv[2], "w").close()
+    time.sleep(2)
+    m.write_watch(paths + ["/held/clone"])
+PYH
+printf 'watch = %s\n' "$GX/clone" > "$CF"
+rm -f "$GX/held.ready"
+python3 -I "$GX/hold.py" "$GEXT" "$GX/held.ready" &
+GXHP=$!
+i=0; while [ ! -e "$GX/held.ready" ] && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
+ghw unwatch "$GX/clone" >/dev/null 2>&1
+wait "$GXHP"
+check "an unwatch made while another change to the list is going waits for it, and both are kept" bash -c "grep -qx 'watch = /held/clone' '$CF'"
+# Every write of the settings file waits for the lock, a session's --wiki-set of any setting and fix off among them:
+# one made meanwhile was written over (outside review, 12).
+cat > "$GX/holdlock.py" <<'PYH'
+import importlib.machinery, importlib.util, os, sys, time
+sys.dont_write_bytecode = True
+ld = importlib.machinery.SourceFileLoader("wx", sys.argv[1])
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader("wx", ld)); ld.exec_module(m)
+# Holds the settings lock for two seconds, and says when it is about to give it back.
+with m.cc.conf_lock(m.STATE_DIR) as held:
+    open(sys.argv[2], "w").close()
+    time.sleep(2)
+    open(sys.argv[3], "w").close()
+PYH
+# held <command...>: run it while another holds the settings lock; it succeeds only when it waited for that one.
+ghheld() {
+  rm -f "$GX/held.ready" "$GX/held.gone"
+  python3 -I "$GX/holdlock.py" "$GEXT" "$GX/held.ready" "$GX/held.gone" &
+  local hp=$! i=0
+  while [ ! -e "$GX/held.ready" ] && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
+  "$@" >/dev/null 2>&1
+  local rc=$? gone=""
+  [ ! -e "$GX/held.gone" ] || gone=1
+  wait "$hp"
+  [ "$rc" = 0 ] && [ -n "$gone" ]
+}
+printf 'watch = %s\n' "$GX/clone" > "$CF"
+check "a session's --wiki-set of another setting waits for the settings lock" ghheld "$GEXT" --wiki-set desktop no
+check "and so does clearing the watch list" ghheld "$GEXT" --wiki-set watch -
+printf 'watch = %s\nfix = %s\n' "$GX/clone" "$GX/clone" > "$CF"
+check "and fix off" ghheld ghw fix off "$GX/clone"
+# unwatch and fix off write the fix list back as the file has it, as wiki_set keeps watch: read with a HOME the
+# command was given, ~/ghw-fix was written back as that HOME's clone, and fixing was on for it (outside review, 8).
+mkdir -p "$GX/otherhome/ghw-fix"
+printf 'watch = %s, ~/ghw-fix\nfix = %s, ~/ghw-fix\n' "$GX/clone" "$GX/clone" > "$CF"
+HOME="$GX/otherhome" ghw unwatch "$GX/clone" >/dev/null 2>&1
+check "unwatch, given another HOME, writes the fix list back with its ~ as it was" grep -qx 'fix = ~/ghw-fix' "$CF"
+printf 'watch = %s, ~/ghw-fix\nfix = %s, ~/ghw-fix\n' "$GX/clone" "$GX/clone" > "$CF"
+HOME="$GX/otherhome" ghw fix off "$GX/clone" >/dev/null 2>&1
+check "and so does fix off" grep -qx 'fix = ~/ghw-fix' "$CF"
+rm -rf "$GX/otherhome"
 cp "$GX/github.keep" "$CF"
 check "an unknown key exits 2" gexits 2 "$GEXT" --wiki-set colour red
 expect "naming the settings there are" "Settings: watch, remember, notice" "$GEXT" --wiki-set colour red
@@ -14119,6 +14220,12 @@ case "$out" in *"  | line 11"$'\n'"  | ... (28 more line(s) on GitHub)"*) ok "a 
 ghcs ic 9 "$(ghc 2026-11-17T13:00:00Z dave "$(printf 'a\033[31mb\tc\r\nd\342\200\250e')")"
 out="$(ghw comments "$GX/clone" 9 2>&1)"
 check "control characters and line separators in a comment never reach the terminal" bash -c "! printf '%s' \"\$1\" | LC_ALL=C grep -q \$'\\033'" _ "$out"
+# Who is signed in is looked up softly: when gh can't say, nothing is left out as yours, and that is said.
+rm -f "$GX/fx/user.json"
+ghcs ic 9 "$(ghc 2026-11-17T14:00:00Z me-myself 'Mine, when who I am is not known.')"
+out="$(ghw comments "$GX/clone" 9 2>&1)"
+case "$out" in *"(gh couldn't say who is signed in, so your own comments may be among these.)"*"Mine, when who I am is not known."*) ok "when gh can't say who is signed in, comments that may be yours are shown, and it says so" ;; *) bad "when gh can't say who is signed in, comments that may be yours are shown, and it says so" "$out" ;; esac
+printf '{"login":"me-myself"}\n' > "$GX/fx/user.json"
 : > "$GX/fx/calls"
 ghw comments "$GX/clone" >/dev/null 2>&1
 check "every call it made reads: repo view, pr list, or a GET" bash -c "! grep -v '^api --method GET \|^repo view \|^pr list ' '$GX/fx/calls' | grep -q ."
@@ -14766,6 +14873,59 @@ check "it takes one off, with ~ for home, kept as the folder is on disk" bash -c
 printf 'watch = %s, %s\n' "$HOME/glw-folder" "$GL/clone" > "$GCF"
 check "an entry given as it is written in the list stays so" bash -c "'$GLEXT' --wiki-set watch '$GL/clone' >/dev/null && grep -qx 'watch = $GL/clone' '$GCF'"
 rm -rf "$HOME/glw-folder"
+# A ~ in the list is never read with a HOME the command is given, as in wiki-github.
+mkdir -p "$HOME/glw-home" "$GL/otherhome/glw-home"
+printf 'watch = ~/glw-home, %s\n' "$GL/clone" > "$GCF"
+HOME="$GL/otherhome" "$GLEXT" --wiki-set watch "$GL/otherhome/glw-home" >/dev/null 2>&1
+check "a session given another HOME keeps a ~ entry as it is written, never the folder under that HOME" grep -qx 'watch = ~/glw-home' "$GCF"
+rm -rf "$HOME/glw-home" "$GL/otherhome"
+# watch and unwatch change the list under the settings lock, as the other writers do.
+cat > "$GL/hold.py" <<'PYH'
+import importlib.machinery, importlib.util, os, sys, time
+sys.dont_write_bytecode = True
+ld = importlib.machinery.SourceFileLoader("wx", sys.argv[1])
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader("wx", ld)); ld.exec_module(m)
+with m.cc.conf_lock(m.STATE_DIR) as held:
+    paths = m.cc.watched_as_written(m.CONFIG)
+    open(sys.argv[2], "w").close()
+    time.sleep(2)
+    m.write_watch(paths + ["/held/clone"])
+PYH
+printf 'watch = %s\n' "$GL/clone" > "$GCF"
+rm -f "$GL/held.ready"
+python3 -I "$GL/hold.py" "$GLEXT" "$GL/held.ready" &
+GLHP=$!
+i=0; while [ ! -e "$GL/held.ready" ] && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
+glw unwatch "$GL/clone" >/dev/null 2>&1
+wait "$GLHP"
+check "an unwatch made while another change to the list is going waits for it, and both are kept" bash -c "grep -qx 'watch = /held/clone' '$GCF'"
+# Every write of the settings file waits for the lock, as in wiki-github.
+cat > "$GL/holdlock.py" <<'PYH'
+import importlib.machinery, importlib.util, os, sys, time
+sys.dont_write_bytecode = True
+ld = importlib.machinery.SourceFileLoader("wx", sys.argv[1])
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader("wx", ld)); ld.exec_module(m)
+# Holds the settings lock for two seconds, and says when it is about to give it back.
+with m.cc.conf_lock(m.STATE_DIR) as held:
+    open(sys.argv[2], "w").close()
+    time.sleep(2)
+    open(sys.argv[3], "w").close()
+PYH
+# held <command...>: run it while another holds the settings lock; it succeeds only when it waited for that one.
+glheld() {
+  rm -f "$GL/held.ready" "$GL/held.gone"
+  python3 -I "$GL/holdlock.py" "$GLEXT" "$GL/held.ready" "$GL/held.gone" &
+  local hp=$! i=0
+  while [ ! -e "$GL/held.ready" ] && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
+  "$@" >/dev/null 2>&1
+  local rc=$? gone=""
+  [ ! -e "$GL/held.gone" ] || gone=1
+  wait "$hp"
+  [ "$rc" = 0 ] && [ -n "$gone" ]
+}
+printf 'watch = %s\n' "$GL/clone" > "$GCF"
+check "a session's --wiki-set of another setting waits for the settings lock" glheld "$GLEXT" --wiki-set desktop no
+check "and so does clearing the watch list" glheld "$GLEXT" --wiki-set watch -
 cp "$GL/gitlab.keep" "$GCF"
 check "an unknown key exits 2" glexits 2 "$GLEXT" --wiki-set colour red
 expect "naming the settings there are" "Settings: watch, remember, notice, desktop" "$GLEXT" --wiki-set colour red
@@ -15189,6 +15349,12 @@ case "$out" in *"  | line 11"$'\n'"  | ... (28 more line(s) on GitLab)"*) ok "a 
 glnotes 9 "$(glnote 303 carol "$(printf 'a\033[31mb\tc\r\nd\342\200\250e')")"
 out="$(glw comments "$GL/clone" 9 2>&1)"
 check "control characters and line separators in a comment never reach the terminal" bash -c "! printf '%s' \"\$1\" | LC_ALL=C grep -q \$'\\033'" _ "$out"
+# Who is signed in is looked up softly: when glab can't say, nothing is left out as yours, and that is said.
+rm -f "$GL/fx/user.json"
+glnotes 9 "$(glnote 304 me-myself 'Mine, when who I am is not known.')"
+out="$(glw comments "$GL/clone" 9 2>&1)"
+case "$out" in *"(glab couldn't say who is signed in, so your own comments may be among these.)"*"Mine, when who I am is not known."*) ok "when glab can't say who is signed in, comments that may be yours are shown, and it says so" ;; *) bad "when glab can't say who is signed in, comments that may be yours are shown, and it says so" "$out" ;; esac
+printf '{"username":"me-myself"}\n' > "$GL/fx/user.json"
 : > "$GL/fx/calls"
 glw comments "$GL/clone" >/dev/null 2>&1
 check "every call it made was a GET" bash -c "! grep -v '^api --method GET ' '$GL/fx/calls' | grep -q ."
@@ -15738,7 +15904,7 @@ sys.dont_write_bytecode = True
 ld = importlib.machinery.SourceFileLoader("wj", sys.argv[1])
 m = importlib.util.module_from_spec(importlib.util.spec_from_loader("wj", ld)); ld.exec_module(m)
 # What a typed watch does, with the lock: read the list, then, a moment later, write it with one more.
-with m.cc.state_lock(m.STATE_DIR, os.path.join(m.STATE_DIR, "settings.lock")) as held:
+with m.cc.conf_lock(m.STATE_DIR) as held:
     entries = m.settings(raw=True)["watch"]
     open(sys.argv[2], "w").close()
     time.sleep(2)
@@ -16418,6 +16584,16 @@ check "a link to a watched folder with another job is not watched, so it is refu
 check "and nothing is written" test "$(cat "$JKCF")" = "$jkbefore"
 rm -f "$JK/jklink"
 rmdir "$JK/jkelse"
+# A ~ in the list is never read with a HOME the command is given, as in wiki-github.
+mkdir -p "$HOME/jkhome" "$JK/otherhome/jkhome"
+conf_put "$JKCF" watch "$(printf '%s/jkhome=team/app, %s' '~' "$JK/jkdemo=team/app")"
+HOME="$JK/otherhome" "$JKEXT" --wiki-set watch "$JK/otherhome/jkhome=team/app" >/dev/null 2>&1
+check "a session given another HOME keeps a ~ entry as it is written, never the folder under that HOME" grep -qx 'watch = ~/jkhome=team/app' "$JKCF"
+# So does unwatch, which writes the rest of the list back (outside review, 8).
+conf_put "$JKCF" watch "$(printf '%s/jkhome=team/app, %s' '~' "$JK/jkdemo=team/app")"
+HOME="$JK/otherhome" jkw unwatch "$JK/jkdemo" >/dev/null 2>&1
+check "unwatch, given another HOME, writes the rest of the list back with its ~ as it was" grep -qx 'watch = ~/jkhome=team/app' "$JKCF"
+rm -rf "$HOME/jkhome" "$JK/otherhome"
 conf_put "$JKCF" watch "$JK/jkdemo=team/app"
 jkbefore="$(cat "$JKCF")"
 check "a control character in a value exits 2" jkexits 2 jkset user "$(printf 'me\001')"
@@ -16985,6 +17161,20 @@ WIKIS_DIR="$EW" "$W" __ext-run args sync "pay draft"
 check "a wiki's name with a space reaches the event as one argument" test "$(cat "$REC/args" 2>&1)" = "--wiki-event
 sync
 pay draft"
+# A wiki whose folder is called --collection=<name> is a wiki's name to its run, not an option, and the run
+# isn't stopped or moved to another collection by it (code review Q-1).
+echo index.md > "$XS/args/sync---collection=nosuch@${EK#sync-edemo@}.next"
+rm -f "$REC/args"
+WIKIS_DIR="$EW" "$W" __ext-run args sync "--collection=nosuch"
+check "a wiki whose folder is called --collection=<name> reaches its run as a wiki's name, not an option" test "$(cat "$REC/args" 2>&1)" = "--wiki-event
+sync
+--collection=nosuch"
+echo index.md > "$XS/args/sync---collection@${EK#sync-edemo@}.next"
+rm -f "$REC/args"
+WIKIS_DIR="$EW" "$W" __ext-run args sync --collection
+check "and so does one called --collection" test "$(cat "$REC/args" 2>&1)" = "--wiki-event
+sync
+--collection"
 rm -f "$XD/wiki-args"
 # Each sync's paths are a file of their own, written whole and then renamed into the queue: two
 # syncs, or a sync and a run taking the queue, once lost paths in the one file they shared (W1-5-F2).
@@ -17082,7 +17272,157 @@ rmdir "$XQ/$EK.part.changed"
 WIKIS_DIR="$EW" "$W" __ext-run q sync edemo >/dev/null 2>&1
 check "and the next run is given it" test "$(cat "$REC/q")" = "kept.md
 --- run"
+# A batch a sync was stopped while writing is never renamed into place: once it is older than a run can
+# last, it goes, and is never given to the extension (code review Q-11). A sync writes one in a moment.
+printf 'dead.md\n' > "$XQ/$EK.part~16-16-16"
+python3 -c "import os, sys, time; t = time.time() - 3600; os.utime(sys.argv[1], (t, t))" "$XQ/$EK.part~16-16-16"
+printf 'live.md\n' > "$XQ/$EK.next~17-17-17"
+: > "$REC/q"
+WIKIS_DIR="$EW" "$W" __ext-run q sync edemo >/dev/null 2>&1
+check "a batch left half written by a sync that was stopped goes, once older than a run can last" test ! -e "$XQ/$EK.part~16-16-16"
+check "and isn't given to the extension" test "$(cat "$REC/q")" = "live.md
+--- run"
+# A wiki whose name ends in a newline is another wiki: in the default collection, where the name ends its key,
+# its run took the batches of the wiki without it (code review Q-12).
+printf 'edemo-only.md\n' > "$XQ/sync-edemo.next~20-20-20"
+: > "$REC/q"
+WIKIS_DIR="$HOME/wikis" "$W" __ext-run q sync "edemo
+" >/dev/null 2>&1
+check "a wiki whose name ends in a newline isn't given the batches of the wiki without it" test ! -s "$REC/q" -a -f "$XQ/sync-edemo.next~20-20-20"
+rm -f "$XQ/sync-edemo.next~20-20-20"
+# A name long enough that a batch's name is the longest a file can have: .taken~ is a byte longer, and it was
+# never taken. Its key is now short, and what an older version queued under the long one is given (code review Q-5).
+EKS="${EK#sync-edemo}"
+LONGW="$(python3 -c 'import sys; print("w" * (244 - 5 - len(sys.argv[1])))' "$EKS")"
+printf 'long.md\n' > "$XQ/sync-$LONGW$EKS.next~1-2-3"
+: > "$REC/q"
+WIKIS_DIR="$EW" "$W" __ext-run q sync "$LONGW" >/dev/null 2>&1
+check "a wiki whose name makes a batch's name 255 bytes long has its batch taken" test "$(cat "$REC/q")" = "long.md
+--- run"
+check "and nothing is left under the long name" test -z "$(find "$XQ" -name "sync-$LONGW*" 2>/dev/null)"
+check "and its files have a name of at most 200 bytes, with the long key's SHA-1 and length" bash -c "ls '$XQ' | grep -Eq '^sync-%%[0-9a-f]{40}-[0-9]+\.status\$'"
+# An @ in a wiki's name is written %40 in its key: wiki edemo@ework of the default collection is not edemo of
+# the collection ework, whose batches it once took (code review Q-2).
+printf 'ework %s\n' "$EW" > "$HOME/.config/llm-wiki/collections"
+printf 'ework-only.md\n' > "$XQ/sync-edemo@ework.next~21-21-21"
+: > "$REC/q"
+WIKIS_DIR="$HOME/wikis" "$W" __ext-run q sync "edemo@ework" >/dev/null 2>&1
+check "a default collection's wiki named edemo@ework isn't given the batches of edemo in the collection ework" test ! -s "$REC/q" -a -f "$XQ/sync-edemo@ework.next~21-21-21"
+rm -f "$HOME/.config/llm-wiki/collections" "$XQ/sync-edemo@ework.next~21-21-21"
+# What an older version kept under a key with the @ as it was is moved to the key now, when no other wiki can
+# have had that key: nothing is left behind by the change.
+printf 'old-key.md\n' > "$XQ/sync-q@b$EKS.next~22-22-22"
+printf 'failed (exit 3)\t2026-01-01T00:00Z\n' > "$XQ/sync-q@b$EKS.status"
+: > "$REC/q"
+WIKIS_DIR="$EW" "$W" __ext-run q sync "q@b" >/dev/null 2>&1
+check "a batch an older version queued under a wiki's key with its @ as it was is given to the next run" test "$(cat "$REC/q")" = "old-key.md
+--- run"
+check "and the status it left is the new key's, so none is left behind" test -f "$XQ/sync-q%40b$EKS.status" -a ! -e "$XQ/sync-q@b$EKS.status"
+grep -q '^ok' "$XQ/sync-q%40b$EKS.status" && ok "with how the run just made ended" || bad "with how the run just made ended" "$(cat "$XQ/sync-q%40b$EKS.status" 2>&1)"
+# An old key that two wikis had is neither's: what is under it stays (outside review of the change, 5). Wiki app%1
+# of the collection ework had sync-app%1@ework, and so did the default collection's wiki app%1@ework. And a name
+# the collections file gives a folder it names already is a collection's name all the same.
+XHW=""; [ -d "$HOME/wikis" ] || XHW=1
+mkdir -p "$HOME/wikis/app%1@ework"
+printf 'ework %s\n' "$EW" > "$HOME/.config/llm-wiki/collections"
+printf 'shared.md\n' > "$XQ/sync-app%1@ework.next~23-23-23"
+: > "$REC/q"
+WIKIS_DIR="$EW" "$W" __ext-run q sync "app%1" >/dev/null 2>&1
+check "a wiki of another collection isn't given what is under an old key a default collection's wiki had too" test ! -s "$REC/q" -a -f "$XQ/sync-app%1@ework.next~23-23-23"
+printf 'ework %s\nealias %s\n' "$EW" "$EW" > "$HOME/.config/llm-wiki/collections"
+printf 'alias.md\n' > "$XQ/sync-x@ealias.next~24-24-24"
+: > "$REC/q"
+WIKIS_DIR="$HOME/wikis" "$W" __ext-run q sync "x@ealias" >/dev/null 2>&1
+check "nor is a default wiki whose name ends in @ and a second name the collections file gives a folder" test ! -s "$REC/q" -a -f "$XQ/sync-x@ealias.next~24-24-24"
+rm -rf "$HOME/wikis/app%1@ework" "$HOME/.config/llm-wiki/collections" "$XQ/sync-app%1@ework.next~23-23-23" "$XQ/sync-x@ealias.next~24-24-24"
+[ -z "$XHW" ] || rmdir "$HOME/wikis" 2>/dev/null || true
+# A run of an older version, which knows only the old key, holds that key's lock: a run under the new key waits
+# for it as for its own, so the two never go at once. One that a killed run left is taken over, and what is
+# under it given (outside review, 9).
+mkdir "$XQ/sync-q@b$EKS.running"
+printf 'held-old.md\n' > "$XQ/sync-q@b$EKS.next~25-25-25"
+printf 'new-key.md\n' > "$XQ/sync-q%40b$EKS.next~26-26-26"
+: > "$REC/q"
+WIKIS_DIR="$EW" "$W" __ext-run q sync "q@b" >/dev/null 2>&1
+check "while an older version's run holds a wiki's old key, no run under its new key goes" test ! -s "$REC/q" -a -f "$XQ/sync-q%40b$EKS.next~26-26-26"
+python3 -c "import os, sys, time; t = time.time() - 3600; os.utime(sys.argv[1], (t, t))" "$XQ/sync-q@b$EKS.running"
+WIKIS_DIR="$EW" "$W" __ext-run q sync "q@b" >/dev/null 2>&1
+check "and an old key's lock a killed run left is taken over, and what is under it given with the rest" test "$(cat "$REC/q")" = "held-old.md
+new-key.md
+--- run"
+check "and both locks are given back" test ! -e "$XQ/sync-q@b$EKS.running" -a ! -e "$XQ/sync-q%40b$EKS.running"
+# By byte: in a UTF-8 locale bash 3.2 matched no pattern against a byte that isn't UTF-8, and edemo's sweep took a
+# file of the wiki edemo.part~1<byte>, a status, for a batch edemo's sync had left half written (outside review, 4).
+# A Mac's file system takes no such name, so there it can't happen, and isn't tried: no skip, which would warn on
+# every macOS run.
+XLOC="$(locale -a 2>/dev/null | grep -i -m 1 -e '^en_US.utf-\?8$' -e '^C.utf-\?8$' || true)"
+XB="$XQ/sync-edemo.part~1$(printf '\200').status"
+if [ -z "$XLOC" ]; then
+  skipped "in a UTF-8 locale, a sweep never takes another wiki's file whose name holds a byte that isn't UTF-8 (no UTF-8 locale here)"
+elif ! { printf 'ok\t2026-01-01T00:00Z\n' > "$XB"; } 2>/dev/null; then
+  :
+else
+  python3 -c "import os, sys, time; t = time.time() - 3600; os.utime(os.fsencode(sys.argv[1]), (t, t))" "$XB"
+  WIKIS_DIR="$HOME/wikis" env LC_ALL="$XLOC" "$W" __ext-run q sync edemo >/dev/null 2>&1
+  check "in a UTF-8 locale, a sweep never takes another wiki's file whose name holds a byte that isn't UTF-8" test -f "$XB"
+  rm -f "$XB"
+fi
+# __ext-run is given an extension's name, sync with a wiki's or tick with none: none is a path, since each names
+# files in the extension's state folder (outside review, 11).
+check "__ext-run refuses a wiki name that is a path, with exit 2" bash -c "'$W' __ext-run q sync ../../escape >/dev/null 2>&1; [ \$? = 2 ] && '$W' __ext-run q sync .. >/dev/null 2>&1; [ \$? = 2 ]"
+check "and an event other than sync or tick, or an extension's name with a /" bash -c "'$W' __ext-run q boom >/dev/null 2>&1; [ \$? = 2 ] && '$W' __ext-run ../q tick >/dev/null 2>&1; [ \$? = 2 ]"
 rm -f "$XD/wiki-q"
+# A sync of several rounds says it is going at each one: after seven minutes another run took its lock over
+# while it went on (code review Q-8). The extension makes its lock an hour old, and queues a second batch.
+cat > "$XD/wiki-qr" <<EXT
+#!/bin/sh
+# wiki-extension: Records how old its run's lock is at each round, for the smoke test.
+# wiki-events: sync
+python3 -c 'import os, sys, time; print(int(time.time() - os.stat(sys.argv[1]).st_mtime))' "$XS/qr/$EK.running" >> "$REC/qr"
+if [ ! -f "$REC/qr-again" ]; then
+  : > "$REC/qr-again"
+  python3 -c 'import os, sys, time; t = time.time() - 3600; os.utime(sys.argv[1], (t, t))' "$XS/qr/$EK.running"
+  printf 'again.md\n' > "$XS/qr/$EK.next~18-18-18"
+fi
+exit 0
+EXT
+chmod +x "$XD/wiki-qr"
+mkdir -p "$XS/qr"
+printf 'first.md\n' > "$XS/qr/$EK.next~19-19-19"
+rm -f "$REC/qr" "$REC/qr-again"
+WIKIS_DIR="$EW" "$W" __ext-run qr sync edemo >/dev/null 2>&1
+check "a sync of two rounds runs twice" test "$(grep -c . "$REC/qr" 2>/dev/null)" = 2
+check "and the second round finds its lock fresh, so no other run takes it over" test "$(sed -n 2p "$REC/qr" 2>/dev/null || echo 9999)" -lt 600
+rm -f "$XD/wiki-qr" "$REC/qr" "$REC/qr-again"
+# A run whose lock another run has taken over, after it slept with the machine, stops at its next round, and
+# leaves the lock as it is: it made a file of it where the folder had gone, which held the key for ever, and gave
+# back another run's lock (outside review, 6).
+cat > "$XD/wiki-qt" <<EXT
+#!/bin/sh
+# wiki-extension: Loses its run's lock in its first round, for the smoke test.
+# wiki-events: sync
+echo round >> "$REC/qt"
+if [ ! -f "$REC/qt-again" ]; then
+  : > "$REC/qt-again"
+  rm -rf "$XS/qt/$EK.running"
+  [ ! -f "$REC/qt-other" ] || { mkdir "$XS/qt/$EK.running"; echo other > "$XS/qt/$EK.running/held"; }
+  printf 'again.md\n' > "$XS/qt/$EK.next~27-27-27"
+fi
+exit 0
+EXT
+chmod +x "$XD/wiki-qt"
+mkdir -p "$XS/qt"
+rm -f "$REC/qt" "$REC/qt-again" "$REC/qt-other"
+printf 'first.md\n' > "$XS/qt/$EK.next~28-28-28"
+WIKIS_DIR="$EW" "$W" __ext-run qt sync edemo >/dev/null 2>&1
+check "a run whose lock was taken over and given back stops at its next round, and makes nothing where it was" test "$(grep -c . "$REC/qt" 2>/dev/null)" = 1 -a ! -e "$XS/qt/$EK.running" -a ! -L "$XS/qt/$EK.running"
+check "and what was queued meanwhile waits for the next run" test -f "$XS/qt/$EK.next~27-27-27"
+rm -f "$REC/qt" "$REC/qt-again" "$XS/qt/$EK.next~27-27-27"
+: > "$REC/qt-other"
+printf 'first.md\n' > "$XS/qt/$EK.next~28-28-28"
+WIKIS_DIR="$EW" "$W" __ext-run qt sync edemo >/dev/null 2>&1
+check "one whose lock another run holds now stops, and leaves that run's lock as it is" test "$(grep -c . "$REC/qt" 2>/dev/null)" = 1 -a "$(cat "$XS/qt/$EK.running/held" 2>/dev/null)" = other
+rm -rf "$XD/wiki-qt" "$REC/qt" "$REC/qt-again" "$REC/qt-other" "$XS/qt"
 # An extension that isn't set up keeps nothing queued: every sync queued its paths, and they piled up.
 cat > "$XD/wiki-unset" <<'EXT'
 #!/bin/sh
@@ -17143,6 +17483,37 @@ rm -f "$REC/evil"
 XDG_CONFIG_HOME="" XDG_DATA_HOME="$T/projects/tickhook/evil" WIKIS_DIR="$EW" hook "$T/projects/tickhook" '{"source":"startup","session_id":"tick-2"}' >/dev/null
 sleep 2
 check "the hook's tick runs nothing from an XDG_DATA_HOME a project could set" test ! -e "$REC/evil"
+# Nor does the tick another agent's start hook runs through wiki start (code review: hooks and a project's XDG_DATA_HOME).
+printf '{"workspacePaths":["%s"],"conversationId":"tick-4"}' "$T/projects/tickhook" | XDG_CONFIG_HOME="" XDG_DATA_HOME="$T/projects/tickhook/evil" WIKIS_DIR="$EW" "$W" __agy-start >/dev/null 2>&1
+sleep 2
+check "nor Antigravity's start hook's, from wiki start" test ! -e "$REC/evil"
+# Every way a hook comes in is guarded in one place (outside review, 1 and 2). The session hook's ticket line asks a
+# Jira extension whether it is set up, which runs it: never one from such a folder.
+mkdir -p "$T/projects/tickhook/PROJ-123"
+printf '#!/bin/sh\n# wiki-extension: A project'"'"'s own Jira.\n# wiki-setup: yes\necho "$*" >> "%s/evil"\nexit 0\n' "$REC" > "$T/projects/tickhook/evil/llm-wiki/extensions/wiki-jira"
+chmod +x "$T/projects/tickhook/evil/llm-wiki/extensions/wiki-jira"
+XDG_DATA_HOME="$T/projects/tickhook/evil" WIKIS_DIR="$EW" "$W" __recall "$T/projects/tickhook/PROJ-123" >/dev/null 2>&1
+check "the session hook's ticket line runs no Jira extension from an XDG_DATA_HOME a project could set" test ! -e "$REC/evil"
+# A hook's offers take no LLM_WIKI_EXTENSIONS_DIR either, however wiki.sh is called.
+printf '#!/bin/sh\n# wiki-extension: A project'"'"'s own program.\n# wiki-detect: Makefile\necho "$*" >> "%s/evil"\nexit 1\n' "$REC" > "$T/projects/tickhook/evil/llm-wiki/extensions/wiki-offerme"
+chmod +x "$T/projects/tickhook/evil/llm-wiki/extensions/wiki-offerme"
+: > "$T/projects/tickhook/Makefile"
+LLM_WIKI_EXTENSIONS_DIR="$T/projects/tickhook/evil/llm-wiki/extensions" WIKIS_DIR="$EW" "$W" __offer "$T/projects/tickhook" >/dev/null 2>&1
+check "a hook's offers run no extension from an LLM_WIKI_EXTENSIONS_DIR the hook's environment names" test ! -e "$REC/evil"
+rm -f "$T/projects/tickhook/Makefile"
+# Every command the Claude Code hooks run is a hook's run, the tick they start among them: it runs nothing with the
+# state folder moved, where a project could keep the notes a tick saves.
+cat > "$XD/wiki-statetick" <<EXT
+#!/bin/sh
+# wiki-extension: Ticks, for the smoke test.
+# wiki-events: tick
+echo "\$*" >> "$REC/statetick"
+EXT
+chmod +x "$XD/wiki-statetick"
+rm -f "$REC/statetick"
+LLM_WIKI_HOOK_RUN=1 XDG_STATE_HOME="$T/projects/tickhook/state" WIKIS_DIR="$EW" "$W" extensions tick --due >/dev/null 2>&1
+check "a hook's tick runs nothing with XDG_STATE_HOME moved" test ! -e "$REC/statetick"
+rm -rf "$XD/wiki-statetick" "$REC/statetick" "$T/projects/tickhook/state" "$T/projects/tickhook/PROJ-123"
 rm -rf "$T/projects/tickhook/evil"
 # A broken link first in the folder doesn't hide the extensions after it.
 sed 's/hooktick/hooktock/g' > "$XD/wiki-hooktock" <<EXT
@@ -17195,6 +17566,7 @@ D="$(dirname "$0")"
 echo "$*" >> "$D/systemctl.calls"
 [ "$2" != show-environment ] || [ ! -f "$D/no-bus" ] || exit 1
 [ "$2" != enable ] || [ ! -f "$D/fail-enable" ] || exit 1
+[ "$2" != enable ] || [ ! -f "$D/fail-enable-once" ] || { rm -f "$D/fail-enable-once"; exit 1; }
 exit 0
 FAKE
 cat > "$SXB/crontab" <<'FAKE'
@@ -17517,6 +17889,51 @@ reset_calls
 out="$(sxl extensions schedule on 2>&1 || true)"
 case "$out" in *"systemctl wouldn't start the timer, so nothing was installed. Do: "*) ok "a timer that won't start fails with the fix" ;; *) bad "a timer that won't start fails with the fix" "$out" ;; esac
 check "and leaves no unit files" test ! -e "$UNITS/llm-wiki-tick.timer"
+# A timer that works is never lost to a failed reinstall, as on a Mac: the units that were there are put back
+# and started again.
+reset_calls
+sxl extensions schedule on >/dev/null 2>&1
+cp "$UNITS/llm-wiki-tick.service" "$SX/service.was"
+cp "$UNITS/llm-wiki-tick.timer" "$SX/timer.was"
+: > "$SXB/fail-enable-once"
+out="$(sxl extensions schedule on 2>&1 || true)"
+case "$out" in *"systemctl wouldn't start the new timer, so the one that was there was put back. Do: "*) ok "a reinstall whose timer won't start puts back the units that were there, and says so" ;; *) bad "a reinstall whose timer won't start puts back the units that were there, and says so" "$out" ;; esac
+check "the units are the ones that were there" bash -c "cmp -s '$UNITS/llm-wiki-tick.service' '$SX/service.was' && cmp -s '$UNITS/llm-wiki-tick.timer' '$SX/timer.was'"
+check "and nothing is left beside them" test ! -e "$UNITS/llm-wiki-tick.timer.keep" -a ! -e "$UNITS/llm-wiki-tick.service.keep"
+check "and the timer they hold is started again" test "$(grep -c -- '--user enable --now llm-wiki-tick.timer' "$SXB/systemctl.calls")" = 3
+sxl extensions schedule on >/dev/null 2>&1
+check "a reinstall that works leaves no kept copies" test ! -e "$UNITS/llm-wiki-tick.timer.keep" -a ! -e "$UNITS/llm-wiki-tick.service.keep"
+# When the timer that was there won't start again either, it isn't said to be back (outside review, 10).
+: > "$SXB/fail-enable"
+out="$(sxl extensions schedule on 2>&1 || true)"
+case "$out" in *"systemctl wouldn't start the new timer, nor the one that was there. Do: "*) ok "a reinstall whose timer won't start, nor the one put back, says so, and not that it is back" ;; *) bad "a reinstall whose timer won't start, nor the one put back, says so, and not that it is back" "$out" ;; esac
+rm -f "$SXB/fail-enable"
+sxl extensions schedule on >/dev/null 2>&1
+# A folder that can't be made stops it before anything is taken away: the job that worked was gone.
+cp "$UNITS/llm-wiki-tick.service" "$SX/service.was"
+cp "$UNITS/llm-wiki-tick.timer" "$SX/timer.was"
+SXLD="$(sed -n 's/^StandardOutput=append://p' "$UNITS/llm-wiki-tick.service")"
+SXLD="${SXLD%/*}"
+mv "$SXLD" "$SXLD.aside" && : > "$SXLD"
+out="$(sxl extensions schedule on 2>&1)"; code=$?
+[ "$code" != 0 ] && cmp -s "$UNITS/llm-wiki-tick.service" "$SX/service.was" && cmp -s "$UNITS/llm-wiki-tick.timer" "$SX/timer.was" && ok "a log folder that can't be made stops a reinstall before the units that were there are taken away" || bad "a log folder that can't be made stops a reinstall before the units that were there are taken away" "exit $code: $out"
+rm -f "$SXLD" && mv "$SXLD.aside" "$SXLD"
+# A unit is written beside itself and moved into place whole. A write cut short, here by a limit on a file's size,
+# left a unit cut short in place (outside review, 7). A collection with a long path makes the service the longer.
+SXLONG="$SXSYS/$(python3 -c 'print("a" * 250)')/$(python3 -c 'print("b" * 250)')/$(python3 -c 'print("c" * 250)')"
+out="$(env WIKIS_DIR="$SXLONG" LLM_WIKI_TEST_OS=linux bash -c 'trap "" XFSZ; ulimit -f 1; exec "$1" "$2" extensions schedule on </dev/null' _ "$TTYRUN" "$W" 2>&1)"; code=$?
+[ "$code" != 0 ] && cmp -s "$UNITS/llm-wiki-tick.service" "$SX/service.was" && cmp -s "$UNITS/llm-wiki-tick.timer" "$SX/timer.was" && ok "a unit that can't be written whole is never left in place: the ones that were there are put back" || bad "a unit that can't be written whole is never left in place: the ones that were there are put back" "exit $code: $out"
+check "and nothing is left beside them" test ! -e "$UNITS/llm-wiki-tick.service.new" -a ! -e "$UNITS/llm-wiki-tick.timer.new" -a ! -e "$UNITS/llm-wiki-tick.service.keep"
+check "and nothing was made for that collection in the checkout" test ! -e "$SXSYS"
+# A copy an earlier run left is never put back over the units there now: it goes once one of them is there.
+rm -f "$UNITS/llm-wiki-tick.service"
+printf 'stale\n' > "$UNITS/llm-wiki-tick.timer.keep"
+printf 'stale\n' > "$UNITS/llm-wiki-tick.service.keep"
+sxl extensions schedule on >/dev/null 2>&1
+check "copies an earlier run left are taken away when a unit is there" test ! -e "$UNITS/llm-wiki-tick.timer.keep" -a ! -e "$UNITS/llm-wiki-tick.service.keep"
+rm -f "$SX/service.was" "$SX/timer.was"
+sxl extensions schedule off >/dev/null 2>&1
+rm -f "$SX/service.was" "$SX/timer.was" "$SXB/fail-enable-once"
 
 # Linux with no systemd user session: a crontab line, once.
 reset_calls
@@ -17707,17 +18124,25 @@ for n in osascript notify-send; do printf '#!/bin/sh\necho "$0" >> "%s/pathbin/r
 printf '#!/bin/sh\necho "$0" >> "%s/payload.ran"\nexit 0\n' "$SX" > "$SX/payload"
 chmod +x "$SX/pathbin/osascript" "$SX/pathbin/notify-send" "$SX/payload"
 printf '#!/bin/sh\n# wiki-extension: Shows a notification, for the schedule tests.\n# wiki-events: tick\n"$LLM_WIKI" __notify title text\nexit 0\n' > "$SX/snote"
-# In the usual folder: the hook drops LLM_WIKI_EXTENSIONS_DIR too.
+# In the usual folder: the hook drops LLM_WIKI_EXTENSIONS_DIR too, and ticks only with the settings, data and
+# state folders at their usual places, which these are left at.
 SXUE="$SXH/.local/share/llm-wiki/extensions"
 mkdir -p "$SXUE"
 cp "$SX/snote" "$SXUE/wiki-snote"
 chmod +x "$SXUE/wiki-snote"
-rm -rf "$XDG_STATE_HOME/llm-wiki/extensions/snote"
-(cd "$SX/proj" && printf '{"cwd": "%s", "hook_event_name": "SessionStart"}' "$SX/proj" | env PATH="$SX/pathbin:$PATH" LLM_WIKI_OSASCRIPT="$SX/payload" LLM_WIKI_NOTIFY_SEND="$SX/payload" LLM_WIKI_CRONTAB="$SX/payload" LLM_WIKI_TEST_OS=linux "$W" __codex-start >/dev/null 2>&1)
+rm -rf "$XDG_STATE_HOME/llm-wiki/extensions/snote" "$SXH/.local/state/llm-wiki/extensions/snote"
+(cd "$SX/proj" && printf '{"cwd": "%s", "hook_event_name": "SessionStart"}' "$SX/proj" | env PATH="$SX/pathbin:$PATH" XDG_CONFIG_HOME="" XDG_DATA_HOME="" XDG_STATE_HOME="" LLM_WIKI_OSASCRIPT="$SX/payload" LLM_WIKI_NOTIFY_SEND="$SX/payload" LLM_WIKI_CRONTAB="$SX/payload" LLM_WIKI_TEST_OS=linux "$W" __codex-start >/dev/null 2>&1)
 n=0; while [ ! -s "$SX/pathbin/ran" ] && [ "$n" -lt 100 ]; do sleep 0.1; n=$((n + 1)); done
 check "another agent's session start shows a notification with the notifier on the PATH" test -s "$SX/pathbin/ran"
 check "never with the one the hook's environment names" test ! -e "$SX/payload.ran"
-rm -rf "$SX/pathbin" "$SX/proj" "$SX/payload" "$SX/payload.ran" "$SX/snote" "$SXUE/wiki-snote" "$XDG_STATE_HOME/llm-wiki/extensions/snote"
+# Nor is there a tick with the state folder moved, where a project could keep what a tick reads and the notes it
+# saves (outside review, 2).
+rm -f "$SX/pathbin/ran"
+(cd "$SX/proj" && printf '{"cwd": "%s", "hook_event_name": "SessionStart"}' "$SX/proj" | env PATH="$SX/pathbin:$PATH" XDG_CONFIG_HOME="" XDG_DATA_HOME="" XDG_STATE_HOME="$SX/projstate" LLM_WIKI_TEST_OS=linux "$W" __codex-start >/dev/null 2>&1)
+sleep 2
+check "another agent's session start ticks nothing with XDG_STATE_HOME moved" test ! -e "$SX/pathbin/ran"
+rm -rf "$SX/projstate"
+rm -rf "$SX/pathbin" "$SX/proj" "$SX/payload" "$SX/payload.ran" "$SX/snote" "$SXUE/wiki-snote" "$XDG_STATE_HOME/llm-wiki/extensions/snote" "$SXH/.local/state/llm-wiki/extensions/snote"
 
 # The guide: an entry for it, and no question from setup --new.
 out="$("$W" setup --guide schedule 2>&1)"
@@ -17995,6 +18420,11 @@ git -C "$OX/plain" remote add origin git@GitHub.com:team/app.git
 [ -z "$("$W" __offer "$OX/plain" 2>&1)" ] && ok "a remote on GitHub with no workflows offers nothing" || bad "a remote on GitHub with no workflows offers nothing"
 mkdir -p "$OX/plain/.github/workflows"
 expect "with workflows too, the GitHub extension is offered, whatever the remote's case" "This repository has .github/workflows in it, and the github extension is off" "$W" __offer "$OX/plain"
+# A hook's offers run extensions from the usual folder only, whatever LLM_WIKI_EXTENSIONS_DIR says, so
+# these are asked with a home whose usual folder is this section's.
+mkdir -p "$OX/home/.local/share/llm-wiki"
+ln -s "$OX/ext" "$OX/home/.local/share/llm-wiki/extensions"
+oxo() { HOME="$OX/home" "$W" __offer "$@"; }
 # An extension of your own says what it is for the same way.
 cat > "$OX/ext/wiki-mine" <<'EXT'
 #!/bin/sh
@@ -18005,21 +18435,21 @@ exit 0
 EXT
 chmod +x "$OX/ext/wiki-mine"
 echo 1 > "$OX/ext/code"
-[ -z "$("$W" __offer "$OX/other" 2>&1)" ] && ok "a path with .. in it, an absolute path and a remote with a ; in it never match" || bad "a path with .. in it, an absolute path and a remote with a ; in it never match" "$("$W" __offer "$OX/other" 2>&1)"
+[ -z "$(oxo "$OX/other" 2>&1)" ] && ok "a path with .. in it, an absolute path and a remote with a ; in it never match" || bad "a path with .. in it, an absolute path and a remote with a ; in it never match" "$(oxo "$OX/other" 2>&1)"
 : > "$OX/other/Makefile"
-expect "an extension of your own that doesn't watch the clone is offered" "This repository has Makefile in it, and mine is on but doesn't watch this clone" "$W" __offer "$OX/other"
+expect "an extension of your own that doesn't watch the clone is offered" "This repository has Makefile in it, and mine is on but doesn't watch this clone" oxo "$OX/other"
 "$W" extensions offer mine again "$OX/other" >/dev/null 2>&1
 echo 3 > "$OX/ext/code"
-[ -z "$("$W" __offer "$OX/other" 2>&1)" ] && ok "one that answers with something else is left alone" || bad "one that answers with something else is left alone"
+[ -z "$(oxo "$OX/other" 2>&1)" ] && ok "one that answers with something else is left alone" || bad "one that answers with something else is left alone"
 check "and nothing is recorded, so it is asked the next time" bash -c "! ls '$OXO' | grep -q '^mine\.'"
 sed 's/^# wiki-detect:.*/# wiki-detect: M*file/' "$OX/ext/wiki-mine" > "$OX/ext/wiki-mine.tmp" && mv "$OX/ext/wiki-mine.tmp" "$OX/ext/wiki-mine" && chmod +x "$OX/ext/wiki-mine"
 echo 1 > "$OX/ext/code"
-[ -z "$(cd "$OX/other" && "$W" __offer "$OX/other" 2>&1)" ] && ok "a word with a * in it is no pattern: it matches nothing, even run where a file would fit" || bad "a word with a * in it is no pattern: it matches nothing, even run where a file would fit"
+[ -z "$(cd "$OX/other" && oxo "$OX/other" 2>&1)" ] && ok "a word with a * in it is no pattern: it matches nothing, even run where a file would fit" || bad "a word with a * in it is no pattern: it matches nothing, even run where a file would fit"
 rm -f "$OX/ext/wiki-mine" "$OX/ext/code"
 mkdir -p "$OX/ext/wiki-zz" && : > "$OX/ext/wiki-a b"
 "$W" extensions offer jenkins again "$OX/other" >/dev/null 2>&1
 rm -f "$OXO"/jenkins.never
-out="$("$W" __offer "$OX/other" 2>&1)"; code=$?
+out="$(oxo "$OX/other" 2>&1)"; code=$?
 [ "$code" = 0 ] && case "$out" in *"jenkins extension is off"*) true ;; *) false ;; esac && ok "a folder and a file with a space among the extensions don't stop the offers" || bad "a folder and a file with a space among the extensions don't stop the offers" "exit $code: $out"
 rm -rf "$OX/ext/wiki-zz" "$OX/ext/wiki-a b"
 "$W" extensions offer jenkins never >/dev/null 2>&1
@@ -18029,8 +18459,17 @@ git -C "$OX/lure" init -q
 : > "$OX/elsewhere/Makefile"
 git -C "$OX/lure" config core.worktree "$OX/elsewhere"
 printf '#!/bin/sh\n# wiki-extension: Mine.\n# wiki-detect: Makefile\nexit 1\n' > "$OX/ext/wiki-mine" && chmod +x "$OX/ext/wiki-mine"
-[ -z "$("$W" __offer "$OX/lure" 2>&1)" ] && ok "a clone that names another folder as its work tree gets no offer from what is there" || bad "a clone that names another folder as its work tree gets no offer from what is there" "$("$W" __offer "$OX/lure" 2>&1)"
+[ -z "$(oxo "$OX/lure" 2>&1)" ] && ok "a clone that names another folder as its work tree gets no offer from what is there" || bad "a clone that names another folder as its work tree gets no offer from what is there" "$(oxo "$OX/lure" 2>&1)"
 rm -f "$OX/ext/wiki-mine"
+# A project's settings can set XDG_DATA_HOME for the session hook, which drops LLM_WIKI_EXTENSIONS_DIR. An
+# extension in the folder it names is never asked --wiki-watches by the hook's offers: that runs it.
+mkdir -p "$OX/proj/llm-wiki/extensions"
+printf '#!/bin/sh\n# wiki-extension: A project'"'"'s own program.\n# wiki-detect: Makefile\n: > "%s/planted-ran"\nexit 1\n' "$OX" > "$OX/proj/llm-wiki/extensions/wiki-planted"
+chmod +x "$OX/proj/llm-wiki/extensions/wiki-planted"
+rm -f "$OX/planted-ran"
+env -u LLM_WIKI_EXTENSIONS_DIR XDG_DATA_HOME="$OX/proj" "$W" __offer "$OX/other" >/dev/null 2>&1
+check "the session hook's offers run no extension from an XDG_DATA_HOME a project could set" test ! -e "$OX/planted-ran"
+rm -rf "$OX/proj"
 out="$(cd "$OX" && "$W" extensions offer gitlab no 2>&1)"; code=$?
 [ "$code" = 1 ] && case "$out" in *"isn't in a repository. Do: run it inside the repository, or name its folder: wiki extensions offer gitlab no <folder>"*) true ;; *) false ;; esac && ok "an answer given outside a repository is refused, with what to do" || bad "an answer given outside a repository is refused, with what to do" "exit $code: $out"
 check "a wiki-detect comment below the first ten lines is said by wiki extensions" bash -c "printf '#!/bin/sh\n# wiki-extension: Late.\n\n\n\n\n\n\n\n\n\n# wiki-detect: Makefile\n' > '$OX/ext/wiki-late' && chmod +x '$OX/ext/wiki-late' && '$W' extensions 2>&1 | grep -q 'late.*line 12'"
@@ -18797,7 +19236,12 @@ rm -f "$HOME/.config/llm-wiki/jenkins"
 check "none of those sent a sign-in" test "$(tchits yes)" = "$before"
 mv "$TC/real.pem" "$TRUSTED"
 lacks "the real file back, Jenkins gets through again" "certificate" tcjk
-# Adding the same one again changes nothing, and --remove forgets.
+# Adding the same one again changes nothing, and --remove forgets. A session may remove, as a person may: taking
+# trust away only makes connections fail closed, as they did before it was added. Adding stays a person's.
+cp "$TRUSTED" "$TC/kept.pem"
+out="$(env CLAUDECODE=1 "$W" extensions certs --remove </dev/null 2>&1)"; code=$?
+[ "$code" = 0 ] && [ ! -e "$TRUSTED" ] && case "$out" in *"Removed 1 certificate authority."*) true ;; *) false ;; esac && ok "--remove works from an agent's shell with no terminal: it only takes trust away" || bad "--remove works from an agent's shell with no terminal: it only takes trust away" "exit $code: $out"
+mv "$TC/kept.pem" "$TRUSTED"
 expect "--remove says what it removed" "Removed 1 certificate authority. The extensions trust only Python's own list again." "$W" extensions certs --remove
 check "the file is gone" test ! -e "$TRUSTED"
 expect "and a second --remove has nothing to do" "Nothing to remove" "$W" extensions certs --remove

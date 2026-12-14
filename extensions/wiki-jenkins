@@ -18,7 +18,6 @@ rebuilds anything, never pushes, and starts no agent to fix anything. The API to
 the Jenkins address you set, and is never printed, logged, stored or put in an error.
 """
 import base64
-import contextlib
 import datetime
 import importlib.util
 import hashlib
@@ -64,12 +63,20 @@ def _beside(name):
 tls_trust = _beside("tls_trust")
 
 from ci_common import (KEEP_BYTES, KEEP_DAYS, KEEP_LINES, NOTICE_DAYS, clean, clear_notice, die, die_usage, first_line, is_yes,
-                       known_in_wikis, read_conf, set_conf, signature_of, stale, unfit)
+                       known_in_wikis, read_conf, signature_of, stale, unfit)
 
 CONFIG_DIR = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "llm-wiki")
 CONFIG = os.path.join(CONFIG_DIR, "jenkins")
 STATE_HOME = os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state")
 STATE_DIR = os.path.join(STATE_HOME, "llm-wiki", "extensions", "jenkins")
+
+
+def set_conf(path, key, value):
+    """Every write of the settings file is made under the settings lock (ci_common.set_conf_locked), as a change made
+    from what it holds is: no write made meanwhile is lost."""
+    cc.set_conf_locked(STATE_DIR, path, key, value)
+
+
 STATE_FILE = os.path.join(STATE_DIR, "state.json")
 LOG_DIR = os.path.join(STATE_DIR, "logs")
 STATE_LOCK = os.path.join(STATE_DIR, "state.lock")
@@ -618,18 +625,24 @@ def default_branch(folder):
 
 # ---- the watch list: folder=job ------------------------------------------------------------------
 
-def watch_entries(conf=None):
-    """[(folder, job)] in the watch setting, as written."""
+def watch_written(conf=None):
+    """[(folder, job)] in the watch setting, the folder as the file has it: a ~ stays a ~, so a command that writes the
+    list back never writes in its place a folder under a HOME it was given."""
     conf = conf if conf is not None else read_conf(CONFIG)
     out = []
     for raw in conf.get("watch", "").split(","):
         if "=" not in raw:
             continue
         folder, job = raw.rsplit("=", 1)
-        folder, job = os.path.expanduser(folder.strip()), job.strip()
+        folder, job = folder.strip(), job.strip()
         if folder and job:
             out.append((folder, job))
     return out
+
+
+def watch_entries(conf=None):
+    """[(folder, job)] in the watch setting, ~ opened out."""
+    return [(os.path.expanduser(f), j) for f, j in watch_written(conf)]
 
 
 def write_watch(entries):
@@ -721,7 +734,8 @@ def skipped(top, conf):
 def unskip(top, conf):
     if skipped(top, conf):
         mine = cc.common_dir(top)
-        set_conf(CONFIG, "job_skip", ", ".join(p for p in conf["job_skip"] if os.path.realpath(p) != top and not (mine and cc.common_dir(p) == mine)))
+        set_conf(CONFIG, "job_skip", ", ".join(p for p in cc.listed(read_conf(CONFIG), "job_skip")
+                                               if os.path.realpath(os.path.expanduser(p)) != top and not (mine and cc.common_dir(os.path.expanduser(p)) == mine)))
 
 
 def path_fits_file(top):
@@ -1009,7 +1023,7 @@ def cmd_watch(args):
             unskip(top, conf)
             print(f"{top} is already watched, for {job}.")
             return 0
-        write_watch(entries + [(top, job)])
+        write_watch(watch_written() + [(top, job)])
         unskip(top, conf)
     print(f"Watching {top} for the Jenkins job {job}. The tick event looks at it with the other watched folders, once a day unless {CMD} extensions every jenkins says otherwise.")
     print(f"To look now: {CMD} jenkins check {top}")
@@ -1034,32 +1048,30 @@ def cmd_unwatch(args):
 
     def same(f):
         return os.path.realpath(f) == top or bool(mine and cc.common_dir(f) == mine)
+    # The lists are written back as the file has them: a ~ read with a HOME the command was given would write another
+    # folder in its place.
     with settings_lock():
-        entries = settings(raw=True)["watch"]
-        keep = [(f, j) for f, j in entries if not (same(f) and (job is None or j == job))]
+        entries = watch_written()
+        keep = [(f, j) for f, j in entries if not (same(os.path.expanduser(f)) and (job is None or j == job))]
         if len(keep) == len(entries):
             print(f"{top} wasn't watched.")
             return 0
         write_watch(keep)
         conf = settings(raw=True)
-        gone = not any(same(f) for f, _ in keep)
+        gone = not any(same(os.path.expanduser(f)) for f, _ in keep)
         if gone and conf["job_auto"] and derived_job(top, conf) and not skipped(top, conf) and path_fits_file(top):
-            set_conf(CONFIG, "job_skip", ", ".join(conf["job_skip"] + [top]))
+            set_conf(CONFIG, "job_skip", ", ".join(cc.listed(read_conf(CONFIG), "job_skip") + [top]))
             print(f"No longer watching {top}, and job_auto won't watch it again. {CMD} jenkins watch {top} undoes that.")
             return 0
     print(f"No longer watching {top}.")
     return 0
 
 
-@contextlib.contextmanager
 def settings_lock():
     """One change to the settings file at a time, made from what it holds: a session that starts in a new clone with
     job_auto on adds it while a typed watch or unwatch may be changing the list. A command that can't have the lock
     within ten seconds stops, and writes nothing."""
-    with cc.conf_lock(STATE_DIR) as held:
-        if not held:
-            die(f"couldn't lock {CONFIG} to change it, so nothing was written. Do: run it again")
-        yield
+    return cc.settings_locked(STATE_DIR, CONFIG)
 
 
 def wiki_watches(args):
@@ -1650,9 +1662,9 @@ def wiki_set(args):
             # folder on disk, every link followed, and its job. An entry written as it is in the list stays so. Any
             # other is kept as that folder on disk too: a link that leads to a watched clone today could be pointed at
             # another tomorrow.
-            listed = list(conf["watch"])
-            have = [(os.path.realpath(os.path.expanduser(f)), j) for f, j in listed]
-            entries, seen = [], set()
+            # Compared with the list as the file has it, so that a ~ in it is never read with a HOME the command was
+            # given: what is kept is cc.kept_as's, never a folder the list doesn't name. Read under the settings lock.
+            given = []
             for p in parts:
                 if "=" not in p:
                     die_usage(f"{p} isn't folder=job, such as ~/dev/app=team/app")
@@ -1665,16 +1677,22 @@ def wiki_set(args):
                 why = job_problem(j.strip())
                 if why:
                     die_usage(f"the job {clean(j, 60)!r} {why}")
-                job = j.strip()
-                real = os.path.realpath(full)
-                keep = full if (full, job) in listed else real
-                if (keep, job) not in listed and (real, job) not in have:
-                    die_usage(f"a session can only take entries off watch, and {clean(p, 120)} isn't watched yet. The tick reads a watched job's "
-                              f"builds by itself, and notes them in a wiki once remember is on, so the user adds one: {CMD} jenkins watch <folder> <job>")
-                if (real, job) not in seen:
-                    seen.add((real, job))
-                    entries.append((keep, job))
-            out = ", ".join(f"{f}={j}" for f, j in entries)
+                given.append((p, f.strip(), j.strip()))
+            with settings_lock():
+                written = watch_written()
+                entries, seen = [], set()
+                for p, f, job in given:
+                    keep = cc.kept_as([w for w, wj in written if wj == job and w], f)
+                    if keep is None:
+                        die_usage(f"a session can only take entries off watch, and {clean(p, 120)} isn't watched yet. The tick reads a watched job's "
+                                  f"builds by itself, and notes them in a wiki once remember is on, so the user adds one: {CMD} jenkins watch <folder> <job>")
+                    real = os.path.realpath(os.path.expanduser(f))
+                    if (real, job) not in seen:
+                        seen.add((real, job))
+                        entries.append((keep, job))
+                set_conf(CONFIG, key, ", ".join(f"{f}={j}" for f, j in entries))
+            print(f"{key} set in {CONFIG}")
+            return 0
     elif key == "job_pattern":
         if not clear:
             why = pattern_problem(value)

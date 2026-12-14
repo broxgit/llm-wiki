@@ -219,10 +219,71 @@ def write_watch(config, paths):
     set_conf(config, "watch", ", ".join(paths))
 
 
+def listed(conf, key):
+    """The entries of a list setting, separated by commas, as the file has them: a ~ stays a ~, so a command run with
+    HOME set to another folder never writes that folder back in its place."""
+    return [p.strip() for p in conf.get(key, "").split(",") if p.strip()]
+
+
+def watched_as_written(config, conf=None):
+    """The folders in the watch setting of a settings file, as the file has them: a ~ stays a ~."""
+    return listed(conf if conf is not None else read_conf(config), "watch")
+
+
+def kept_as(written, given):
+    """What a session's --wiki-set watch keeps for a folder it names, from the list as written: None when that
+    folder isn't watched. An entry given as the list has it stays so. Any other is the entry that is that folder:
+    one written with ~ is kept as written, so a command run with HOME set to another folder can't turn it into
+    that folder, and any other is kept as the folder it is on disk, every link followed: a link that leads to a
+    watched clone today could be pointed at another tomorrow."""
+    if given in written:
+        return given
+    real = os.path.realpath(os.path.expanduser(given))
+    for w in written:
+        if os.path.realpath(os.path.expanduser(w)) == real:
+            return w if w.startswith("~") else real
+    return None
+
+
+# The state folders whose settings lock this process holds. Taking it again inside is a no-op, so every write of the
+# settings file can take it, a write inside a change made from the list too. It is the only lock taken around a write
+# of the settings file, and never with another held: one order.
+_SETTINGS_HELD = set()
+
+
+@contextlib.contextmanager
 def conf_lock(state_dir):
     """One writer of an extension's settings file at a time, for a change made from what the file held: read it inside,
-    then write it. The lock file is in the extension's own state folder. Yields whether it is held, as state_lock does."""
-    return state_lock(state_dir, os.path.join(state_dir, "settings.lock"))
+    then write it. The lock file is in the extension's own state folder. Yields whether it is held, as state_lock does.
+    Held already by this process, it is held."""
+    key = os.path.realpath(state_dir)
+    if key in _SETTINGS_HELD:
+        yield True
+        return
+    with state_lock(state_dir, os.path.join(state_dir, "settings.lock")) as held:
+        if held:
+            _SETTINGS_HELD.add(key)
+        try:
+            yield held
+        finally:
+            if held:
+                _SETTINGS_HELD.discard(key)
+
+
+@contextlib.contextmanager
+def settings_locked(state_dir, config):
+    """conf_lock, for a command typed by a person or a session: one that can't have the lock within ten seconds stops,
+    and writes nothing."""
+    with conf_lock(state_dir) as held:
+        if not held:
+            die(f"couldn't lock {config} to change it, so nothing was written. Do: run it again")
+        yield
+
+
+def set_conf_locked(state_dir, path, key, value):
+    """set_conf under the settings lock, as every write of an extension's settings file is."""
+    with settings_locked(state_dir, path):
+        set_conf(path, key, value)
 
 
 def folder_arg(args, what, ext):
@@ -884,6 +945,7 @@ def stale(created):
 # kept in the extension's own state folder, on this machine, and tried again at each tick until one wiki covers it.
 HELD_FILE = "notes-held.json"
 HELD_LOCK = "notes-held.lock"
+HELD_RETRY_LOCK = "notes-retry.lock"
 HELD_MAX = 20
 
 
@@ -975,21 +1037,28 @@ def good_entry(e):
 
 def retry_held(state_dir):
     """At a tick: each kept note is saved once one wiki covers its repository. What still stops one is said when
-    it first stops it and when that changes, not at every tick. True unless a save failed and should be tried again."""
+    it first stops it and when that changes, not at every tick. True unless a save failed and should be tried again.
+    One retry at a time, under a lock of its own. The held notes' lock is held only to read them and to write back
+    what changed: asking which wiki covers a name, saving and syncing take a while, and a note kept meanwhile
+    (hold_note) waited for them, or wasn't kept (code review W2-4-F12)."""
     path = os.path.join(state_dir, HELD_FILE)
     if not os.path.exists(path) or not os.environ.get("LLM_WIKI") or not os.environ.get("WIKIS_DIR"):
         return True
-    ok = True
-    with state_lock(state_dir, os.path.join(state_dir, HELD_LOCK)) as held:
-        if not held:
+    lock = os.path.join(state_dir, HELD_LOCK)
+    with state_lock(state_dir, os.path.join(state_dir, HELD_RETRY_LOCK)) as alone:
+        if not alone:
             print(f"couldn't lock {path}, so the notes kept there wait for the next tick.")
             return False
-        notes = held_notes(path)
-        changed = False
+        with state_lock(state_dir, lock) as held:
+            if not held:
+                print(f"couldn't lock {path}, so the notes kept there wait for the next tick.")
+                return False
+            notes = held_notes(path)
+        ok = True
+        gone, said = set(), {}
         for nid, e in list(notes.items()):
             if not good_entry(e):
-                del notes[nid]
-                changed = True
+                gone.add(nid)
                 continue
             repo, cover = e["repo"], e["cover"]
             found, failed = covering(cover)
@@ -998,8 +1067,7 @@ def retry_held(state_dir):
             elif len(found) == 1:
                 coll, folder, wiki = found[0]
                 if write_note(repo, coll, folder, wiki, e["what"], e["lines"], bool(e.get("flaky"))):
-                    del notes[nid]
-                    changed = True
+                    gone.add(nid)
                 else:
                     ok = False
                 continue
@@ -1011,10 +1079,21 @@ def retry_held(state_dir):
                          f"Run: {CMD} --collection <collection> cover <wiki> {cover}")
             if answer != e.get("said"):
                 print(words)
-                e["said"] = answer
-                changed = True
-        if changed:
-            write_state(state_dir, path, {"notes": notes})
+                said[nid] = answer
+        if not gone and not said:
+            return ok
+        # Read again, so a note kept meanwhile stays.
+        with state_lock(state_dir, lock) as held:
+            if not held:
+                print(f"couldn't lock {path} to take out the notes saved just now, so the next tick may save them again.")
+                return False
+            now = held_notes(path)
+            for nid in gone:
+                now.pop(nid, None)
+            for nid, answer in said.items():
+                if isinstance(now.get(nid), dict):
+                    now[nid]["said"] = answer
+            write_state(state_dir, path, {"notes": now})
     return ok
 
 

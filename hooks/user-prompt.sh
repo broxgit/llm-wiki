@@ -15,6 +15,8 @@
 [ -z "${LLM_WIKI_BACKGROUND:-}" ] || exit 0
 # No program the environment names is run from a hook: see hooks/session-start.sh.
 unset LLM_WIKI_GO LLM_WIKI_EXTENSIONS_DIR LLM_WIKI_HELPER_DIR
+LLM_WIKI_HOOK_RUN=1
+export LLM_WIKI_HOOK_RUN
 command -v python3 >/dev/null 2>&1 || exit 0
 root="${CLAUDE_PLUGIN_ROOT:-$(cd "$(dirname "$0")/.." 2>/dev/null && pwd)}"
 [ -x "$root/wiki.sh" ] || exit 0

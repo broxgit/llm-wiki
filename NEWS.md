@@ -4,6 +4,13 @@ What's new in llm-wiki outside the handbook, written for the person using it. Ha
 
 Format: one `## YYYY-MM-DD: title` section per entry, newest first. The date is the day the entry is written, in UTC, and several entries can share a day. Each title is different. Under it, one line starting `- ` for each change a user would notice, four at most, and nothing else. Leave out what they wouldn't notice: the pull request has that. Add a `- Do:` line only when there is something for them to do. `wiki update` prints these as they are, so a long entry is a long update.
 
+## 2026-12-14: Extensions: the sync queue, watch lists and the Linux schedule
+
+- A sync in a wiki whose name is very long, holds an @, or looks like an option now reaches its extensions' sync run.
+- On Linux, `wiki extensions schedule on` puts back the timer that was there when the new one won't start.
+- `wiki github comments` and `wiki gitlab comments` say when they can't tell who you are, so your own comments may be shown.
+- Codex, Cursor and Antigravity session starts run extensions only from the usual folder, as Claude Code's already did.
+
 ## 2026-12-03: An agent's shell is refused in three more places
 
 - A file of your own named like a shipped extension no longer lets an agent turn that extension on. A person at a terminal does.
