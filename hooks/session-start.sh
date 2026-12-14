@@ -483,6 +483,20 @@ if [ "$left" -gt 0 ]; then
 
 $left note(s) in raw/${leftn:+ ($leftn)} are waiting to be compiled. The user's request comes first: answer it, then compile them at the first pause, as one batch if there are five or more. See the handbook's session start and rules/compile.md."
 fi
+# Lint is due at 10 ingests since the last lint, and the handbook's one trigger for it is the end
+# of a compile. With background compile on, sessions leave the compiling to the unattended run,
+# which doesn't lint, so the wiki would never be linted (issue 276). Then this says so, as wiki
+# start does. The setting is read as wiki.sh's compile_get reads it, and the ingests are counted
+# as its lint_since counts them: change them together.
+if [ "$(LC_ALL=C sed -n 's/^auto=//p' "${XDG_CONFIG_HOME:-$HOME/.config}/llm-wiki/compile" 2>/dev/null | LC_ALL=C sed -n 1p)" = on ]; then
+  since="$(LC_ALL=C awk '/^## [0-9-]+ lint/{n=0} /^## [0-9-]+ ingest/{n++} END{print n+0}' "$wiki/log.md" 2>/dev/null || true)"
+  case "$since" in '' | *[!0-9]*) since=0 ;; esac
+  if [ "$since" -ge 10 ]; then
+    ctx="$ctx
+
+Lint is due in ${wiki##*/}: $since ingests since the last lint, and background compile doesn't lint. Do: at the first pause, lint it as rules/lint.md says."
+  fi
+fi
 # Extensions that work by themselves get their tick, as wiki start gives them, once their
 # interval has passed. Started apart, with nothing to read from it, so the hook neither waits
 # for it nor holds the session's start: wiki.sh decides what is due and runs it in the
