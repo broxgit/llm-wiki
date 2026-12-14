@@ -147,7 +147,7 @@ env STYLE_OVERRIDE=off bash "$REPO/ui.sh" 2>&1 | normalize >"$DEST.new/kit-plain
   # A list with a blank line between entries, not a table, so pull requests that each move one
   # command don't touch neighbouring lines.
   awk -F '\t' '{ printf "- `%s`: %s. Pieces: %s. [%s](%s)\n\n", $1, $2, $3, $4, $4 }' "$INDEX"
-  echo "Plain by design, since an agent or a program reads them: \`start\`, \`capture\`, \`sync\`, \`find\`, \`which\`, \`pending\`, \`patterns\`, \`lint\`, \`index\`, \`log\`, \`lock\`, \`compile\`, \`mcp\`, \`journal\`, \`standup\`, \`tour\`, \`report\`, \`stats\`, \`completion\`, and every command that begins \`__\`."
+  echo "Plain by design, since an agent or a program reads them: \`start\`, \`capture\`, \`sync\`, \`find\`, \`which\`, \`pending\`, \`patterns\`, \`lint\`, \`index\`, \`log\`, \`lock\`, \`compile\`, \`mcp\`, \`standup\`, \`tour\`, \`report\`, \`stats\`, \`completion\`, \`setup --guide\`, \`setup --pending\`, \`open --data\`, \`pages --data\`, \`journal\` except its \`depth\`, \`set\`, \`keep\`, \`on\` and \`off\`, and every command that begins \`__\`."
 } >"$DEST.new/README.md"
 
 if [ "$check" = yes ]; then

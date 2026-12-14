@@ -9951,9 +9951,11 @@ body = m.group(2).strip("\n")
 # An inline command, with the line that introduces it, becomes an instruction to run it.
 def run(mo):
     what = mo.group(1).rstrip(", ")
-    args = mo.group(2).replace("$ARGUMENTS", "<options the user gave, if any>").strip()
+    # The options come from the line that introduces the command, where [options] stands for
+    # what the user may add. The command itself has none: it is run before the user's words are read.
+    args = re.sub(r"\[[^\]]*\]", "<options the user gave, if any>", mo.group(2)).strip()
     return "Run `%s %s` for %s, and read its output." % (cmd, args, what[:1].lower() + what[1:])
-body = re.sub(r'^(.*?) from `wiki\.sh[^`]*`:\n\n!`"\$\{CLAUDE_PLUGIN_ROOT\}/wiki\.sh" ?(.*)`$', run, body, flags=re.M)
+body = re.sub(r'^(.*?) from `wiki\.sh ?([^`]*)`:\n\n!`"\$\{CLAUDE_PLUGIN_ROOT\}/wiki\.sh" ?(.*)`$', run, body, flags=re.M)
 body = body.replace("($ARGUMENTS)", "(from the user's request)")
 body = body.replace("$ARGUMENTS", "whatever the user asked for")
 print("---\nname: %s\ndescription: %s. Use when the user asks for it by name (%s) or in their own words.\n---\n\n%s\n\n%s" % (name, desc, name, mark, body))
@@ -12315,6 +12317,32 @@ restart_note() {
   ui_item warn "Quit and reopen the Claude app$([ "$(cursor_state)" = none ] || echo ' and Cursor'), and restart terminal sessions, so they load the new plugin."
 }
 
+# up_marketplace <name>: refresh a marketplace, showing what claude prints as it prints it
+# (standard output and standard error each where they were). When it fails because port 22
+# is closed, refused or timed out, a short hint follows it, since git reaches GitHub over
+# SSH when a rewrite rule turned its HTTPS address into one. The status is claude's own.
+up_marketplace() {
+  local log out
+  log="$(mktemp)"
+  out=0
+  { { claude plugin marketplace update "$1" | tee -a "$log"; } 2>&1 1>&3 | tee -a "$log" >&2; } 3>&1 || out=1
+  if [ "$out" != 0 ] && up_port22_closed "$log"; then
+    say_warn_err "That looks like a network that blocks SSH on port 22. Do: send SSH over port 443 through ssh.github.com, by adding these lines to ~/.ssh/config: Host github.com, Hostname ssh.github.com, Port 443, User git. Then run $WIKI_CMD update again."
+    say_warn_err "git uses SSH here when a rewrite rule changes the HTTPS address into one. To see the rules, run: $(typed_err "git config --get-regexp 'url\..*insteadof'")"
+  fi
+  rm -f "$log"
+  return "$out"
+}
+
+# up_port22_closed <file>: its text, from ssh through git, says port 22 closed on it, was
+# refused, timed out or was reset. Port 22, not 2222 or 22022.
+up_port22_closed() {
+  # awk reads it all, so the pipe is never closed early under pipefail.
+  LC_ALL=C tr -d '\000-\010\013-\037\177' < "$1" 2>/dev/null | LC_ALL=C awk '
+    /port 22([^0-9]|$)/ && /Connection (closed|refused|timed out|reset)|[Oo]peration timed out/ { hit = 1 }
+    END { exit hit ? 0 : 1 }'
+}
+
 cmd_update() {
   local wikis_only=0 new k
   while [ $# -gt 0 ]; do
@@ -12330,7 +12358,7 @@ cmd_update() {
   if from_plugin; then
     command -v claude >/dev/null 2>&1 || die "no claude command, so the plugin can't be updated from here"
     k="$(plugin_key)"
-    claude plugin marketplace update "${k#*@}" || die "couldn't refresh the ${k#*@} marketplace"
+    up_marketplace "${k#*@}" || die "couldn't refresh the ${k#*@} marketplace"
     claude plugin update "$k" || die "couldn't update $k"
     k="$(plugin_installed)"
     [ -n "$k" ] && [ -x "$k/wiki.sh" ] && new="$k/wiki.sh"
@@ -17345,10 +17373,42 @@ cmd_report() {
   today="$(journal_today)"
   start="$(since_to_date "$today" "$since" 2>/dev/null)" && report_range "$start" "$today" \
     || die_usage "--since takes lastworkday, yesterday, today, week, lastweek, a number of days like 7d, or a date that is in the calendar"
+  # A person at a terminal gets the prose broken at spaces, to the width of the terminal. An agent
+  # or a pipe gets the lines whole: a program reading the report wants no wrapping.
+  if for_a_person; then
+    _ui_width
+    report_print "$start" "$today" person | report_wrap "$_UI_W"
+  else
+    report_print "$start" "$today" agent
+  fi
+}
+
+# report_wrap <width>: what the report printed, with each line of prose that runs past the width
+# broken at spaces. A heading, a table row and an indented line stay as they are, and the rest of
+# a list item is indented under its text. A word longer than the width keeps its own line.
+report_wrap() {
+  LC_ALL=C awk -v w="$1" '
+    /^[|# ]/ || length($0) <= w { print; next }
+    {
+      n = split($0, word, " ")
+      ind = ($0 ~ /^- /) ? "  " : ""
+      out = word[1]
+      for (i = 2; i <= n; i++) {
+        if (length(out) + 1 + length(word[i]) > w) { print out; out = ind word[i] }
+        else out = out " " word[i]
+      }
+      print out
+    }'
+}
+
+# report_print <start> <today> person|agent: the report, whole lines. Who reads it is said, not
+# asked of standard output, which is a pipe when the report is wrapped.
+report_print() {
+  local start="$1" today="$2" reader="$3"
   echo "# Wiki report: $start to $today"
   echo
   # The line for an agent isn't shown to a person at a terminal.
-  if ! for_a_person; then
+  if [ "$reader" != person ]; then
     echo "Agents: write this up in the user's usual reply style, outcomes first, leading with Needs you if it has anything, each item with its fix. Don't paste the tables. If they prefer short replies, give Needs you and a line of totals, and offer the rest."
     echo
   fi
@@ -18012,7 +18072,17 @@ plugin_pending() {
   k="$(plugin_key)"
   # The link is something to ask about only when setup_plugin would ask: the plugin's command is
   # written, and no wiki command that isn't llm-wiki's is in the way, which stays where it is.
-  { ! wiki_linked && ! [ "$HOME/.local/bin/wiki" -ef "$(plugin_cmd)" ] && [ -x "$(plugin_cmd)" ] && link_refusal "$(link_place)" >/dev/null; } || [ "$(autoupdate_state "${k#*@}")" = off ] || old_claude_line
+  { ! wiki_linked && ! [ "$HOME/.local/bin/wiki" -ef "$(plugin_cmd)" ] && [ -x "$(plugin_cmd)" ] && link_refusal "$(link_place)" >/dev/null; } || plugin_autoupdate_open || old_claude_line
+}
+
+# plugin_autoupdate_open: this is the plugin, its marketplace has auto-update off, and that
+# hasn't been answered on this machine. The answer is a yes (it is on then), or a no or
+# `setup keep plugin`, which both stop the question.
+plugin_autoupdate_open() {
+  local k
+  from_plugin || return 1
+  k="$(plugin_key)"
+  [ "$(autoupdate_state "${k#*@}")" = off ] && ! setup_done plugin
 }
 
 # Lines in CLAUDE.md from before the plugin. The plugin's hook does their job.
@@ -18042,13 +18112,19 @@ setup_plugin() {
   case "$(autoupdate_state "$mkt")" in
     on) ui_item ok "Auto-update is on, so fixes arrive on their own." ;;
     off)
-      ui_detail "Auto-update is off for the $mkt marketplace, so you'd get no fixes. Claude Code starts other marketplaces with it off."
-      if ask_yn "Turn it on?" y; then
-        if out="$(autoupdate_on "$mkt")"; then
-          ui_item ok "turned on, in ~/.claude/settings.json (backup beside it)"
+      # --new asks what hasn't been answered: a no, or `setup keep plugin`, was an answer.
+      if [ "$SETUP_MODE" = new ] && setup_done plugin; then :
+      else
+        ui_detail "Auto-update is off for the $mkt marketplace, so you'd get no fixes. Claude Code starts other marketplaces with it off."
+        if ask_yn "Turn it on?" y; then
+          if out="$(autoupdate_on "$mkt")"; then
+            ui_item ok "turned on, in ~/.claude/settings.json (backup beside it)"
+          else
+            [ -n "$out" ] || out="couldn't change ~/.claude/settings.json. Use /plugin in a terminal session instead."
+            ui_item warn "$out"
+          fi
         else
-          [ -n "$out" ] || out="couldn't change ~/.claude/settings.json. Use /plugin in a terminal session instead."
-          ui_item warn "$out"
+          setup_mark plugin
         fi
       fi
       ;;
@@ -18116,6 +18192,8 @@ setup_pending() {
     missing) setup_done chat || echo chat ;;
   esac
   if [ -d "$HOME/.claude" ] && ! perm_unreadable && [ -n "$(perm_missing)" ]; then setup_done claude.permissions || echo claude.permissions; fi
+  # The plugin's auto-update: without it, fixes don't arrive.
+  ! plugin_autoupdate_open || echo plugin
   case "$(agy_state)" in
     old) echo antigravity ;;
     missing) setup_done antigravity || echo antigravity ;;
@@ -18859,6 +18937,12 @@ setup_list_rows() {
   if [ -d "$HOME/.claude" ] && perm_unreadable; then echo "permissions         unknown, can't read ~/.claude/settings.json from this shell"
   elif [ -d "$HOME/.claude" ]; then echo "permissions         $(n="$(perm_missing | wc -l | tr -d ' ')"; [ "$n" -eq 0 ] && echo "wiki commands allowed" || echo "$n allow rule(s) missing")"
   fi
+  if from_plugin; then
+    k="$(plugin_key)"
+    printf '%-19s %s' "plugin" "auto-update $(autoupdate_state "${k#*@}")"
+    case "$pending" in *" plugin "*) printf '%s' "$new_note" ;; esac
+    printf '\n'
+  fi
   if [ "$(agy_state)" = unreadable ]; then unknown_state antigravity "$(agy_unreadable)"; fi
   case "$(agy_state)" in none | unreadable) ;; *) echo "antigravity         plugin $(agy_state)$(m="$(agy_grants_missing 2>/dev/null)" && { n="$(printf '%s' "$m" | grep -c . || true)"; [ "$n" -eq 0 ] && echo ", grants in place" || echo ", $n grant(s) missing"; })" ;; esac
   case "$(codex_state)" in none) ;; unreadable) unknown_state codex "$(codex_unreadable)" ;; *) echo "codex               plugin $(codex_state)" ;; esac
@@ -19459,7 +19543,7 @@ setup_set_value() {
 # value, whether setup --new would ask about it, what it does, and how to change it with a
 # command that asks nothing, or that only a terminal can do. It never prints, asks for or
 # writes a token or a password, and changes nothing itself.
-GUIDE_SECTIONS="collection collections tools git git.identity workflows claude plugin permissions antigravity codex cursor upgrade skills completion journal delegation delegation.mode feedback palette theme helper obsidian extensions schedule compile chat"
+GUIDE_SECTIONS="collection collections tools git git.identity workflows claude plugin permissions antigravity codex cursor upgrade skills completion journal delegation delegation.mode feedback palette theme helper obsidian extensions schedule compile chat microsoft-copilot"
 
 # guide_known <section>: succeed for a name `setup --guide` takes.
 guide_known() {
@@ -19504,6 +19588,7 @@ guide_entry() {
     git.identity) echo "The name and email on commits in the collection. Terminal only: $c setup git.identity" ;;
     claude) echo "The wiki line in ~/.claude/CLAUDE.md. Terminal only: $c setup claude" ;;
     permissions) echo "Claude Code allow rules, so wiki commands that write don't prompt. Terminal only: $c setup permissions" ;;
+    plugin) echo "Whether Claude Code updates the llm-wiki plugin by itself, so fixes arrive. A marketplace starts with it off. Turning it on edits ~/.claude/settings.json, so the user does it: the question in $c setup plugin, or /plugin in a terminal Claude Code session. If they want it off, say so with: $c setup keep plugin" ;;
     antigravity | codex | cursor) echo "How $id loads the wikis. Terminal only: $c setup $id" ;;
     completion) echo "Tab completion in the shell. It edits the shell profile. Terminal only: $c setup completion" ;;
     delegation.mode) echo "Whether sessions hand big work to cheaper sub-agents: off, ask or auto. Change: $c delegation <off|ask|auto>" ;;
@@ -19658,6 +19743,7 @@ EOF2
     case "$sec" in
       tools) echo "- tools: lists the command-line tools the wikis name, whether each is installed, and any rule in place that lets agents run a whole program. It asks nothing and changes nothing, so you may run it: $c setup tools" ;;
       plugin | skills | upgrade | collections) echo "- $sec: Terminal only: $c setup $sec" ;;
+      microsoft-copilot) echo "- microsoft-copilot: sets up a Microsoft 365 Copilot agent that reads a wiki repository on GitHub. It makes a GitHub App with the user's sign-in and signs in to Microsoft 365 as them, so only the user runs it, at a terminal: $c setup microsoft-copilot --repo OWNER/REPO. $c setup microsoft-copilot --help lists its options" ;;
       # Two topics have no row until something else is set up, and say what that is. A tool that
       # isn't installed, such as codex, is not on this machine, collection or none.
       workflows | git.identity)
@@ -20528,6 +20614,12 @@ cmd_setup() {
   if [ "${1:-}" = microsoft-copilot ]; then
     shift
     command -v python3 >/dev/null 2>&1 || die "setup microsoft-copilot needs python3"
+    # It makes a GitHub App with the user's sign-in on GitHub and signs in to Microsoft 365 as
+    # them, so a person runs it, as the rest of setup's questions are. Its --help only prints.
+    for a in "$@"; do
+      case "$a" in -h | --help) exec python3 "$REPO/scripts/microsoft_copilot_setup.py" "$@" ;; esac
+    done
+    ! un_agent_shell || die "setup microsoft-copilot creates an app on GitHub and signs in to Microsoft 365 as the user, so a person runs it at a terminal, not an agent. Do: run this yourself in a terminal: $WIKI_CMD setup microsoft-copilot --repo OWNER/REPO. Agents: tell the user to run it, and run $WIKI_CMD setup --guide microsoft-copilot to say what it does."
     exec python3 "$REPO/scripts/microsoft_copilot_setup.py" "$@"
   fi
   [ "${1:-}" != copilot-cowork ] || setup_copilot_cowork
@@ -20565,6 +20657,7 @@ Usage: $WIKI_CMD setup [--new | --fresh | --list | --pending | --guide [section]
 EOF
         return 0
         ;;
+      microsoft-copilot) die_usage "setup microsoft-copilot takes its own options after its name, and nothing before it. Do: run $WIKI_CMD setup microsoft-copilot --repo OWNER/REPO, or $WIKI_CMD setup microsoft-copilot --help for its options" ;;
       collection | collections | tools | git | workflows | claude | plugin | permissions | antigravity | codex | cursor | upgrade | skills | completion | journal | delegation | feedback | palette | theme | helper | obsidian | extensions | chat | git.identity) what="$a" ;;
       journal.*)
         [ -n "$(journal_field "${a#journal.}" 2)" ] || die "no journal setting called ${a#journal.}. Settings: $JOURNAL_KEYS"
@@ -20704,8 +20797,10 @@ shift
 [ -n "${LLM_WIKI_COMPILE_ROOT:-}" ] || record_use "$cmd" "${1:-}"
 # Commands an agent or a program reads stay plain, even at a terminal or with the style
 # forced on: an agent's shell can be a pseudo-terminal. docs/conventions.md lists them.
+# journal is plain except the words it says to a person: its depth, and the answers to set, keep, on and off.
 case "$cmd" in
-  start | capture | sync | find | which | pending | patterns | lint | index | log | lock | compile | mcp | journal | standup | tour | report | stats | __*) style_off ;;
+  start | capture | sync | find | which | pending | patterns | lint | index | log | lock | compile | mcp | standup | tour | report | stats | completion | __*) style_off ;;
+  journal) case "${1:-}" in depth | set | keep | on | off) ;; *) style_off ;; esac ;;
 esac
 # A variable that names a program to run is honoured in a command a person or an agent types,
 # and never silently: one line on stderr for each, at a terminal or in an agent's shell. The
