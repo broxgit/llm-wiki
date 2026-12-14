@@ -1,5 +1,6 @@
 {
   "name": "llm-wiki",
+  "version": "1.0.0",
   "description": "Markdown knowledge wikis your agent keeps for each project: loads the right wiki at session start, captures decisions, compiles notes into pages.",
   "author": {
     "name": "Brock Berrett"

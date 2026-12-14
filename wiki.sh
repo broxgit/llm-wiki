@@ -8765,9 +8765,13 @@ EOF2
     [ "$(autoupdate_state "${n#*@}")" != off ] || todo_add "plugin: auto-update is off, so fixes don't arrive. Run: $WIKI_CMD setup plugin"
   fi
   r="$(plugin_behind)"
-  while IFS="$TAB" read -r n f b; do
+  while IFS="$ROW_SEP" read -r n f b c; do
     [ -n "$n" ] || continue
-    todo_add "plugin: $n is installed from $f, behind its marketplace at $b. Claude Code$([ "$(cursor_state)" = none ] || echo ' and Cursor') run that copy. Run: $WIKI_CMD update"
+    if [ "$c" = version ]; then
+      todo_add "plugin: $n is installed as $f, and its marketplace has $b. Claude Code$([ "$(cursor_state)" = none ] || echo ' and Cursor') run that copy. Run: $WIKI_CMD update"
+    else
+      todo_add "plugin: $n is installed from $f, behind its marketplace at $b. Claude Code$([ "$(cursor_state)" = none ] || echo ' and Cursor') run that copy. Run: $WIKI_CMD update"
+    fi
   done <<EOF2
 $r
 EOF2
@@ -10852,36 +10856,82 @@ $capture"
 CURSOR_DIR="$HOME/.cursor"
 CURSOR_HOOKS="$CURSOR_DIR/hooks.json"
 
-# claude_plugin_rows: one line per installed llm-wiki Claude Code plugin: key, the
-# commit it was installed from, and its marketplace's folder.
+# claude_config_dir: the folder Claude Code keeps its settings and plugins in: CLAUDE_CONFIG_DIR,
+# or ~/.claude.
+claude_config_dir() { printf '%s' "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"; }
+
+# The Python that reads Claude Code's install record, before the part each reader adds: it reads
+# a file of up to 4 MB, takes a value only when it is a string, and drops one that holds a control
+# character, a tab or a newline, so no row can be split or print an escape code. A file it can't
+# read is no plugins.
+PLUGIN_RECORD_PY='import json, os, sys
+def load(f):
+    try:
+        if os.path.getsize(f) > 4 << 20:
+            return {}
+        d = json.load(open(f))
+        return d if isinstance(d, dict) else {}
+    except Exception:
+        return {}
+def text(v):
+    if not isinstance(v, str) or any(ord(c) < 32 or ord(c) == 127 for c in v):
+        return ""
+    return v
+def entry(plugins, key):
+    es = plugins.get(key) if isinstance(plugins, dict) else None
+    es = [e for e in es if isinstance(e, dict)] if isinstance(es, list) else []
+    es.sort(key=lambda e: e.get("scope") != "user")
+    return es[0] if es else {}
+plugins = load(sys.argv[1]).get("plugins")
+plugins = plugins if isinstance(plugins, dict) else {}
+'
+
+# ROW_SEP divides the fields of claude_plugin_rows and plugin_behind. Not a tab: read takes two
+# tabs in a row as one, so an empty field would move the rest along.
+ROW_SEP=$'\037'
+
+# claude_plugin_rows: one line per installed llm-wiki Claude Code plugin: key, the commit it was
+# installed from, its marketplace's folder, and the version it was installed as, divided by
+# ROW_SEP. Any but the key may be empty.
 claude_plugin_rows() {
-  local f="$HOME/.claude/plugins/installed_plugins.json"
+  local d f
+  d="$(claude_config_dir)/plugins"
+  f="$d/installed_plugins.json"
   [ -f "$f" ] && command -v python3 >/dev/null 2>&1 || return 0
-  python3 - "$f" "$HOME/.claude/plugins/known_marketplaces.json" 2>/dev/null <<'PY' || true
-import json, sys
-plugins = json.load(open(sys.argv[1])).get("plugins", {})
-try:
-    known = json.load(open(sys.argv[2]))
-except Exception:
-    known = {}
-for key, entries in plugins.items():
-    if not key.startswith("llm-wiki@") or not entries:
+  python3 -c "$PLUGIN_RECORD_PY"'
+known = load(sys.argv[2])
+for key in plugins:
+    if not text(key) or not key.startswith("llm-wiki@"):
         continue
-    e = sorted(entries, key=lambda e: e.get("scope") != "user")[0]
-    loc = (known.get(key.split("@", 1)[1]) or {}).get("installLocation", "")
-    print("\t".join([key, e.get("gitCommitSha") or "", loc]))
-PY
+    e = entry(plugins, key)
+    if not e:
+        continue
+    m = known.get(key.split("@", 1)[1])
+    loc = text(m.get("installLocation")) if isinstance(m, dict) else ""
+    print("\037".join([key, text(e.get("gitCommitSha")), loc, text(e.get("version"))]))
+' "$f" "$d/known_marketplaces.json" 2>/dev/null || true
 }
 
 # plugin_behind: the installed Claude Code plugins whose copy is older than their
 # marketplace, as key, installed commit and marketplace commit. Claude Code and
 # Cursor both run that copy, so its hooks lag until it's updated.
+# A marketplace whose manifest has a version is a release: Claude Code installs it again only
+# when that version changes, so a commit on main under the same version isn't behind, and
+# `wiki update` couldn't change it. Then the row is key, version installed, version there,
+# and "version", and it is given only when the two differ.
 plugin_behind() {
-  local key sha loc head
-  while IFS="$TAB" read -r key sha loc; do
-    [ -n "$sha" ] && [ -n "$loc" ] || continue
+  local key sha loc ver head mv
+  while IFS="$ROW_SEP" read -r key sha loc ver; do
+    [ -n "$loc" ] || continue
+    mv="$(llm_release "$loc")"
+    if [ -n "$mv" ]; then
+      version_word "$ver" || continue
+      [ "$ver" = "$mv" ] || printf '%s\037%s\037%s\037version\n' "$key" "$ver" "$mv"
+      continue
+    fi
+    [ -n "$sha" ] || continue
     head="$(git -C "$loc" rev-parse HEAD 2>/dev/null)" || continue
-    [ "$head" = "$sha" ] || printf '%s\t%s\t%s\n' "$key" "${sha:0:7}" "${head:0:7}"
+    [ "$head" = "$sha" ] || printf '%s\037%s\037%s\037\n' "$key" "${sha:0:7}" "${head:0:7}"
   done <<EOF2
 $(claude_plugin_rows)
 EOF2
@@ -10896,7 +10946,7 @@ cursor_rule() { codex_rule "the llm-wiki hook in $(tilde "$CURSOR_HOOKS")" "$(cu
 
 # cursor_state: none (no Cursor here), claude (it runs the Claude Code plugin's
 # hook instead), missing, old, or current.
-cursor_unreadable() { first_unreadable "$HOME/.claude/plugins/installed_plugins.json" "$CURSOR_HOOKS"; }
+cursor_unreadable() { first_unreadable "$(claude_config_dir)/plugins/installed_plugins.json" "$CURSOR_HOOKS"; }
 cursor_state() {
   [ -d "$CURSOR_DIR" ] || { echo none; return 0; }
   [ -z "$(cursor_unreadable)" ] || { echo unreadable; return 0; }
@@ -11183,9 +11233,40 @@ feedback_repo() {
   printf '%s' "${LLM_WIKI_ISSUES:-${r:-broxgit/llm-wiki}}"
 }
 
-# llm_wiki_version: the commit this copy runs, for the note.
+# llm_release [<folder>]: llm-wiki's release version, from the plugin manifest of the copy in the
+# folder, this one by default. It is set there and nowhere else: scripts/release.sh checks the
+# line this reads, and CI's lint job runs that. Nothing when there is none.
+llm_release() {
+  local v
+  v="$(sed -n 's/^  "version": *"\([^"]*\)",*$/\1/p' "${1:-$REPO}/.claude-plugin/plugin.json" 2>/dev/null | sed -n 1p)"
+  release_word "$v" || return 0
+  printf '%s' "$v"
+}
+
+# release_word <text>: whether the text is MAJOR.MINOR.PATCH: three numbers, two dots, at most
+# 32 bytes. The manifest it comes from may be a marketplace's, which others write.
+release_word() {
+  local LC_ALL=C  # no command runs here, so the local is enough
+  [ "${#1}" -le 32 ] || return 1
+  case "$1" in "" | *[!0-9.]* | .* | *. | *..* | *.*.*.*) return 1 ;; *.*.*) return 0 ;; esac
+  return 1
+}
+
+# version_word <text>: whether the text may be printed as a version: letters, digits, dots,
+# dashes, underscores and pluses, at most 64 bytes. Versions come from files others write.
+version_word() {
+  local LC_ALL=C  # no command runs here, so the local is enough
+  case "$1" in "" | *[!A-Za-z0-9._+-]*) return 1 ;; esac
+  [ "${#1}" -le 64 ]
+}
+
+# llm_wiki_version: the release and the commit this copy runs, for the note.
 llm_wiki_version() {
-  git -C "$REPO" rev-parse --short HEAD 2>/dev/null && return 0
+  local r c
+  r="$(llm_release)"
+  c="$(git -C "$REPO" rev-parse --short HEAD 2>/dev/null)" || c=""
+  if [ -n "$r" ] && [ -n "$c" ]; then printf '%s (%s)' "$r" "$c"; return 0; fi
+  if [ -n "$r$c" ]; then printf '%s' "$r$c"; return 0; fi
   if from_plugin; then printf 'plugin %s' "${REPO##*/}"; else printf unknown; fi
 }
 
@@ -12327,6 +12408,10 @@ cmd_update() {
   [ "$wikis_only" = 0 ] || { update_wikis; return 0; }
   ui_stage UPDATE "llm-wiki"
   new="$REPO/wiki.sh"
+  # The version this machine has, from Claude Code's install record or the clone's manifest,
+  # read before the update, so update_reached can say what it left.
+  local was
+  if from_plugin; then was="$(plugin_record_version "$(plugin_key)")"; else was="$(llm_release)"; fi
   if from_plugin; then
     command -v claude >/dev/null 2>&1 || die "no claude command, so the plugin can't be updated from here"
     k="$(plugin_key)"
@@ -12334,12 +12419,14 @@ cmd_update() {
     claude plugin update "$k" || die "couldn't update $k"
     k="$(plugin_installed)"
     [ -n "$k" ] && [ -x "$k/wiki.sh" ] && new="$k/wiki.sh"
+    update_reached "$was" "$(plugin_record_version "$(plugin_key)")"
     restart_note
   elif git -C "$REPO" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
     k="$(git -C "$REPO" rev-parse --abbrev-ref HEAD)"
     case "$k" in main | master) ;; *) ui_item warn "$(tilde "$REPO") is on the branch $k, so this pulls that branch, not the released code." ;; esac
     git -C "$REPO" pull -q --no-rebase --no-edit || die "the pull in $(tilde "$REPO") failed. Fix it, then run $WIKI_CMD update again."
     ui_item ok "pulled $(tilde "$REPO")"
+    update_reached "$was" "$(llm_release)" changed
     # A machine that runs from a clone may still have the plugin installed, and its
     # cached copy goes stale. Other agents load its hook too, so keep it current.
     k="$(python3 -c '
@@ -12349,7 +12436,7 @@ try:
     print(next((key for key in p if key.startswith("llm-wiki@")), ""))
 except Exception:
     print("")' 2>/dev/null || true)"
-    if [ -n "$k" ] && command -v claude >/dev/null 2>&1; then
+    if [ -n "$k" ] && marketplace_word "${k#*@}" && command -v claude >/dev/null 2>&1; then
       claude plugin marketplace update "${k#*@}" >/dev/null 2>&1 && claude plugin update "$k" >/dev/null 2>&1 \
         && { ui_item ok "updated the installed plugin's copy ($k) too"; restart_note; } \
         || ui_item warn "couldn't update the installed plugin's copy ($k): $(typed "claude plugin update $k")"
@@ -17609,14 +17696,44 @@ cmd_delegation() {
 # plugin_installed: the folder Claude Code says holds the installed version, from
 # installed_plugins.json, the same lookup the wiki command makes. Empty if unknown.
 plugin_installed() {
-  local f="$HOME/.claude/plugins/installed_plugins.json"
+  local f
+  f="$(claude_config_dir)/plugins/installed_plugins.json"
   [ -f "$f" ] && command -v python3 >/dev/null 2>&1 || return 0
-  python3 - "$f" "$(plugin_key)" 2>/dev/null <<'PY' || true
-import json, sys
-entries = json.load(open(sys.argv[1])).get("plugins", {}).get(sys.argv[2], [])
-entries = sorted(entries, key=lambda e: e.get("scope") != "user")
-print(entries[0].get("installPath", "") if entries else "")
-PY
+  python3 -c "$PLUGIN_RECORD_PY"'
+print(text(entry(plugins, sys.argv[2]).get("installPath")))
+' "$f" "$(plugin_key)" 2>/dev/null || true
+}
+
+# marketplace_word <name>: whether a marketplace name read from a file may be given to
+# `claude plugin marketplace update`: not empty, and not starting with a dash, which it would
+# take for an option.
+marketplace_word() { case "$1" in "" | -*) return 1 ;; esac; return 0; }
+
+# plugin_record_version <plugin@marketplace>: the version Claude Code's install record gives the
+# plugin, in the Claude config folder (CLAUDE_CONFIG_DIR, or ~/.claude), for update to say what
+# it did. Nothing when the record can't be read, has no version, or one that isn't a plain word.
+plugin_record_version() {
+  local f v
+  f="$(claude_config_dir)/plugins/installed_plugins.json"
+  [ -f "$f" ] && command -v python3 >/dev/null 2>&1 || return 0
+  v="$(python3 -c "$PLUGIN_RECORD_PY"'
+print(text(entry(plugins, sys.argv[2]).get("version")))
+' "$f" "$1" 2>/dev/null || true)"
+  version_word "$v" || return 0
+  printf '%s' "$v"
+}
+
+# update_reached <before> <after> [changed]: the line that says which version update left and
+# which it reached. Nothing when either is unknown. With changed, nothing when they are the same:
+# a clone that pulled new commits under the same version isn't "already on" it.
+update_reached() {
+  [ -n "$1" ] && [ -n "$2" ] || return 0
+  if [ "$1" != "$2" ]; then
+    ui_item ok "updated llm-wiki from $1 to $2"
+  elif [ -z "${3:-}" ]; then
+    ui_item ok "llm-wiki is already on $2"
+  fi
+  return 0
 }
 
 # plugin_key: plugin@marketplace for this copy, from its folder in the plugin cache.

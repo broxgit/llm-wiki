@@ -1,0 +1,283 @@
+# A release: a tag v<version> pushed on a commit of main. It checks the tag, runs the tests CI
+# runs on a change, publishes the GitHub release with its notes from NEWS.md, and only then
+# moves the branch stable to the tag. People who follow stable get the release from there.
+# scripts/release.sh has the rules a release must meet; docs/maintaining.md has the steps.
+#
+# It runs with nobody watching and its last job can write, so: no secret but the built-in
+# token, the actions ci.yml uses and no others, and nothing from the tag, NEWS.md or a commit
+# pasted into a shell line: each value reaches the shell through env, in quotes.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+# Nothing by default. Each job says what its token may do, and only publish may write.
+permissions: {}
+
+# One release at a time, and none cancelled halfway.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  # Before anything is built or published: the tag still names the commit this run was
+  # started for, which is the one checked out and validated; the tag names the version in plugin.json, that
+  # version is new and above every release, the commit is on main and set the version, NEWS.md
+  # has entries since the last release, the release isn't published yet, and stable can move
+  # to the tag without force. Its notes are kept for publish.
+  check:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      commit: ${{ steps.commit.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      # checkout takes the commit the run was started for; the tag is read as it is now. Moved
+      # between the two, the run would check one commit and validate another.
+      - name: The tag still names the commit this run was started for
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          started="$(git rev-parse "$GITHUB_SHA^{commit}")"
+          now="$(git rev-parse "refs/tags/$TAG^{commit}")"
+          [ "$started" = "$now" ] || {
+            echo "error: $TAG names $now now, but this run was started for $started: the tag moved. Do: leave this run to fail, and look at who moved $TAG. A tag that names a version is never moved."
+            exit 1
+          }
+      - name: The tag names plugin.json's version, new, on main, with notes
+        env:
+          TAG: ${{ github.ref_name }}
+        run: scripts/release.sh check --tag "$TAG" > "$RUNNER_TEMP/notes.md"
+      - name: The commit the tag names
+        id: commit
+        env:
+          TAG: ${{ github.ref_name }}
+        run: echo "sha=$(git rev-parse "refs/tags/$TAG^{commit}")" >> "$GITHUB_OUTPUT"
+      - name: Not released yet, and stable can move to it without force
+        env:
+          TAG: ${{ github.ref_name }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "error: $TAG is already released. A version is never used twice. Do: raise the version in .claude-plugin/plugin.json and release that."
+            exit 1
+          fi
+          if git rev-parse -q --verify refs/remotes/origin/stable >/dev/null; then
+            git merge-base --is-ancestor refs/remotes/origin/stable "refs/tags/$TAG" || {
+              echo "error: stable has commits that $TAG doesn't, so it can't move there without force. Do: find them with git log $TAG..origin/stable, and have a person decide. stable is never forced by this workflow."
+              exit 1
+            }
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: notes
+          path: ${{ runner.temp }}/notes.md
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      # The same pinned Claude Code as ci.yml's lint job: tests/smoke.sh checks they agree.
+      - name: Validate the plugin and marketplace
+        run: npx --yes @anthropic-ai/claude-code@2.1.170 plugin validate .
+
+  # As ci.yml's go job, on the tag's commit.
+  go:
+    needs: check
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.check.outputs.commit }}
+      - name: Read the compiler helper.lock names
+        id: toolchain
+        run: echo "version=$(sed -n 's/^toolchain go//p' helper.lock)" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ steps.toolchain.outputs.version }}
+          cache: false
+      - name: gofmt
+        run: test -z "$(gofmt -l cmd internal)"
+      - name: go vet
+        run: go vet ./cmd/... ./internal/...
+      - name: go test
+        run: go test ./cmd/... ./internal/...
+
+  # As ci.yml's helper job: every platform built and compared with helper.lock.
+  helper:
+    needs: check
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      source: ${{ steps.source.outputs.hash }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.check.outputs.commit }}
+      - name: Read the compiler helper.lock names
+        id: toolchain
+        run: echo "version=$(sed -n 's/^toolchain go//p' helper.lock)" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ steps.toolchain.outputs.version }}
+          cache: false
+      - name: Build every platform and compare with helper.lock
+        run: scripts/helper.sh check dist
+      - name: Read the source hash helper.lock names
+        id: source
+        run: echo "hash=$(sed -n 's/^source //p' helper.lock)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: helper
+          path: dist/
+
+  # The whole suite on both systems, as ci.yml's smoke job runs it. The parts are the ones the
+  # table at the top of tests/smoke.sh has, as in ci.yml.
+  smoke:
+    name: smoke part ${{ matrix.part }} (${{ matrix.os }})
+    needs: check
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        part: [1, 2, 3, 4]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.check.outputs.commit }}
+      - name: Install gitleaks
+        run: |
+          case "${{ runner.os }}-${{ runner.arch }}" in
+            Linux-X64) asset=linux_x64 ;;
+            macOS-ARM64) asset=darwin_arm64 ;;
+            macOS-X64) asset=darwin_x64 ;;
+            *) echo "no gitleaks build for ${{ runner.os }}-${{ runner.arch }}"; exit 1 ;;
+          esac
+          sudo mkdir -p /usr/local/bin
+          curl -sSfL --retry 5 --retry-all-errors \
+            "https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_${asset}.tar.gz" \
+            | sudo tar xz -C /usr/local/bin gitleaks
+          gitleaks version
+      - name: Use Apple's bash 3.2 (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          mkdir -p "$RUNNER_TEMP/bash32"
+          ln -s /bin/bash "$RUNNER_TEMP/bash32/bash"
+          echo "$RUNNER_TEMP/bash32" >> "$GITHUB_PATH"
+      - name: Read the compiler helper.lock names
+        id: toolchain
+        run: echo "version=$(sed -n 's/^toolchain go//p' helper.lock)" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ steps.toolchain.outputs.version }}
+          cache: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Smoke tests
+        run: |
+          if [ "$RUNNER_OS" = macOS ]; then unset LC_ALL LC_CTYPE; export LANG=en_US.UTF-8; fi
+          bash --version | head -n 1
+          locale
+          SMOKE_TIMES=1 tests/smoke.sh --part ${{ matrix.part }}
+
+  # Once everything above passed: a check that the tag still names the commit that was tested;
+  # the helper release this commit names, if CI on main hasn't published it yet; the GitHub
+  # release, with the notes; then stable, moved to the tag. It checks out nothing and runs none
+  # of the repository's code: it holds the one token that can write. stable moves by the API
+  # with force off, so only forward: if it moved meanwhile to a commit the tag doesn't have,
+  # GitHub refuses, and the release stands without it. It can be run again: a release that is
+  # already published is checked and kept, and stable moved to where it already is is no change.
+  publish:
+    needs: [check, go, helper, smoke]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: notes
+          path: notes
+      - uses: actions/download-artifact@v4
+        with:
+          name: helper
+          path: dist
+      # The tag as GitHub has it now, followed through an annotated tag's object to its commit.
+      # A tag moved while the tests ran would publish a release of a commit nobody tested.
+      - name: The tag still names the commit that was tested
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          SHA: ${{ needs.check.outputs.commit }}
+        run: |
+          read -r ref type obj <<< "$(gh api "repos/$GH_REPO/git/ref/tags/$TAG" --jq 'if type == "object" then [.ref, .object.type, .object.sha] | @tsv else "" end' || true)"
+          [ "$ref" = "refs/tags/$TAG" ] || { echo "error: GitHub has no tag $TAG now. Do: look at who deleted it; nothing was published."; exit 1; }
+          n=0
+          while [ "$type" = tag ] && [ "$n" -lt 5 ]; do
+            read -r type obj <<< "$(gh api "repos/$GH_REPO/git/tags/$obj" --jq '[.object.type, .object.sha] | @tsv' || true)"
+            n=$((n + 1))
+          done
+          [ "$type" = commit ] && [ "$obj" = "$SHA" ] || {
+            echo "error: $TAG names ${obj:-nothing} ($type) now, not $SHA, the commit that was tested: the tag moved. Do: leave this run to fail, and look at who moved $TAG. Nothing was published."
+            exit 1
+          }
+      - name: Publish the helper release, if it isn't there yet
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SOURCE: ${{ needs.helper.outputs.source }}
+          TARGET: ${{ needs.check.outputs.commit }}
+        run: |
+          [ -n "$SOURCE" ] || { echo "the helper job named no source hash"; exit 1; }
+          tag="helper-$SOURCE"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "$tag is already published"
+            exit 0
+          fi
+          gh release create "$tag" dist/llm-wiki-* --target "$TARGET" --prerelease \
+            --title "Helper $SOURCE" \
+            --notes "The llm-wiki helper built from source $SOURCE. wiki update downloads it and keeps it only if it matches helper.lock. There is nothing to install by hand." \
+            || gh release view "$tag" >/dev/null
+      - name: Publish the release, or check the one already published
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if got="$(gh release view "$TAG" --json tagName,isDraft --jq '[.tagName, .isDraft] | @tsv' 2>/dev/null)"; then
+            [ "$got" = "$(printf '%s\tfalse' "$TAG")" ] || {
+              echo "error: a release $TAG is there, but as \"$got\", not a published release of the tag. Do: publish or delete it by hand, then run this job again."
+              exit 1
+            }
+            echo "$TAG is already published: on to stable"
+            exit 0
+          fi
+          gh release create "$TAG" --verify-tag --latest --title "llm-wiki ${TAG#v}" --notes-file notes/notes.md
+      - name: Move stable to the release, forward only
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          SHA: ${{ needs.check.outputs.commit }}
+        run: |
+          # Only an object whose ref is exactly refs/heads/stable is the branch.
+          cur="$(gh api "repos/$GH_REPO/git/ref/heads/stable" --jq 'if type == "object" then .ref else "" end' 2>/dev/null || true)"
+          if [ "$cur" = refs/heads/stable ]; then
+            gh api -X PATCH "repos/$GH_REPO/git/refs/heads/stable" -f sha="$SHA" -F force=false >/dev/null
+          else
+            gh api -X POST "repos/$GH_REPO/git/refs" -f ref=refs/heads/stable -f sha="$SHA" >/dev/null
+          fi || {
+            echo "error: $TAG is released, but stable couldn't be moved to it, so nobody who follows stable has it yet. Do: re-run this job; or, as a maintainer, git fetch origin, then git push origin $SHA:refs/heads/stable, without forcing it."
+            exit 1
+          }
+          echo "stable is at $TAG ($SHA)"
