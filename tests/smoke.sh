@@ -2589,12 +2589,12 @@ check "and its second says who took it" grep -q "^by: session|$HOME/work/feature
 out="$("$W" lock demo 2>&1)"; rc=$?
 case "$out" in "held: a session in ~/work/feature has held the lock on "*"last renewed "*"tell them which session holds the lock"*"lock demo --release"*) ok "a held lock names the folder of the session that holds it" ;; *) bad "a held lock names the folder of the session that holds it" "$out" ;; esac
 check "and taking it still fails" test "$rc" = 1
-"$W" lock demo --renew --as 'cloud-dvr | feature work' >/dev/null
+CLAUDE_PROJECT_DIR="$HOME/work/feature" "$W" lock demo --renew --as 'cloud-dvr | feature work' >/dev/null
 check "renew keeps who holds it, and --as names the session" grep -q "^by: session|$HOME/work/feature|.*|cloud-dvr  feature work$" "$LK"
 expect "a held lock then names the session" 'held: the session "cloud-dvr  feature work", in ~/work/feature, has held the lock' "$W" lock demo
 expect "and so does --who" 'held: the session "cloud-dvr  feature work", in ~/work/feature, has held the lock' "$W" lock demo --who
 check "--who changes nothing and succeeds" "$W" lock demo --who
-"$W" lock demo --renew >/dev/null
+CLAUDE_PROJECT_DIR="$HOME/work/feature" "$W" lock demo --renew >/dev/null
 check "a plain renew keeps the name" grep -q "|cloud-dvr  feature work$" "$LK"
 CLAUDE_PROJECT_DIR="$HOME/work/feature" "$W" lock demo --release >/dev/null
 out="$("$W" lock demo --as 'tidying up' 2>&1)"
@@ -2605,7 +2605,7 @@ check "--as with no name is a usage error" test "$rc" = 2
 # A lock written by hand, as the handbook allows, has no second line.
 printf 'held abc123 %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$LK"
 expect "a lock with no word of who holds it is another session's" "held: another session has held the lock on" "$W" lock demo
-"$W" lock demo --renew >/dev/null
+"$W" lock demo --renew abc123 >/dev/null
 check "renewing it adds nothing" test "$(wc -l < "$LK" | tr -d ' ')" = 1
 # A background compile says so, and one that has stopped holds nothing.
 printf 'held abc123 %s\nby: background|%s|2026-01-01T00:00:00Z|%s|7|\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$HOME/work/feature" "$$" > "$LK"
@@ -2686,6 +2686,53 @@ check "the run is recorded" grep -q ',bg,2,0,[0-9]*,[0-9]*,ok,fake-agent,' "$BGR
 check "and committed" bash -c "git -C '$WIKIS_DIR' log --format=%s -5 | grep -q 'bg: background compile, 2 of 2 note(s), ok'"
 expect "compile alone shows the last runs" ",bg,2,0," "$W" compile
 expect "with nothing waiting, it says so" "nothing waiting" "$W" compile bg
+# The run lints the wiki itself after the agent, with lint's mechanical checks and no agent, and
+# records what lint found: with background compile on, nothing else lints (issue 276).
+bg_lint() { printf '%s\n' "$1" | sed -n -e 's/^== bg: \([0-9][0-9]*\) finding(s)$/\1/p' -e 's/^== bg: clean$/0/p'; }
+bgl="$(bg_lint "$("$W" lint bg 2>&1)")"
+bgrow="$(grep ',bg,' "$BGR" | tail -n 1)"
+case "$bgl" in '' | *[!0-9]*) bad "wiki lint gives a count for bg, for the checks below" "[$bgl]" ;; *) ok "wiki lint gives a count for bg, for the checks below" ;; esac
+check "the run's row has what wiki lint finds, in its tenth column" test "$(printf '%s' "$bgrow" | cut -d , -f 10)" = "$bgl"
+bglog="$HOME/.local/state/llm-wiki/compile/$(printf '%s' "$bgrow" | cut -d , -f 11)"
+check "and its log has what lint printed, after the run" bash -c "grep -qx '===== wiki lint, after the run' '$bglog' && grep -q '^  == bg: ' '$bglog'"
+out="$("$W" compile 2>&1)"
+case "$out" in *"result, agent, lint findings after it):"*",fake-agent,$bgl"*) ok "compile alone shows the count with the runs" ;; *) bad "compile alone shows the count with the runs" "$out" ;; esac
+# A lint that can't run fails nothing: the run is as it was, with no count.
+mkdir -p "$T/nolint"
+cat > "$T/nolint/python3" <<NOLINT
+#!/bin/sh
+if [ "\${1:-}" = - ]; then
+  t="\$(mktemp)"; cat > "\$t"
+  if grep -q 'bad_reminders = {}' "\$t"; then rm -f "\$t"; echo "stand-in: no lint here" >&2; exit 1; fi
+  exec < "\$t"; rm -f "\$t"
+fi
+exec "$(command -v python3)" "\$@"
+NOLINT
+chmod +x "$T/nolint/python3"
+printf 'Captured: 2026-01-01\n\nNo lint.\n' > "$BG/raw/2026-01-01-000020-nolint.md"
+out="$(PATH="$T/nolint:$PATH" "$W" compile bg 2>&1)"
+case "$out" in *"compiled: bg, 1 of 1 note(s)"*", ok."*) ok "a lint that can't run after a compile fails nothing" ;; *) bad "a lint that can't run after a compile fails nothing" "$out" ;; esac
+check "and the run's row has no count" test -z "$(grep ',bg,' "$BGR" | tail -n 1 | cut -d , -f 10)"
+check "and the lock is free" test "$(head -n 1 "$BG/.compile-lock")" = free
+# Session start says when lint is due, counted as status counts it, while background compile is
+# on, since no session compiles then and the handbook lints at the end of a compile.
+cp "$BG/log.md" "$T/bg-log.saved"
+printf '\n## 2026-01-01 lint\n' >> "$BG/log.md"
+for i in 1 2 3 4 5 6 7 8 9 10; do printf '\n## 2026-01-01 ingest: Due %s\n' "$i" >> "$BG/log.md"; done
+expect "status counts 10 ingests since the last lint" "bg: lint due, 10 ingests since the last" "$W" status
+lacks "with background compile off, start leaves lint to the next compile" "lint due" "$W" start bg
+lacks "and so does the hook" "Lint is due" bg_hook
+printf 'auto=on\nagent=%s\n%s\n' "$T/bin/fake-agent" "$BGE" > "$BGC"
+expect "with it on, start says lint is due, with how many and what to do" "bg: lint due, 10 ingests since the last, and background compile doesn't lint. Do: at the first pause, lint it as rules/lint.md says." "$W" start bg
+expect "and so does the hook" "Lint is due in bg: 10 ingests since the last lint, and background compile doesn't lint. Do: at the first pause, lint it as rules/lint.md says." bg_hook
+lacks "a background run's own start doesn't" "lint due" env LLM_WIKI_BACKGROUND=1 "$W" start bg
+cp "$T/bg-log.saved" "$BG/log.md"
+printf '\n## 2026-01-01 lint\n' >> "$BG/log.md"
+for i in 1 2 3 4 5 6 7 8 9; do printf '\n## 2026-01-01 ingest: Due %s\n' "$i" >> "$BG/log.md"; done
+lacks "at 9 ingests start says nothing of lint" "lint due" "$W" start bg
+lacks "nor does the hook" "Lint is due" bg_hook
+cp "$T/bg-log.saved" "$BG/log.md"
+printf 'agent=%s\n%s\n' "$T/bin/fake-agent" "$BGE" > "$BGC"
 bg_note 3
 out="$(FAKE_FAIL=1 "$W" compile bg 2>&1)" && bad "a failed agent is a failed run" "$out" || case "$out" in *"0 of 1 note(s)"*", failed."*) ok "a failed agent is a failed run" ;; *) bad "a failed agent is a failed run" "$out" ;; esac
 case "$out" in *"Its last line: fake-agent: refused"*) ok "and says the agent's last line" ;; *) bad "and says the agent's last line" "$out" ;; esac
@@ -2974,7 +3021,7 @@ done
 [ "$m7own" = "m7a m7b " ] || [ "$m7own" = "m7b m7a " ] && ok "each holding its own run's output, and only that" || bad "each holding its own run's output, and only that" "$(for f in $m7logs; do echo "== $f"; cat "$M7L/$f"; done)"
 check "each log has the wiki's name, the second and the run's process" bash -c "for f in $m7logs; do case \"\$f\" in global-20260101-000000-[0-9]*.log) ;; *) exit 1 ;; esac; done"
 check "a new runs file names the collection, the log and what became of a run's changes in its header" grep -qx 'date,wiki,notes,left,seconds,oldest_hours,result,agent,collection,lint_left,log,changes' "$BGR"
-check "each run's row names its collection, and its log" bash -c "awk -F , -v a='$M7A' -v b='$M7B' '\$2 == \"global\" && NF == 12 && \$10 == \"\" && \$12 == \"\" && ((\$9 == a && \$3 == 1) || (\$9 == b && \$3 == 2)) { print \$11 }' '$BGR' | LC_ALL=C sort | tr '\n' ' ' | grep -qxF '$m7logs'"
+check "each run's row names its collection, what lint found, and its log" bash -c "awk -F , -v a='$M7A' -v b='$M7B' '\$2 == \"global\" && NF == 12 && \$10 ~ /^[0-9]+\$/ && \$12 == \"\" && ((\$9 == a && \$3 == 1) || (\$9 == b && \$3 == 2)) { print \$11 }' '$BGR' | LC_ALL=C sort | tr '\n' ' ' | grep -qxF '$m7logs'"
 # A row from before the change, with eight columns, counts for every collection.
 echo "2026-01-01T00:00:00Z,global,7,0,5,1,ok,old-agent" >> "$BGR"
 out="$(WIKIS_DIR="$M7A" "$W" compile 2>&1)"
@@ -3969,11 +4016,88 @@ check "and the lock is still held" bash -c "head -n 1 '$LKF' | grep -q '^held '"
 
 # A renew that names a hand-written lock's session doesn't make the renewer its holder.
 printf 'held abc123 %s\n' "$(mins_ago 0)" > "$LKF"
-lkb lock lk --renew --as 'not mine' >/dev/null
+lkb lock lk --renew abc123 --as 'not mine' >/dev/null
 check "a renew --as on a lock written by hand keeps the name and claims no folder" grep -qx 'by: session|||-|-|not mine' "$LKF"
 refuse "so the renewer's release with no token doesn't free it" lkb lock lk --release
 check "and the lock is as it was" grep -q '^held abc123 ' "$LKF"
 "$W" unlock lk >/dev/null
+
+# A renew is the holder's, known as a release knows it: by its token, or with none by the folder
+# its take named. Any session renewed any lock, and with --as renamed the session holding it.
+lka lock lk --as 'the holder' >/dev/null
+tok="$(lk_tok)"; before="$(cat "$LKF")"
+out="$(lkb lock lk --renew --as 'hijacked' 2>&1)" && rc=0 || rc=$?
+case "$rc:$out" in "1:error: the session \"the holder\", in $LKT/a, holds the lock on $LKW, not this session, so it wasn't renewed. Do: "*"lock lk --renew <token>") ok "a renew from another session's folder is refused, and says whose it is" ;; *) bad "a renew from another session's folder is refused, and says whose it is" "exit $rc: $out" ;; esac
+check "and the lock, its time and its name are as they were" test "$(cat "$LKF")" = "$before"
+out="$(lkb lock lk --renew 000000 2>&1)" && rc=0 || rc=$?
+case "$rc:$out" in "1:"*"not this session: token 000000 isn't its, so it wasn't renewed."*) ok "a renew with a wrong token is refused" ;; *) bad "a renew with a wrong token is refused" "exit $rc: $out" ;; esac
+check "and the lock is as it was" test "$(cat "$LKF")" = "$before"
+expect "a renew with the holder's token works from any folder" "renewed: $tok" lkb lock lk --renew "$tok" --as 'the holder, renamed'
+check "and keeps the holder's folder, with the new name" grep -qx "by: session|$LKT/a|.*|the holder, renamed" "$LKF"
+expect "a renew with no token works from the folder that took it" "renewed: $tok" lka lock lk --renew
+printf 'held %s %s\nby: background|%s|x|%s|1|\n' "$tok" "$(mins_ago 0)" "$LKT/a" "$$" > "$LKF"
+refuse "a background run's lock isn't renewed from the folder it was started from" lka lock lk --renew
+# One its holder let go stale is still its holder's to renew, and nobody else's: they take it.
+printf 'held abc123 %s\nby: session|%s|x|-|0|\n' "$(mins_ago 31)" "$LKT/a" > "$LKF"
+out="$(lkb lock lk --renew 2>&1)" && rc=0 || rc=$?
+case "$rc:$out" in "1:error: the lock on $LKW isn't this session's, and nobody has renewed it for 30 minutes, so it wasn't renewed. Do: take it with "*" lock lk") ok "a stale lock isn't renewed by another session, which is told to take it" ;; *) bad "a stale lock isn't renewed by another session, which is told to take it" "exit $rc: $out" ;; esac
+expect "its holder still renews it" "renewed: abc123" lka lock lk --renew
+expect "and it is held again" "held: a session in $LKT/a" lkb lock lk --who
+"$W" unlock lk >/dev/null
+
+# Two of --release, --renew and --who are refused, as is --as with one that names nobody: the
+# last of them won, so --release --renew renewed.
+lka lock lk >/dev/null
+before="$(cat "$LKF")"
+why=""
+for args in "--release --renew" "--renew --release" "--who --release" "--renew --who" "--who --as x" "--release --as x"; do
+  # shellcheck disable=SC2086
+  out="$(lka lock lk $args 2>&1)" && rc=0 || rc=$?
+  case "$rc:$out" in "2:error: "*"usage: "*" lock <wiki> "*) ;; *) why="$why [$args: exit $rc: $out]" ;; esac
+  [ "$(cat "$LKF")" = "$before" ] || why="$why [$args changed the lock]"
+done
+[ -z "$why" ] && ok "conflicting lock flags are a usage error that names the forms, and change nothing" || bad "conflicting lock flags are a usage error that names the forms, and change nothing" "$why"
+expect "a flag given twice is still one" "renewed: " lka lock lk --renew --renew
+out="$(lka lock lk --renew "" 2>&1)" && rc=0 || rc=$?
+case "$rc:$out" in "2:error: lock --renew takes the token its take printed"*) ok "--renew with an empty token is a usage error" ;; *) bad "--renew with an empty token is a usage error" "exit $rc: $out" ;; esac
+"$W" unlock lk >/dev/null
+
+# A name keeps no control character: lock_by drops them as it reads, and the file kept them.
+lka lock lk --as "$(printf 'tab\there\033[31m red\007')" >/dev/null
+check "a session's name is written without control characters" bash -c "sed -n 2p '$LKF' | grep -q '|tabhere\[31m red$' && ! sed -n 2p '$LKF' | LC_ALL=C grep -q '[[:cntrl:]]'"
+"$W" unlock lk >/dev/null
+
+# The lock file is replaced whole, never cut to nothing and written in place, where a reader in
+# between found it empty, which reads as free. A second name for the file still shows the old.
+lka lock lk >/dev/null
+ln "$LKF" "$LKT/old-name"
+lka lock lk --renew >/dev/null
+check "a renew writes a new lock file, not into the old one" bash -c "[ ! '$LKT/old-name' -ef '$LKF' ] && grep -q '^held ' '$LKT/old-name'"
+rm -f "$LKT/old-name"; ln "$LKF" "$LKT/old-name"
+lka lock lk --release >/dev/null
+check "and so does a release" bash -c "[ ! '$LKT/old-name' -ef '$LKF' ] && grep -q '^held ' '$LKT/old-name' && [ \"\$(cat '$LKF')\" = free ]"
+rm -f "$LKT/old-name"
+check "and nothing is left in the lock's folders" bash -c "[ ! -e '$LKW/.compile-lock.d' ] && [ ! -e '$LKW/.compile-lock.take' ]"
+# A write killed between its new file and the rename leaves the file in the guard. Old, it is
+# no holder's, and the guard is taken over as one with only its claim is.
+mkdir "$LKW/.compile-lock.d" && : > "$LKW/.compile-lock.d/held" && printf 'held 123456 x\n' > "$LKW/.compile-lock.d/new"
+touch -t 202001010000 "$LKW/.compile-lock.d/held" "$LKW/.compile-lock.d/new" "$LKW/.compile-lock.d"
+expect "a lock folder left with a new lock file in it is taken over" "locked: " lka lock lk
+check "and is gone" test ! -e "$LKW/.compile-lock.d"
+rm -rf "$LKW/.compile-lock.d"
+"$W" unlock lk >/dev/null
+
+# A wiki named on or off is a wiki to lock, as any other: the words compile takes for the setting
+# mean nothing to lock.
+for lkw in on off; do
+  "$W" new "$lkw" >/dev/null 2>&1
+  out="$(lka lock "$lkw" 2>&1)"
+  tok="$(head -n 1 "$WIKIS_DIR/$lkw/.compile-lock" | awk '{ print $2 }')"
+  case "$out" in "locked: $WIKIS_DIR/$lkw, token $tok."*) ok "a wiki named $lkw is locked by name" ;; *) bad "a wiki named $lkw is locked by name" "$out" ;; esac
+  expect "renewed by its holder" "renewed: $tok" lkb lock "$lkw" --renew "$tok"
+  expect "and released" "released: " lka lock "$lkw" --release "$tok"
+  rm -rf "${WIKIS_DIR:?}/$lkw"
+done
 
 # A project folder with a bar in its name: its fields stay where they are.
 LKP="$LKT/p|q"
@@ -19665,6 +19789,38 @@ out="$(h4w f init --git 2>&1)"; code=$?
 out="$(h4w f sync demo 2>&1)"; code=$?
 [ "$code" = 1 ] && ok "nor is a wiki there synced" || bad "nor is a wiki there synced" "exit $code: $out"
 check "and nothing ran" test ! -e "$H4/PROOF3"
+# The second pull of a sync, after a push that another machine's push beat, looks at what it
+# brought as the first does (W1-3-F3). It merged a repository's files and pushed on. A third
+# machine, g, pushes a page first, so the second's first push is refused, and then, as the
+# second pushes again, pushes such files: that push is refused too, and its pull brings them.
+env HOME="$H4/g" git clone -q "$H4/team.git" "$H4/g/wikis" 2>/dev/null
+h4g g pull -q >/dev/null 2>&1 || true
+printf '# G1\n' > "$H4/g/wikis/demo/wiki/g1.md"
+h4g g add -A && h4g g commit -q -m "g: a page" && h4g g push -q 2>/dev/null
+h4w b sync demo >/dev/null 2>&1 || true
+printf 'A later note.\n' | h4w b capture demo later >/dev/null 2>&1
+printf '# G2\n' > "$H4/g/wikis/demo/wiki/g2.md"
+h4g g add -A && h4g g commit -q -m "g: another page" && h4g g push -q 2>/dev/null
+h4plant "$H4/g/wikis/demo/wiki/late" "$H4/PROOF4"
+mkdir -p "$H4/race"
+cat > "$H4/race/git" <<RACE
+#!/bin/sh
+case " \$* " in
+  *" push "*)
+    n="\$(cat "$H4/race/n" 2>/dev/null || echo 0)"; n=\$((n + 1)); echo "\$n" > "$H4/race/n"
+    if [ "\$n" = 2 ]; then
+      env HOME="$H4/g" GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.com GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.com sh -c 'cd "$H4/g/wikis" && "$(command -v git)" add -A && "$(command -v git)" commit -q --no-verify -m late && "$(command -v git)" push -q' >/dev/null 2>&1
+    fi
+    ;;
+esac
+exec "$(command -v git)" "\$@"
+RACE
+chmod +x "$H4/race/git"
+out="$(PATH="$H4/race:$PATH" h4w b sync demo -m "demo: a later note" 2>&1)"; code=$?
+check "the push was beaten twice, as this test needs" test "$(cat "$H4/race/n" 2>/dev/null)" -ge 2
+[ "$code" = 1 ] && case "$out" in *"the pull brought them in, and nothing was pushed. demo/wiki/late holds HEAD, objects/ and refs/"*) true ;; *) false ;; esac && ok "a repository's files that the pull after a refused push brings are found, and nothing is pushed" || bad "a repository's files that the pull after a refused push brings are found, and nothing is pushed" "exit $code: $out"
+check "the note stays here" bash -c "! git --git-dir='$H4/team.git' ls-tree -r --name-only HEAD | grep -q 'later'"
+check "and nothing in them ran" test ! -e "$H4/PROOF4"
 fi
 
 if section "Git variables that name another repository"; then

@@ -442,10 +442,10 @@ Usage: $WIKI_CMD <command> [options]
   capture <wiki> <slug>  Save a note piped on stdin in raw/, named from the clock.
                        --file NOTE reads it from a file. --copy FILE stores a
                        document unchanged instead.
-  lock <wiki> [--release [<token>]|--renew|--who] [--as <name>]
-                       Take, release or renew the compile lock. A release names the
-                       token the take printed. --who says who holds it. --as names
-                       the session that takes or renews it.
+  lock <wiki> [--release [<token>]|--renew [<token>]|--who] [--as <name>]
+                       Take, release or renew the compile lock. A release or a renew
+                       names the token the take printed. --who says who holds it. --as
+                       names the session that takes or renews it.
   compile [<wiki>] [--background] | on | off
                        Compile a wiki's waiting notes with a headless agent. on makes
                        session start do it in the background. compile --help has more.
@@ -2679,6 +2679,14 @@ EOF2
 $(printf '%s\n' "$wiki"; for line in $extras; do printf '%s\n' "$WIKIS_DIR/$line"; done
   LC_ALL=C grep '^- [^:]*: ' "$wiki/links.md" 2>/dev/null | LC_ALL=C sed 's/^[^:]*: *//; s/[[:space:]][[:space:]]*|.*//; s/[[:space:]]*$//; s#^~/#'"$HOME"'/#' || true)
 EOF2
+  # Lint is due at 10 ingests since the last lint, and the handbook's one trigger for it is the end
+  # of a compile. With background compile on, sessions leave the compiling to the unattended
+  # run, which doesn't lint, so the wiki would never be linted (issue 276). Then this says so.
+  # With it off, the next compile checks, as the handbook says.
+  if [ -z "${LLM_WIKI_BACKGROUND:-}" ] && compile_auto_on; then
+    n="$(lint_since "$wiki")"
+    [ "${n:-0}" -lt 10 ] || echo "$(tilde "$wiki"): lint due, $n ingests since the last, and background compile doesn't lint. Do: at the first pause, lint it as rules/lint.md says."
+  fi
   # Feedback on llm-wiki, when the user turned it on. A wiki not yet upgraded has no
   # rules/feedback.md, so the template's copy stands in.
   if [ "$(feedback_mode)" != off ]; then
@@ -3494,8 +3502,9 @@ capture_lint() {
 # its control characters before it is shown.
 lock_by() { LC_ALL=C sed -n '2s/^by: //p' "$1/.compile-lock" 2>/dev/null | LC_ALL=C tr -d '\000-\037\177' || true; }
 lock_field() { printf '%s' "$1" | awk -F'|' -v n="$2" '{ print $n }'; }
-# lock_name <text>: a session's name for itself, made safe for one field of that line.
-lock_name() { printf '%s' "$1" | tr -d '\n\r|' | cut -c 1-80; }
+# lock_name <text>: a session's name for itself, made safe for one field of that line: no
+# control character, which lock_by drops on the way out but the file kept, and no bar.
+lock_name() { printf '%s' "$1" | LC_ALL=C tr -d '\000-\037\177|' | cut -c 1-80; }
 # lock_folder <path>: a folder as the by: line holds it. A bar or a line break in a project's
 # path shifted the fields after it, so a background run never found its process and a
 # release never found its folder. Each such character becomes a ?, and a release compares
@@ -3603,7 +3612,7 @@ lock_write() {
     t=0
     dir_take "$g" || t=$?
     [ "$t" != 0 ] || break
-    if [ ! -w "$root" ]; then ( "$@" ) || rc=$?; return "$rc"; fi
+    if [ ! -w "$root" ]; then ( LOCK_GUARD=""; "$@" ) || rc=$?; return "$rc"; fi
     if odd="$(lock_odd "$g")"; then ( die "$(lock_in_way "$g" "$odd")" ) || return 1; fi
     if [ ! -d "$g" ]; then
       # A claim lost to a holder that has given it back since: a wait round like any other.
@@ -3617,7 +3626,7 @@ lock_write() {
       # be written, as some sandboxes answer. Five times running, a tenth of a second apart, is
       # no holder's timing, however many take turns.
       gone=$((gone + 1))
-      [ "$gone" -lt 5 ] || { ( "$@" ) || rc=$?; return "$rc"; }
+      [ "$gone" -lt 5 ] || { ( LOCK_GUARD=""; "$@" ) || rc=$?; return "$rc"; }
       sleep 0.1
       continue
     fi
@@ -3627,9 +3636,27 @@ lock_write() {
     if lock_stale "$g"; then lock_takeover "$root" || return 1; fi
     sleep 0.1
   done
-  ( "$@" ) || rc=$?
+  ( LOCK_GUARD="$g"; "$@" ) || rc=$?
   dir_give "$g"
   return "$rc"
+}
+
+# lock_put <lock file> <text>: write the lock whole, inside lock_write. It was cut to nothing and
+# then written, in place, and a reader in between, such as status or the helper, found it empty,
+# which reads as free. The new text is written in the guard folder this process holds, which git
+# leaves out, and renamed over the lock, so a reader finds the old or the new and nothing between.
+# Without the guard, where the wiki can't be written or the folder can't be made, it is written
+# in place, as it was. A lock file that can't be written is left alone: renamed over, it would be
+# written all the same, and an agent's sandbox makes one so to say no.
+lock_put() {
+  local f="$1" n
+  if [ -d "$f" ] || { [ -e "$f" ] && [ ! -w "$f" ]; }; then return 1; fi
+  if [ -n "${LOCK_GUARD:-}" ] && [ -d "$LOCK_GUARD" ] && [ ! -L "$LOCK_GUARD" ]; then
+    n="$LOCK_GUARD/new"
+    if printf '%s' "$2" 2>/dev/null > "$n" && mv -f "$n" "$f" 2>/dev/null; then return 0; fi
+    rm -f "$n" 2>/dev/null || true
+  fi
+  printf '%s' "$2" 2>/dev/null > "$f"
 }
 
 # lock_takeover <wiki root>: remove a guard folder that a killed process left, under a second
@@ -3642,6 +3669,13 @@ lock_write() {
 lock_takeover() {
   local root="$1" g="$1/.compile-lock.d" t="$1/.compile-lock.take" odd rc=0
   if odd="$(lock_odd "$t")"; then ( die "$(lock_in_way "$t" "$odd")" ) || return 1; fi
+  # A write killed between lock_put's new file and its rename left the file in the guard. As old
+  # as the guard, it is no living holder's. The guard keeps the age of its claim, so it is still
+  # taken over now, and not a minute after this removal.
+  if [ -f "$g/new" ] && [ ! -L "$g/new" ] && lock_stale "$g/new"; then
+    rm -f "$g/new" 2>/dev/null || true
+    [ ! -f "$g/held" ] || touch -r "$g/held" "$g" 2>/dev/null || true
+  fi
   dir_takeover "$g" 60 || rc=$?
   if [ "$rc" = 1 ]; then ( die "$(lock_in_way "$g" "a folder with something in it")" ) || return 1; fi
   return 0
@@ -3690,7 +3724,7 @@ lock_take() {
   if [ "$kind" = background ]; then
     case "${LLM_WIKI_LOCK_PID:-}" in '' | *[!0-9]*) ;; *) pid="$LLM_WIKI_LOCK_PID" ;; esac
   fi
-  { printf 'held %s %s\n' "$tok" "$now"; printf 'by: %s|%s|%s|%s|%s|%s\n' "$kind" "$(lock_folder "${CLAUDE_PROJECT_DIR:-$PWD}")" "$now" "$pid" "$notes" "$name"; } 2>/dev/null > "$f" || die "$(cant_write "$f")"
+  lock_put "$f" "held $tok $now"$'\n'"by: $kind|$(lock_folder "${CLAUDE_PROJECT_DIR:-$PWD}")|$now|$pid|$notes|$name"$'\n' || die "$(cant_write "$f")"
   [ "$kind" != session ] || [ -n "$name" ] || hint=". To let a session that finds it locked say who holds it: $WIKI_CMD lock ${wiki} --renew --as '<a few words on this session>'"
   # Read it back. A session that writes the lock by hand, as the handbook allows, doesn't
   # wait for the folder, and if it wrote in between, the lock is its.
@@ -3723,25 +3757,41 @@ lock_release() {
       [ "$mine" = 1 ] || die "$(lock_who "$root") holds the lock on $(tilde "$root"), not this session$([ -z "$tok" ] || echo ": token $tok isn't its"). It frees itself 30 minutes after its last renewal. The user can free it now: $WIKI_CMD unlock ${wiki}"
       ;;
   esac
-  printf 'free\n' 2>/dev/null > "$f" || die "$(cant_write "$f")"
+  lock_put "$f" "free"$'\n' || die "$(cant_write "$f")"
 }
 
-# lock_renew <wiki root> <name> <named: 1 or 0>: the renew, inside lock_write.
+# lock_renew <wiki root> <wiki as named> <name> <named: 1 or 0> <token or nothing>: the renew,
+# inside lock_write. Only the session that holds the lock renews it, known as a release knows
+# it: by the token its take printed, or, with none, by the folder its take named. Any session
+# could renew any lock, and with --as rename the session that held it. A lock written by hand,
+# with no by: line, names no folder, so its renew names the token. One whose holder let it go
+# is still its holder's to renew, while no other has taken it.
 lock_renew() {
-  local root="$1" name="$2" named="$3" f="$1/.compile-lock" line tok by now
+  local root="$1" wiki="$2" name="$3" named="$4" want="$5" f="$1/.compile-lock" line tok by now mine=0
   now="$(lock_now)" || exit 1
   line="$(head -n 1 "$f" 2>/dev/null || true)"
   case "$line" in held\ *) ;; *) die "the lock on $(tilde "$root") isn't held" ;; esac
   tok="$(printf '%s' "$line" | awk '{ print $2 }')"
+  by="$(lock_by "$root")"
+  if [ -n "$want" ]; then
+    [ "$want" != "$tok" ] || mine=1
+  elif [ "$(lock_field "$by" 1)" = session ] && [ "$(lock_field "$by" 2)" = "$(lock_folder "${CLAUDE_PROJECT_DIR:-$PWD}")" ]; then
+    mine=1
+  fi
+  if [ "$mine" != 1 ]; then
+    [ -n "$(lock_holder "$root")" ] || die "the lock on $(tilde "$root") isn't this session's$([ -z "$want" ] || echo ": token $want isn't its"), and nobody has renewed it for 30 minutes, so it wasn't renewed. Do: take it with $WIKI_CMD lock ${wiki}"
+    die "$(lock_who "$root") holds the lock on $(tilde "$root"), not this session$([ -z "$want" ] || echo ": token $want isn't its"), so it wasn't renewed. Do: if this session took it, renew it with the token its take printed: $WIKI_CMD lock ${wiki} --renew <token>"
+  fi
   # Who holds it stays as it was. --as names a session that didn't say at the start. On a
   # lock written by hand, with no by: line, it gives the name and no folder: the renewing
   # session's folder would have let its own release with no token free a lock it never took.
-  by="$(lock_by "$root")"
   if [ "$named" = 1 ]; then
     if [ -n "$by" ]; then by="$(lock_field "$by" 1)|$(lock_field "$by" 2)|$(lock_field "$by" 3)|$(lock_field "$by" 4)|$(lock_field "$by" 5)|$name"
     else by="session|||-|-|$name"; fi
   fi
-  { printf 'held %s %s\n' "$tok" "$now"; [ -z "$by" ] || printf 'by: %s\n' "$by"; } 2>/dev/null > "$f" || die "$(cant_write "$f")"
+  line="held $tok $now"$'\n'
+  [ -z "$by" ] || line="${line}by: $by"$'\n'
+  lock_put "$f" "$line" || die "$(cant_write "$f")"
   echo "renewed: $(lock_clean "$tok"), $now"
 }
 
@@ -3749,7 +3799,7 @@ lock_renew() {
 # lock_write. How a background run frees its own, and never a lock another took since.
 lock_free_mine() {
   [ "$(head -n 1 "$1/.compile-lock" 2>/dev/null | awk '{ print $2 }')" = "$2" ] || return 0
-  printf 'free\n' 2>/dev/null > "$1/.compile-lock" || true
+  lock_put "$1/.compile-lock" "free"$'\n' || true
 }
 
 # lock_free_run <wiki root> <pid>: free the lock if it still names this background run,
@@ -3760,43 +3810,51 @@ lock_free_run() {
   # A background run's, by kind as well as number: both callers free only a lock taken for one.
   by="$(lock_by "$1")"
   [ "$(lock_field "$by" 1)" = background ] && [ "$(lock_field "$by" 4)" = "$2" ] || return 0
-  printf 'free\n' 2>/dev/null > "$1/.compile-lock" || true
+  lock_put "$1/.compile-lock" "free"$'\n' || true
 }
 
 # lock_busy <wiki root>: the error when another process kept the lock's folder.
 lock_busy() { printf 'another session is writing the lock on %s right now. Try again in a moment.' "$(tilde "$1")"; }
 
-# lock <wiki> [--release [<token>] | --renew | --who] [--as <name>]: the compile lock, as
-# rules/compile.md describes. --who says who holds it and changes nothing. --as names
-# the session taking or renewing it, for one that finds the wiki locked.
+# LOCK_USAGE: the forms of lock, for a usage error.
+LOCK_USAGE="usage: $WIKI_CMD lock <wiki> [--as <name>] | --release [<token>] | --renew [<token>] [--as <name>] | --who"
+
+# lock <wiki> [--release [<token>] | --renew [<token>] | --who] [--as <name>]: the compile lock,
+# as rules/compile.md describes. --who says who holds it and changes nothing. --as names
+# the session taking or renewing it, for one that finds the wiki locked. Two of --release,
+# --renew and --who, or --as with one that takes no name, is refused: the last of them won,
+# and --release --renew renewed.
 cmd_lock() {
   local wiki="" mode=take root line when name="" named=0 since notes tok="" npos=0 rc=0
   while [ $# -gt 0 ]; do
     case "$1" in
-      --release) mode=release; shift ;;
-      --renew) mode=renew; shift ;;
-      --who) mode="who"; shift ;;
+      --release | --renew | --who)
+        [ "$mode" = take ] || [ "$mode" = "${1#--}" ] || die_usage "lock takes one of --release, --renew and --who, not --$mode and $1. $LOCK_USAGE"
+        mode="${1#--}"
+        shift
+        ;;
       --as)
         [ $# -ge 2 ] || die_usage "--as needs a few words on what this session is"
         name="$(lock_name "$2")"
         named=1
         shift 2
         ;;
-      -*) die_usage "lock options: --release [<token>], --renew, --who, --as <name>" ;;
+      -*) die_usage "lock options: --release [<token>], --renew [<token>], --who, --as <name>" ;;
       *)
-        # The first word is the wiki. A second is the token a release names, and an empty
-        # one is a mistake, not a release with no token.
+        # The first word is the wiki. A second is the token a release or a renew names, and an
+        # empty one is a mistake, not one with no token.
         npos=$((npos + 1))
         case "$npos" in
           1) wiki="$1" ;;
-          2) [ -n "$1" ] || die_usage "lock --release takes the token its take printed, and \"\" isn't one"; tok="$1" ;;
-          *) die_usage "lock takes a wiki, and a token after --release" ;;
+          2) [ -n "$1" ] || die_usage "lock --$([ "$mode" = renew ] && echo renew || echo release) takes the token its take printed, and \"\" isn't one"; tok="$1" ;;
+          *) die_usage "lock takes a wiki, and a token after --release or --renew" ;;
         esac
         shift
         ;;
     esac
   done
-  [ -z "$tok" ] || [ "$mode" = release ] || die_usage "lock takes a wiki, and a token after --release"
+  [ -z "$tok" ] || [ "$mode" = release ] || [ "$mode" = renew ] || die_usage "lock takes a wiki, and a token after --release or --renew"
+  [ "$named" = 0 ] || [ "$mode" = take ] || [ "$mode" = renew ] || die_usage "--as names a session that takes or renews the lock, and --$mode does neither. $LOCK_USAGE"
   root="$(wiki_root "$wiki")"
   case "$mode" in
     release)
@@ -3807,7 +3865,7 @@ cmd_lock() {
       history_snap "compiled: ${root##*/}"
       ;;
     renew)
-      lock_write "$root" lock_renew "$root" "$name" "$named" || rc=$?
+      lock_write "$root" lock_renew "$root" "$wiki" "$name" "$named" "$tok" || rc=$?
       [ "$rc" != "$LOCK_BUSY" ] || die "$(lock_busy "$root")"
       [ "$rc" = 0 ] || exit "$rc"
       ;;
@@ -5145,7 +5203,7 @@ compile_wait_lock() {
   COMPILE_TOKEN="$(printf '%s' "$line" | awk '{ print $2 }')"
 }
 compile_run() {
-  local root="$1" name n left start secs rc=0 result out oldest limit before after f last="" nl=$'\n' synced timed scope
+  local root="$1" name n left start secs rc=0 result out oldest limit before after f last="" nl=$'\n' synced timed scope lint="" found=""
   name="${root##*/}"
   COMPILE_ROOT="$root"
   trap compile_run_exit EXIT
@@ -5266,20 +5324,35 @@ EOF
       echo "note: the hold couldn't be recorded in $(tilde "$COMPILE_HELD"), so nothing stops $name's next sync. Do: undo what you don't want before $name syncs again" >> "$out" 2>/dev/null || true
     fi
   fi
+  # The mechanical checks of wiki lint, run here by the script, with no agent: the agent is told
+  # not to lint, and with background compile on no session compiles, so nothing linted at all
+  # (issue 276). The agent still isn't given lint: its wiki commands are the ones a compile
+  # needs. lint changes nothing in the wiki. It runs with the lock still held, so it sees the
+  # wiki as the run and its sync left it. In a subshell, so a lint that can't run, as with no
+  # python3, ends only that: the run is as it was, with no count. What it found goes to the run's
+  # log, indented, so no line of it is read as the sync's error below, and before what the run
+  # changed, which the messages below say is at the end. Its count goes to the run's row. Not
+  # after a run that is held: what it changed is waiting for a person, and is read by nothing.
+  case "$result:$CR_FATE" in
+    held:* | *:held | *:held-lost) ;;
+    *) lint="$( (cmd_lint "$root") 2>&1 )" || true ;;
+  esac
+  found="$(lint_found "$lint")"
+  [ -z "$lint" ] || { printf '\n===== wiki lint, after the run\n'; printf '%s\n' "$lint" | sed 's/^/  /'; } >> "$out" 2>/dev/null || true
   compile_log_changes >> "$out" 2>/dev/null || true
   lock_write "$root" lock_free_mine "$root" "$COMPILE_TOKEN" || true
   COMPILE_ROOT=""
   [ -z "$CR_DIR" ] || rm -rf "$CR_DIR" 2>/dev/null || true
   CR_DIR=""
   # The collection and the log go last, so a reader of the first eight columns is unaffected.
-  # The tenth is kept for lint_left, which nothing writes yet.
+  # The tenth, lint_left, is what the run's lint found.
   # The header is made once, with noclobber: two runs ending together on a new state folder
   # each found no file, and the second's header wrote over the first's row. A runs.csv that is
   # a link or not a file gets no row, and the run goes on.
   f="$COMPILE_DIR/runs.csv"
   [ -e "$f" ] || [ -L "$f" ] || ( set -C; echo "$COMPILE_RUNS_HEAD" > "$f" ) 2>/dev/null || true
   if [ -f "$f" ] && [ ! -L "$f" ]; then
-    printf '%s,%s,%s,%s,%s,%s,%s,%s,%s,,%s,%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$(csv_value "$name")" "$n" "$left" "$secs" "$oldest" "$result" "$(csv_value "$(compile_agent | awk '{ sub(/.*\//, "", $1); print $1 }')")" "$(compile_coll "${root%/*}")" "$(csv_value "${out##*/}")" "$CR_FATE" >> "$f" 2>/dev/null || true
+    printf '%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$(csv_value "$name")" "$n" "$left" "$secs" "$oldest" "$result" "$(csv_value "$(compile_agent | awk '{ sub(/.*\//, "", $1); print $1 }')")" "$(compile_coll "${root%/*}")" "$found" "$(csv_value "${out##*/}")" "$CR_FATE" >> "$f" 2>/dev/null || true
   fi
   echo "compiled: $name, $((n - left)) of $n note(s) in ${secs}s, $result. Output: $(tilde "$out")"
   [ -z "$last" ] || echo "Its last line: $last"
@@ -5395,10 +5468,10 @@ cmd_compile() {
         if can_read "$COMPILE_DIR/runs.csv"; then
           # This collection's, in the first eight columns: another collection's global is
           # another wiki.
-          echo "Last runs in this collection (date, wiki, notes, left waiting, seconds, oldest note's age in hours, result, agent):"
+          echo "Last runs in this collection (date, wiki, notes, left waiting, seconds, oldest note's age in hours, result, agent, lint findings after it):"
           # Read as data, as hooks_failed reads its log: a byte past ASCII is a ?, so no row
           # carries a C1 control or a change of direction, and no row reads as a fix to follow.
-          compile_runs_here | tail -n 10 | LC_ALL=C cut -d , -f 1-8 | LC_ALL=C cut -c 1-400 \
+          compile_runs_here | tail -n 10 | LC_ALL=C cut -d , -f 1-8,10 | LC_ALL=C cut -c 1-400 \
             | LC_ALL=C tr '\200-\377' '?' | LC_ALL=C sed -e 's/Run: /Run /g' -e 's/gent: /gent /g' -e 's/Do: /Do /g'
         else
           echo "Last runs: can't read $(tilde "$COMPILE_DIR/runs.csv") from this shell. If this is an agent's sandbox, run it outside the sandbox."
@@ -6940,6 +7013,79 @@ links_recorded() {
   done | LC_ALL=C awk -F '\t' '!($1 in n) { o[++k] = $1; f[$1] = $2 } { n[$1]++ } END { for (i = 1; i <= k; i++) printf "%s\t%d\t%s\n", o[i], n[o[i]], f[o[i]] }' || true
 }
 
+# sync_pull_merge <repo> <wiki's path in it> <wiki root> [again]: the pull of a sync, and every
+# check of what it brought before anything is pushed: files that came in and sit here
+# uncommitted, the merged: line, the pages set aside, a planted repository, the index and the
+# secret scan. Both pulls of a sync run it: the first, and the one after a push that someone
+# else's push got in ahead of. The second ran only some of it, so a planted repository that
+# came in between the two was merged and pushed back out, with no word of it (W1-3-F3).
+# again: the second, whose failure says the push was rejected first.
+sync_pull_merge() {
+  local repo="$1" path="$2" root="$3" again="${4:-}" err f same=1 aside moved="" nl=$'\n'
+  # A merge, never a rebase or a stash: a rebase refuses to run while another
+  # wiki has uncommitted notes, and a merge doesn't mind them.
+  SYNC_PULLED_FROM="$(git -C "$repo" rev-parse -q --verify HEAD 2>/dev/null || true)"
+  PULL_ASIDE_OK=aside
+  if ! collection_pull "$repo"; then
+    err="$PULL_ERR"
+    case "$PULL" in
+      conflict) die "$(sync_clash_error "$PULL_FILES" "$repo")" ;;
+      merging) die "$(sync_merging_error "$PULL_FILES" "$repo" after)" ;;
+    esac
+    # Files that came in and also sit here uncommitted: drop a local copy only when
+    # it's identical to the incoming one, then pull again. Never reset: other
+    # sessions' notes would be lost.
+    if printf '%s' "$err" | grep -q "untracked working tree files would be overwritten"; then
+      # Set aside, not removed: if the pull then doesn't go through, each is put back, so
+      # this machine's files are as they were whatever happens.
+      aside="$(mktemp -d "${SYNC_LOCK%/*}/llm-wiki-aside.XXXXXX" 2>/dev/null)" || aside=""
+      for f in $(printf '%s\n' "$err" | sed -n 's/^[[:space:]]\{1,\}\([^[:space:]].*\)$/\1/p' | grep -v '^Please\|^Aborting'); do
+        if [ -n "$aside" ] && [ -f "$repo/$f" ] && git -C "$repo" show "FETCH_HEAD:$f" 2>/dev/null | cmp -s - "$repo/$f" \
+          && mkdir -p "$aside/$(dirname "$f")" && mv "$repo/$f" "$aside/$f"; then moved="$moved$f$nl"
+        else same=0; fi
+      done
+      if [ "$same" = 1 ] && collection_pull "$repo"; then
+        [ -z "$aside" ] || rm -rf "${aside:?}"
+        echo "pulled after setting aside local copies identical to what came in"
+      else
+        while IFS= read -r f; do
+          [ -n "$f" ] || continue
+          [ -e "$repo/$f" ] || { mkdir -p "$repo/$(dirname "$f")" && mv "$aside/$f" "$repo/$f"; } || true
+        done <<ASIDEEOF
+$moved
+ASIDEEOF
+        [ -z "$aside" ] || rm -rf "${aside:?}"
+        case "$PULL" in
+          conflict) die "$(sync_clash_error "$PULL_FILES" "$repo")" ;;
+          merging) die "$(sync_merging_error "$PULL_FILES" "$repo" after)" ;;
+        esac
+        [ "$same" = 0 ] || err="$PULL_ERR"
+        printf '%s\n' "$err"
+        die "the pull would overwrite uncommitted files that differ from what came in. Ask the user; never reset or delete them, they may be another session's notes."
+      fi
+    else
+      printf '%s\n' "$err"
+      if printf '%s' "$err" | grep -q "Operation not permitted"; then
+        die "the pull couldn't write to $(tilde "$repo")/.git. If this runs in an agent's sandbox, run $WIKI_CMD sync outside it, or allow writes there."
+      fi
+      if printf '%s' "$err" | grep -q "would be overwritten by merge"; then
+        die "the pull didn't start: $(printf '%s\n' "$err" | sed -n 's/^[[:space:]]\{1,\}\([^[:space:]].*\)$/\1/p' | head -n 3 | LC_ALL=C tr -d '\000-\011\013-\037\177' | tr '\n' ' ' | sed 's/ $//') has changes here that what came in would write over. Nothing was merged. Do: run $WIKI_CMD sync for the wiki that file is in, then sync this one again."
+      fi
+      [ "$again" != again ] || die "the push was rejected, and the pull that should follow it failed. Ask the user."
+      die "the pull failed. If uncommitted changes in another wiki clash with what came in, run $WIKI_CMD sync for that wiki first."
+    fi
+  fi
+  [ -z "$PULL_SETTLED" ] || [ "$PULL_SETTLED" = 0 ] || echo "merged: $PULL_SETTLED file(s) changed here and on another machine, joined by rule: the later date, the sources of both, two additions at one spot, and every open item."
+  sync_aside_say
+  # What the pull brought is looked at before anything is pushed back out.
+  err="$(wiki_planted "$root")"
+  [ -z "$err" ] || die "the pull brought them in, and nothing was pushed. $(wiki_planted_text "$err"), then sync again"
+  sync_index_after_merge "$repo" "$path" "$root" "$SYNC_PULLED_FROM"
+  # A merge's commit, and the index's, went through the hook too. If no scan read them,
+  # nothing is pushed.
+  sync_scan_gate "$repo"
+}
+
 sync_do() {
   local wiki="" msg="" root repo path top err ahead here coll how cname f nl=$'\n'
   while [ $# -gt 0 ]; do
@@ -7128,68 +7274,7 @@ sync_do() {
     echo "synced: pushed $(tilde "$repo")"
     return 0
   fi
-  # A merge, never a rebase or a stash: a rebase refuses to run while another
-  # wiki has uncommitted notes, and a merge doesn't mind them.
-  SYNC_PULLED_FROM="$(git -C "$repo" rev-parse -q --verify HEAD 2>/dev/null || true)"
-  PULL_ASIDE_OK=aside
-  if ! collection_pull "$repo"; then
-    err="$PULL_ERR"
-    case "$PULL" in
-      conflict) die "$(sync_clash_error "$PULL_FILES" "$repo")" ;;
-      merging) die "$(sync_merging_error "$PULL_FILES" "$repo" after)" ;;
-    esac
-    # Files that came in and also sit here uncommitted: drop a local copy only when
-    # it's identical to the incoming one, then pull again. Never reset: other
-    # sessions' notes would be lost.
-    if printf '%s' "$err" | grep -q "untracked working tree files would be overwritten"; then
-      local f same=1 aside moved=""
-      # Set aside, not removed: if the pull then doesn't go through, each is put back, so
-      # this machine's files are as they were whatever happens.
-      aside="$(mktemp -d "${SYNC_LOCK%/*}/llm-wiki-aside.XXXXXX" 2>/dev/null)" || aside=""
-      for f in $(printf '%s\n' "$err" | sed -n 's/^[[:space:]]\{1,\}\([^[:space:]].*\)$/\1/p' | grep -v '^Please\|^Aborting'); do
-        if [ -n "$aside" ] && [ -f "$repo/$f" ] && git -C "$repo" show "FETCH_HEAD:$f" 2>/dev/null | cmp -s - "$repo/$f" \
-          && mkdir -p "$aside/$(dirname "$f")" && mv "$repo/$f" "$aside/$f"; then moved="$moved$f$nl"
-        else same=0; fi
-      done
-      if [ "$same" = 1 ] && collection_pull "$repo"; then
-        [ -z "$aside" ] || rm -rf "${aside:?}"
-        echo "pulled after setting aside local copies identical to what came in"
-      else
-        while IFS= read -r f; do
-          [ -n "$f" ] || continue
-          [ -e "$repo/$f" ] || { mkdir -p "$repo/$(dirname "$f")" && mv "$aside/$f" "$repo/$f"; } || true
-        done <<ASIDEEOF
-$moved
-ASIDEEOF
-        [ -z "$aside" ] || rm -rf "${aside:?}"
-        case "$PULL" in
-          conflict) die "$(sync_clash_error "$PULL_FILES" "$repo")" ;;
-          merging) die "$(sync_merging_error "$PULL_FILES" "$repo" after)" ;;
-        esac
-        [ "$same" = 0 ] || err="$PULL_ERR"
-        printf '%s\n' "$err"
-        die "the pull would overwrite uncommitted files that differ from what came in. Ask the user; never reset or delete them, they may be another session's notes."
-      fi
-    else
-      printf '%s\n' "$err"
-      if printf '%s' "$err" | grep -q "Operation not permitted"; then
-        die "the pull couldn't write to $(tilde "$repo")/.git. If this runs in an agent's sandbox, run $WIKI_CMD sync outside it, or allow writes there."
-      fi
-      if printf '%s' "$err" | grep -q "would be overwritten by merge"; then
-        die "the pull didn't start: $(printf '%s\n' "$err" | sed -n 's/^[[:space:]]\{1,\}\([^[:space:]].*\)$/\1/p' | head -n 3 | LC_ALL=C tr -d '\000-\011\013-\037\177' | tr '\n' ' ' | sed 's/ $//') has changes here that what came in would write over. Nothing was merged. Do: run $WIKI_CMD sync for the wiki that file is in, then sync this one again."
-      fi
-      die "the pull failed. If uncommitted changes in another wiki clash with what came in, run $WIKI_CMD sync for that wiki first."
-    fi
-  fi
-  [ -z "$PULL_SETTLED" ] || [ "$PULL_SETTLED" = 0 ] || echo "merged: $PULL_SETTLED file(s) changed here and on another machine, joined by rule: the later date, the sources of both, two additions at one spot, and every open item."
-  sync_aside_say
-  # What the pull brought is looked at before anything is pushed back out.
-  err="$(wiki_planted "$root")"
-  [ -z "$err" ] || die "the pull brought them in, and nothing was pushed. $(wiki_planted_text "$err"), then sync again"
-  sync_index_after_merge "$repo" "$path" "$root" "$SYNC_PULLED_FROM"
-  # A merge's commit, and the index's, went through the hook too. If no scan read them,
-  # nothing is pushed.
-  sync_scan_gate "$repo"
+  sync_pull_merge "$repo" "$path" "$root"
   if [ "$ahead" = 0 ]; then
     # No "synced: " here: nothing left this machine in this run.
     echo "up to date: pulled $(tilde "$repo"), and there was nothing to push"
@@ -7197,18 +7282,7 @@ ASIDEEOF
   fi
   if ! git -C "$repo" push -q 2>/dev/null; then
     # Someone pushed in between: pull and push once more.
-    SYNC_PULLED_FROM="$(git -C "$repo" rev-parse -q --verify HEAD 2>/dev/null || true)"
-    if ! collection_pull "$repo"; then
-      case "$PULL" in
-        conflict) die "$(sync_clash_error "$PULL_FILES" "$repo")" ;;
-        merging) die "$(sync_merging_error "$PULL_FILES" "$repo" after)" ;;
-      esac
-      printf '%s\n' "$PULL_ERR"
-      die "the push was rejected, and the pull that should follow it failed. Ask the user."
-    fi
-    sync_aside_say
-    sync_index_after_merge "$repo" "$path" "$root" "$SYNC_PULLED_FROM"
-    sync_scan_gate "$repo"
+    sync_pull_merge "$repo" "$path" "$root" again
     git -C "$repo" push -q || die "the push was rejected twice. Ask the user."
   fi
   sync_settled "$repo"
@@ -7373,6 +7447,18 @@ open_callouts() {
 }
 
 # lint <wiki>... [--all]
+# lint_since <wiki root>: how many ingest entries log.md has after its last lint entry, as status
+# counts them, and session start with background compile on. The handbook lints at 10. A wiki
+# with no log.md has no ingests: awk fails on it, and set -e would end the command. The helper's
+# status counts them the same way (internal/status, ingestsSinceLint): change the two together.
+lint_since() { LC_ALL=C awk '/^## [0-9-]+ lint/{n=0} /^## [0-9-]+ ingest/{n++} END{print n+0}' "$1/log.md" 2>/dev/null || true; }
+
+# lint_found <what lint printed for one wiki>: the number of findings its "== <wiki>:" line
+# gives, 0 for clean, or nothing when there is no such line, as when lint couldn't run.
+lint_found() {
+  printf '%s\n' "$1" | LC_ALL=C sed -n -e 's/^== .*: \([0-9][0-9]*\) finding(s)$/\1/p' -e 's/^== .*: clean$/0/p' | LC_ALL=C sed -n 1p
+}
+
 cmd_lint() {
   local all=0 roots=() w d lag map bad
   while [ $# -gt 0 ]; do
@@ -8627,8 +8713,7 @@ status_table() {
       todo_add "$w: $waiting notes waiting. Ask an agent: \"compile $w\" (in Claude Code: /llm-wiki:compile $w)"
     fi
     # Ingest entries since the last lint entry. The handbook lints at 10.
-    # A wiki with no log.md has no ingests: awk fails on it, and set -e would end status.
-    since="$(awk '/^## [0-9-]+ lint/{n=0} /^## [0-9-]+ ingest/{n++} END{print n+0}' "$d/log.md" 2>/dev/null || true)"
+    since="$(lint_since "$d")"
     if [ "${since:-0}" -ge 10 ]; then
       note="$note  <- lint due ($since ingests)"
       todo_add "$w: lint due, $since ingests since the last. Ask an agent: \"lint $w\""
@@ -9863,7 +9948,7 @@ EOF2
   fi
 }
 
-lock_unlock() { printf 'free\n' > "$1/.compile-lock"; }
+lock_unlock() { lock_put "$1/.compile-lock" "free"$'\n' || die "$(cant_write "$1/.compile-lock")"; }
 
 # unlock <wiki>: the user's way to free any lock, whoever holds it.
 cmd_unlock() {
@@ -16572,7 +16657,7 @@ cmd_complete() {
     new | unlock | pending | find) [ "$i" -eq 2 ] && wiki_names; [ "$cmd" = pending ] && echo --show ;;
     upgrade) wiki_names; echo --all ;;
     capture) [ "$i" -eq 2 ] && wiki_names; printf -- '--file\n--copy\n' ;;
-    lock) [ "$i" -eq 2 ] && wiki_names; printf -- '--release\n--renew\n' ;;
+    lock) [ "$i" -eq 2 ] && wiki_names; printf -- '--release\n--renew\n--who\n--as\n' ;;
     compile) [ "$i" -eq 2 ] && { wiki_names; printf 'on\noff\n'; }; echo --background ;;
     helper) [ "$i" -eq 2 ] && printf 'fetch\nauto\n'; [ "$i" -eq 3 ] && printf 'on\noff\n' ;;
     sync) [ "$i" -eq 2 ] && wiki_names; echo -m ;;
