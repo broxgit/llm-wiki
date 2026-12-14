@@ -5063,7 +5063,9 @@ expect "and an agent's shell at a terminal gets it" "usual reply style" env CLAU
 # A person's terminal gets the prose broken at spaces to its width, and nothing else changes: an
 # agent or a pipe gets whole lines, as a program reading the report wants them.
 plain="$("$W" report </dev/null 2>&1 | grep -v '^Agents:')"
-wrapped="$(tty_run env COLUMNS=40 "$W" report </dev/null 2>&1)"
+# The test terminal is 40 columns wide, and COLUMNS says so too: bash 4.4 and later reset COLUMNS
+# from the terminal after each command, and macOS's bash 3.2 keeps the one handed in.
+wrapped="$(TTY_RUN_COLS=40 tty_run env COLUMNS=40 "$W" report </dev/null 2>&1)"
 long_plain="$(printf '%s\n' "$plain" | awk '!/^[|#]/ && NF > 1 && length($0) > 40' | wc -l | tr -d ' ')"
 long_wrapped="$(printf '%s\n' "$wrapped" | awk '!/^[|#]/ && NF > 1 && length($0) > 40' | wc -l | tr -d ' ')"
 [ "$long_plain" -gt 0 ] && [ "$long_wrapped" = 0 ] && ok "at a terminal the report's prose is broken to the terminal's width, and piped it is whole lines" || bad "at a terminal the report's prose is broken to the terminal's width, and piped it is whole lines" "$long_plain long lines piped, $long_wrapped at a terminal of 40 columns:
