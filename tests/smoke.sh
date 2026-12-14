@@ -5184,6 +5184,18 @@ expect "the report defers to the user's reply style" "usual reply style" "$W" re
 out="$(tty_run "$W" report </dev/null 2>&1)"
 case "$out" in *"Agents:"*) bad "a person at a terminal gets the report without the agents' line" "$out" ;; *"# Wiki report"*"## Needs you"*) ok "a person at a terminal gets the report without the agents' line" ;; *) bad "a person at a terminal gets the report without the agents' line" "$out" ;; esac
 expect "and an agent's shell at a terminal gets it" "usual reply style" env CLAUDECODE=1 "$TTYRUN" "$W" report </dev/null
+# A person's terminal gets the prose broken at spaces to its width, and nothing else changes: an
+# agent or a pipe gets whole lines, as a program reading the report wants them.
+plain="$("$W" report </dev/null 2>&1 | grep -v '^Agents:')"
+# The test terminal is 40 columns wide, and COLUMNS says so too: bash 4.4 and later reset COLUMNS
+# from the terminal after each command, and macOS's bash 3.2 keeps the one handed in.
+wrapped="$(TTY_RUN_COLS=40 tty_run env COLUMNS=40 "$W" report </dev/null 2>&1)"
+long_plain="$(printf '%s\n' "$plain" | awk '!/^[|#]/ && NF > 1 && length($0) > 40' | wc -l | tr -d ' ')"
+long_wrapped="$(printf '%s\n' "$wrapped" | awk '!/^[|#]/ && NF > 1 && length($0) > 40' | wc -l | tr -d ' ')"
+[ "$long_plain" -gt 0 ] && [ "$long_wrapped" = 0 ] && ok "at a terminal the report's prose is broken to the terminal's width, and piped it is whole lines" || bad "at a terminal the report's prose is broken to the terminal's width, and piped it is whole lines" "$long_plain long lines piped, $long_wrapped at a terminal of 40 columns:
+$wrapped"
+[ "$(printf '%s\n' "$plain" | tr -s ' \n' '\n\n' | grep -v '^$')" = "$(printf '%s\n' "$wrapped" | tr -s ' \n' '\n\n' | grep -v '^$')" ] && ok "and wrapping keeps every word, in order" || bad "and wrapping keeps every word, in order" "$wrapped"
+check "an agent's shell at a terminal gets whole lines too" bash -c "env CLAUDECODE=1 COLUMNS=40 python3 -I '$TTYRUN' '$W' report </dev/null | awk '!/^[|#]/ && NF > 1 && length(\$0) > 40 { n++ } END { exit n ? 0 : 1 }'"
 check "save writes journal lines" grep -q 'journal note' "$REPO/commands/save.md"
 fi
 
@@ -6093,7 +6105,8 @@ check "it makes a skill from each slash command" test -f "$A/wiki-compile/SKILL.
 check "including the tour" grep -q '^Run `.*wiki.sh tour` for the tour.s guide, and read its output.$' "$A/wiki-tour/SKILL.md"
 check "named and described for the agent" grep -q '^name: wiki-standup$' "$A/wiki-standup/SKILL.md"
 check "an inline command becomes one to run, by a path the agent can use" grep -q '^Run `.*wiki.sh standup <options the user gave, if any>` for raw activity, and read its output.$' "$A/wiki-standup/SKILL.md"
-lacks "and nothing Claude-only is left in them" 'ARGUMENTS\|CLAUDE_PLUGIN_ROOT\|^!`\|,,' cat "$A/wiki-compile/SKILL.md" "$A/wiki-save/SKILL.md" "$A/wiki-standup/SKILL.md" "$A/wiki-status/SKILL.md"
+check "the options come from the line that introduces the command, since the command itself has none" grep -q '^Run `.*wiki.sh setup --guide <options the user gave, if any>` for the setup guide, and read its output.$' "$A/wiki-setup/SKILL.md"
+lacks "and nothing Claude-only is left in them" 'ARGUMENTS\|CLAUDE_PLUGIN_ROOT\|^!`\|,,' cat "$A/wiki-compile/SKILL.md" "$A/wiki-save/SKILL.md" "$A/wiki-standup/SKILL.md" "$A/wiki-status/SKILL.md" "$A/wiki-setup/SKILL.md"
 mkdir -p "$A/wiki-mine" "$A/wiki-gone" && echo "mine" > "$A/wiki-mine/SKILL.md" && sed 's/wiki-status/wiki-gone/' "$A/wiki-status/SKILL.md" > "$A/wiki-gone/SKILL.md"
 echo "an edit" >> "$A/wiki-save/SKILL.md"
 printf '{}' | fresh "$W" __agy-start >/dev/null
@@ -9519,6 +9532,31 @@ printf '#!/bin/sh\nexit 0\n' > "$T/bin/claude" && chmod +x "$T/bin/claude"
 out="$(PATH="$T/bin:$PATH" "$T/upd-clone/wiki.sh" update </dev/null 2>&1)"
 case "$out" in *"updated the installed plugin's copy (llm-wiki@mk)"*"Quit and reopen the Claude app and Cursor"*) ok "update in a clone refreshes the plugin's copy and says to restart Claude and Cursor" ;; *) bad "update in a clone refreshes the plugin's copy and says to restart Claude and Cursor" "$out" ;; esac
 rm -rf "$HOME/.cursor" "$HOME/.claude/plugins/installed_plugins.json" "$T/bin/claude"
+# From the plugin, a marketplace refresh that fails on port 22 (a work network that blocks it,
+# or a git rewrite rule that sent an HTTPS address over SSH) says what to do, and still shows
+# what claude said and ends the same way. A fake claude, never a real one.
+UP="$HOME/.claude/plugins/cache/mk/llm-wiki/v1"
+mkdir -p "$T/upbin"
+copy_repo "$UP"
+upfail() {
+  printf '#!/bin/sh\necho "Updating marketplace mk..."\nprintf "%%s\\n" %s >&2\nexit 1\n' "$1" > "$T/upbin/claude"
+  chmod +x "$T/upbin/claude"
+  env PATH="$T/upbin:$PATH" "$UP/wiki.sh" update </dev/null 2>"$T/up.err" >"$T/up.out"
+}
+upfail "'Connection closed by 140.82.112.4 port 22' 'fatal: Could not read from remote repository.'"; code=$?
+[ "$code" = 1 ] && grep -q 'Connection closed by 140.82.112.4 port 22' "$T/up.err" && grep -q "couldn't refresh the mk marketplace" "$T/up.err" && ok "a refresh that fails with port 22 closed still shows the error, and exits 1" || bad "a refresh that fails with port 22 closed still shows the error, and exits 1" "exit $code: $(cat "$T/up.err")"
+case "$(cat "$T/up.err")" in *"blocks SSH on port 22. Do: send SSH over port 443 through ssh.github.com"*"Host github.com, Hostname ssh.github.com, Port 443, User git"*"git config --get-regexp 'url\..*insteadof'"*) ok "and says to send SSH over port 443 through ssh.github.com, and how to see a rewrite rule" ;; *) bad "and says to send SSH over port 443 through ssh.github.com, and how to see a rewrite rule" "$(cat "$T/up.err")" ;; esac
+check "claude's own standard output stays on standard output" grep -q 'Updating marketplace mk' "$T/up.out"
+check "and the hint goes after what claude said, before the final error" bash -c "awk '/Connection closed/ { a = NR } /blocks SSH/ { h = NR } /couldn.t refresh/ { e = NR } END { exit !(a < h && h < e) }' '$T/up.err'"
+for says in "ssh: connect to host github.com port 22: Connection refused" "ssh: connect to host github.com port 22: Operation timed out" "ssh: connect to host github.com port 22: Connection timed out" "Connection reset by 140.82.112.4 port 22"; do
+  upfail "'$says'"; code=$?
+  [ "$code" = 1 ] && grep -q "$says" "$T/up.err" && grep -q 'blocks SSH on port 22' "$T/up.err" && ok "port 22 '$says' gets the hint" || bad "port 22 '$says' gets the hint" "exit $code: $(cat "$T/up.err")"
+done
+for says in "fatal: unable to access: Could not resolve host: github.com" "error: marketplace not found" "Connection closed by remote host" "ssh: connect to host example.com port 2222: Connection refused"; do
+  upfail "'$says'"; code=$?
+  [ "$code" = 1 ] && grep -q "$says" "$T/up.err" && ! grep -q 'port 22\b.*Do:\|blocks SSH\|insteadof' "$T/up.err" && ok "'$says' gets no hint, only the error" || bad "'$says' gets no hint, only the error" "exit $code: $(cat "$T/up.err")"
+done
+rm -rf "$HOME/.claude/plugins/cache/mk" "$T/upbin" "$T/up.err" "$T/up.out"
 
 # setup microsoft-copilot, with a fake GitHub, gh, browser and Microsoft toolkit.
 MC="$T/mc"; mkdir -p "$MC/bin"
@@ -9592,6 +9630,19 @@ chmod +x "$MC/atk"
 mc_run() { env MC="$MC" MC_FAIL="${MC_FAIL:-}" MC_TREE="${MC_TREE:-}" PATH="$MC/bin:$PATH" LLM_WIKI_OPEN="$MC/open" LLM_WIKI_ATK="$MC/atk" LLM_WIKI_GITHUB_API="http://127.0.0.1:$(cat "$MC/port")" LLM_WIKI_APP_WAIT=20 "$TTYRUN" "$W" setup microsoft-copilot "$@"; }
 out="$(env LLM_WIKI_ATK="$MC/atk" "$W" setup microsoft-copilot --repo a/b </dev/null 2>&1)" && bad "setup microsoft-copilot needs a terminal" "$out" || case "$out" in *"Agents: tell the user to run it"*) ok "setup microsoft-copilot needs a terminal" ;; *) bad "setup microsoft-copilot needs a terminal" "$out" ;; esac
 out="$(env "$OLD_TTY_SWITCH=1" LLM_WIKI_ATK="$MC/atk" "$W" setup microsoft-copilot --repo a/b </dev/null 2>&1)" && bad "and the old test switch is no terminal for it (code review M5)" "$out" || case "$out" in *"Agents: tell the user to run it"*) ok "and the old test switch is no terminal for it (code review M5)" ;; *) bad "and the old test switch is no terminal for it (code review M5)" "$out" ;; esac
+# An agent's shell can be a pseudo-terminal, where isatty is true. The agent makes no app on GitHub and
+# signs in to nothing, through wiki.sh or the script itself; --help only prints.
+out="$(printf 'y\n\n' | env CLAUDECODE=1 MC="$MC" PATH="$MC/bin:$PATH" LLM_WIKI_OPEN="$MC/open" LLM_WIKI_ATK="$MC/atk" LLM_WIKI_GITHUB_API="http://127.0.0.1:$(cat "$MC/port")" "$TTYRUN" "$W" setup microsoft-copilot --repo acme/wikis --dir "$MC/agent" 2>&1)"; code=$?
+[ "$code" = 1 ] && case "$out" in *"setup microsoft-copilot creates an app on GitHub and signs in to Microsoft 365 as the user, so a person runs it at a terminal, not an agent. Do: run this yourself in a terminal: "*"Agents: tell the user to run it"*) true ;; *) false ;; esac && ok "setup microsoft-copilot from an agent's shell at a terminal is refused, with what to do" || bad "setup microsoft-copilot from an agent's shell at a terminal is refused, with what to do" "exit $code: $out"
+for sh in CLAUDECODE CLAUDE_CODE_ENTRYPOINT CODEX_SANDBOX CODEX_CI GEMINI_CLI CURSOR_AGENT; do
+  out="$(printf 'y\n\n' | env "$sh=1" MC="$MC" PATH="$MC/bin:$PATH" LLM_WIKI_OPEN="$MC/open" LLM_WIKI_ATK="$MC/atk" "$TTYRUN" python3 -I "$REPO/scripts/microsoft_copilot_setup.py" --repo acme/wikis --dir "$MC/agent" 2>&1)"; code=$?
+  [ "$code" = 1 ] && case "$out" in *"a person runs it, not an agent"*) true ;; *) false ;; esac && ok "the script itself refuses an agent's shell too: $sh" || bad "the script itself refuses an agent's shell too: $sh" "exit $code: $out"
+done
+check "nothing was opened, generated or asked of the toolkit" bash -c "test ! -e '$MC/opened' && test ! -e '$MC/agent' && test ! -e '$MC/atk.log'"
+expect "--help still prints from an agent's shell" "--repo REPO" env CLAUDECODE=1 "$W" setup microsoft-copilot --help
+py_shells="$(python3 -I -B -c 'import re, sys; print(" ".join(re.findall(r"\"(\w+)\"", re.search(r"^AGENT_SHELLS = \((.*)\)$", open(sys.argv[1]).read(), re.M).group(1))))' "$REPO/scripts/microsoft_copilot_setup.py" 2>&1)"
+sh_shells="$(sed -n 's/^UN_AGENT_SHELLS="\(.*\)"$/\1/p' "$REPO/wiki.sh")"
+[ -n "$sh_shells" ] && [ "$py_shells" = "$sh_shells" ] && ok "the script's AGENT_SHELLS are wiki.sh's UN_AGENT_SHELLS, in order" || bad "the script's AGENT_SHELLS are wiki.sh's UN_AGENT_SHELLS, in order" "python: $py_shells; wiki.sh: $sh_shells"
 out="$(printf 'n\n' | mc_run --repo acme/wikis --dir "$MC/a" 2>&1)"
 case "$out" in *"could read: global, journal, work"*"Stopped. Nothing was changed."*) ok "it names what the agent could read, and a no stops it" ;; *) bad "it names what the agent could read, and a no stops it" "$out" ;; esac
 check "a no opens nothing" test ! -e "$MC/opened"
@@ -21690,7 +21741,11 @@ expect "and the sections after it" "confluence" gw __complete 3 setup --guide ""
 expect "and the journal keys" "journal.format" gw __complete 3 setup --guide ""
 expect "completion offers extensions settings" "settings" gw __complete 2 extensions ""
 expect "and set" "set" gw __complete 2 extensions ""
-check "the slash command runs the guide with its argument" grep -q 'setup --guide $ARGUMENTS' "$REPO/commands/setup.md"
+# The text typed after a slash command is raw text: Claude Code doesn't say it quotes it for the
+# shell, so none of it goes into a line that runs one before the model reads the command.
+check "no slash command runs a shell line with the user's arguments in it" bash -c "! grep -n '^!.*ARGUMENTS' '$REPO'/commands/*.md"
+check "the setup command runs the guide with no argument, and says how to ask for one section" bash -c "grep -qF '!\`\"\${CLAUDE_PLUGIN_ROOT}/wiki.sh\" setup --guide\`' '$REPO/commands/setup.md' && grep -q 'run \`wiki.sh setup --guide\` again with its name as the one argument, in single quotes' '$REPO/commands/setup.md'"
+check "the standup command does the same, with each option its own word and a value in single quotes" bash -c "grep -qF '!\`\"\${CLAUDE_PLUGIN_ROOT}/wiki.sh\" standup\`' '$REPO/commands/standup.md' && grep -qF \"as in \\\`--only '*foo*'\\\`\" '$REPO/commands/standup.md'"
 expect "the usage names the guide" "setup --guide [section]" gw --help
 
 # Setters, and each marks its step as answered so setup --new stops asking.
@@ -22410,6 +22465,38 @@ lacks "and its value is never printed" "$STR" env JIRA_API_TOKEN="$STR" HOME="$G
 gw extensions remove jira >/dev/null 2>&1
 gw extensions remove confluence >/dev/null 2>&1
 rm -rf "$GXD" "$GCFG/confluence" "$GCFG/atlassian"
+# The plugin's auto-update is a topic, asked in the guide like the rest. Its own home, with the
+# plugin where Claude Code keeps it, so no other topic's state is read.
+GPH="$T/guide-plugin"
+mkdir -p "$GPH/.claude/plugins/cache/mk/llm-wiki/v1"
+cp "$HOME/.gitconfig" "$GPH/.gitconfig"
+copy_repo "$GPH/.claude/plugins/cache/mk/llm-wiki/v1"
+GPW="$GPH/.claude/plugins/cache/mk/llm-wiki/v1/wiki.sh"
+gp() { env HOME="$GPH" WIKIS_DIR="$GPH/wikis" LLM_WIKI_CMD=wiki "$GPW" "$@"; }
+gp init >/dev/null 2>&1
+printf '{"extraKnownMarketplaces":{"mk":{"source":{"source":"github","repo":"x/y"}}}}\n' > "$GPH/.claude/settings.json"
+expect "setup --list shows the plugin's auto-update, new while it is off" "plugin              auto-update off  <- new" gp setup --list
+expect "the guide asks about it, marked not answered" "- plugin = auto-update off [not answered yet]: Whether Claude Code updates the llm-wiki plugin by itself" gp setup --guide
+expect "and its own section says the user turns it on" "Turning it on edits ~/.claude/settings.json, so the user does it" gp setup --guide plugin
+expect "setup --pending lists it" "- plugin" gp setup --pending
+gp setup keep plugin >/dev/null 2>&1
+expect "setup keep plugin answers it" "- plugin = auto-update off [answered]" gp setup --guide plugin
+lacks "and setup --pending stops listing it" "- plugin" gp setup --pending
+printf '{"extraKnownMarketplaces":{"mk":{"source":{"source":"github","repo":"x/y"},"autoUpdate":true}}}\n' > "$GPH/.claude/settings.json"
+rm -f "$GPH/.config/llm-wiki/setup"
+expect "with auto-update on it is answered" "- plugin = auto-update on [answered]" gp setup --guide plugin
+lacks "and not listed as pending" "- plugin" gp setup --pending
+printf '{"extraKnownMarketplaces":{"mk":{"source":{"source":"github","repo":"x/y"}}}}\n' > "$GPH/.claude/settings.json"
+rm -f "$GPH/.config/llm-wiki/setup"
+printf 'n\n' | env HOME="$GPH" WIKIS_DIR="$GPH/wikis" LLM_WIKI_CMD=wiki "$TTYRUN" "$GPW" setup plugin >/dev/null 2>&1
+lacks "a no to the question at a terminal is an answer too" "- plugin" gp setup --pending
+check "and it changed nothing in the settings" bash -c "! grep -q autoUpdate '$GPH/.claude/settings.json'"
+# setup microsoft-copilot is a section of the guide, and a terminal-only one.
+expect "the guide takes microsoft-copilot, and says only the user runs it" "so only the user runs it, at a terminal: wiki setup microsoft-copilot --repo OWNER/REPO" gw setup --guide microsoft-copilot
+expect "its name is in the list the guide says when a section is unknown" "microsoft-copilot" gw setup --guide nosuch
+expect "completion offers it after --guide" "microsoft-copilot" gw __complete 3 setup --guide ""
+out="$(gw setup --new microsoft-copilot 2>&1)"; code=$?
+[ "$code" = 2 ] && case "$out" in *"takes its own options after its name"*"Do: run wiki setup microsoft-copilot --repo OWNER/REPO"*) true ;; *) false ;; esac && ok "microsoft-copilot after a flag is a usage error that says where it goes" || bad "microsoft-copilot after a flag is a usage error that says where it goes" "exit $code: $out"
 fi
 
 if section "Content as data"; then

@@ -4,6 +4,13 @@ What's new in llm-wiki outside the handbook, written for the person using it. Ha
 
 Format: one `## YYYY-MM-DD: title` section per entry, newest first. The date is the day the entry is written, in UTC, and several entries can share a day. Each title is different. Under it, one line starting `- ` for each change a user would notice, four at most, and nothing else. Leave out what they wouldn't notice: the pull request has that. Add a `- Do:` line only when there is something for them to do. `wiki update` prints these as they are, so a long entry is a long update.
 
+## 2026-12-14: Setup and update say more, and report fits your terminal
+
+- `wiki update` says what to do when a network blocks GitHub's SSH port 22: send SSH over port 443.
+- `wiki setup --guide` asks about the plugin's auto-update, and `wiki setup keep plugin` stops the question.
+- `wiki setup microsoft-copilot` is refused from an agent's shell: it creates an app on GitHub as you, so you run it.
+- `wiki report` at a terminal breaks long lines at the terminal's width. Piped, or read by an agent, it is unchanged.
+
 ## 2026-12-14: Background compile lints, and the compile lock is the holder's
 
 - With background compile on, each run now runs `wiki lint`'s checks itself, and `wiki compile` shows how many it found.

@@ -4,9 +4,11 @@ argument-hint: "[section, such as extensions, jira, confluence or journal]"
 allowed-tools: Bash, AskUserQuestion
 ---
 
-The setup guide, from `wiki.sh setup --guide $ARGUMENTS`:
+The setup guide, from `wiki.sh setup --guide [section]`:
 
-!`"${CLAUDE_PLUGIN_ROOT}/wiki.sh" setup --guide $ARGUMENTS`
+!`"${CLAUDE_PLUGIN_ROOT}/wiki.sh" setup --guide`
+
+If the user named a section ($ARGUMENTS) and the guide above isn't for that section alone, run `wiki.sh setup --guide` again with its name as the one argument, in single quotes, and follow that guide instead.
 
 Follow the guide with the user, as its rules say. Don't paste it. Never ask for or write a token.
 

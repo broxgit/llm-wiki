@@ -45,6 +45,10 @@ import termios
 import time
 
 ROWS, COLS = 24, 80
+# TTY_RUN_COLS=<n> makes the terminal that wide. A test of wrapping needs it: bash 4.4 and later
+# reset COLUMNS from the terminal after each command, so handing COLUMNS in is not enough there.
+if os.environ.get("TTY_RUN_COLS", "").isdigit() and 20 <= int(os.environ["TTY_RUN_COLS"]) <= 500:
+    COLS = int(os.environ["TTY_RUN_COLS"])
 # A prompt is taken to be drawn when the command has printed one and then gone quiet this long.
 QUIET = 0.05
 # With no prompt, the next answer is typed once the command has been quiet this long.

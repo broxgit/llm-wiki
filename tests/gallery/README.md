@@ -56,4 +56,4 @@ What each command a person reads prints at a terminal, made by `scripts/gallery.
 
 - `wiki relay`: kit. Pieces: error. [wiki-relay.txt](wiki-relay.txt)
 
-Plain by design, since an agent or a program reads them: `start`, `capture`, `sync`, `find`, `which`, `pending`, `patterns`, `lint`, `index`, `log`, `lock`, `compile`, `mcp`, `journal`, `standup`, `tour`, `report`, `stats`, `completion`, and every command that begins `__`.
+Plain by design, since an agent or a program reads them: `start`, `capture`, `sync`, `find`, `which`, `pending`, `patterns`, `lint`, `index`, `log`, `lock`, `compile`, `mcp`, `standup`, `tour`, `report`, `stats`, `completion`, `setup --guide`, `setup --pending`, `open --data`, `pages --data`, `journal` except its `depth`, `set`, `keep`, `on` and `off`, and every command that begins `__`.
