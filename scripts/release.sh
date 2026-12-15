@@ -137,7 +137,7 @@ case "$mode" in
       echo "error: $MANIFEST says $v, lower than the newest release tag, v$newest. Do: if v$newest was tagged by mistake, delete it (git push origin :refs/tags/v$newest, then git tag -d v$newest); otherwise set the version to $newest, or higher for a new release." >&2
       exit 1
     fi
-    echo "version $v, ${newest:+newest release v$newest}${newest:-no release yet}"
+    if [ -n "$newest" ]; then echo "version $v, newest release v$newest"; else echo "version $v, no release yet"; fi
     exit 0
     ;;
   check) ;;
