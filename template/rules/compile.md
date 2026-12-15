@@ -13,7 +13,7 @@ Check for pending files first. Take the lock only when there is something to com
 3. Read the file back. If the token is yours, you hold the lock. If not, another session got there first. Don't compile.
 4. When the compile work ends, write `free` if your token is still there. Do this even if the work failed.
 
-`wiki.sh lock <wiki>` does steps 1 to 3, and exits with an error if another session holds the lock. It prints the command for step 4, with your token: free the lock with that command. `--renew` rewrites the time. Use them when you have the script.
+`wiki.sh lock <wiki>` does steps 1 to 3, and exits with an error if another session holds the lock. It prints the command for step 4, with your token: free the lock with that command. `--renew` rewrites the time, from the folder that took the lock. From another folder, give it your token: `--renew <token>`. Use them when you have the script.
 
 If you can't get the current time, treat any `held` line as held. If compile work runs past 20 minutes, rewrite the line with a fresh time.
 

@@ -4,6 +4,14 @@ What changed in each handbook version, written for the person upgrading. `./wiki
 
 Format: one `## vN (date)` section per version. Lines starting `- ` say what changed. Lines starting `- Do:` say what to do about it. Newest first. Bumping the handbook version means adding a section here.
 
+## v48 (2026-12-14)
+
+With background compile on, session start says when a wiki is due for lint, and a renew of the compile lock from another folder needs the token.
+
+- `AGENTS.md` and `rules/lint.md` name a second trigger for lint: session start saying it is due. It says so only with background compile on, where no session ends a compile and so nothing else would check.
+- `rules/compile.md` says `wiki.sh lock <wiki> --renew` works from the folder that took the lock, and from another folder takes your token: `--renew <token>`.
+- Do: nothing. A session that renewed from another folder without the token is now refused, with who holds the lock and what to run.
+
 ## v47 (2026-12-02)
 
 `rules/compile.md` says what a compile with nobody watching may do, and what a session tells the user about one.

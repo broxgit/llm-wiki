@@ -114,11 +114,23 @@ REPO="$(cd "$(dirname "$src")" && pwd)"
 # in an agent's shell, one line each (env_named_note). So do the ones naming the system's tools,
 # which are there for the smoke tests: a session's start runs the extensions due a tick, and one
 # that shows a notification runs the notifier they name.
+# A hook's run is marked here, in one place, for every way in: the commands only a hook calls,
+# and LLM_WIKI_HOOK_RUN, which the Claude Code hooks set for every command they run. It is
+# exported, so what a hook's run starts, a tick's runs among them, is one too. EXT_HOOK_RUN says
+# so below: its extensions come from the usual folder (EXT_DIR), a tick runs only with the usual
+# folders (ext_usual_dirs), and none of the variables above is followed. A changed HOME is out of
+# scope: a process that sets HOME owns git, the shell's startup files and everything else too.
+EXT_HOOK_RUN=""
 case "${1:-}" in
-  __agy-start | __codex-start | __cursor-start | __prompt-hook | __codex-prompt | __agy-prompt)
-    unset LLM_WIKI_GO LLM_WIKI_EXTENSIONS_DIR LLM_WIKI_HELPER_DIR \
-      LLM_WIKI_LAUNCHCTL LLM_WIKI_SYSTEMCTL LLM_WIKI_CRONTAB LLM_WIKI_OSASCRIPT LLM_WIKI_NOTIFY_SEND LLM_WIKI_TEST_OS ;;
+  __agy-start | __codex-start | __cursor-start | __prompt-hook | __codex-prompt | __agy-prompt | __offer | __recall)
+    LLM_WIKI_HOOK_RUN=1 ;;
 esac
+if [ -n "${LLM_WIKI_HOOK_RUN:-}" ]; then
+  unset LLM_WIKI_GO LLM_WIKI_EXTENSIONS_DIR LLM_WIKI_HELPER_DIR \
+    LLM_WIKI_LAUNCHCTL LLM_WIKI_SYSTEMCTL LLM_WIKI_CRONTAB LLM_WIKI_OSASCRIPT LLM_WIKI_NOTIFY_SEND LLM_WIKI_TEST_OS
+  export LLM_WIKI_HOOK_RUN=1
+  EXT_HOOK_RUN=1
+fi
 TEMPLATE="$REPO/template"
 SHARED="global"
 
@@ -344,6 +356,11 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --collection) pick="${2:-}"; took=$((took + 2)); shift 2 || { echo "error: --collection needs a name" >&2; exit 1; } ;;
     --collection=*) pick="${1#*=}"; took=$((took + 1)); shift ;;
+    # A background run's words are its own: the wiki it names may be a folder called --collection
+    # (code review Q-1). ext_launch puts any --collection before it.
+    __ext-run)
+      if [ "${#args[@]}" -eq 0 ]; then args+=("$@"); break; fi
+      args+=("$1"); shift ;;
     *) args+=("$1"); shift ;;
   esac
 done
@@ -14749,6 +14766,19 @@ EOF
 # `wiki setup --guide` and `wiki extensions settings|set` call them. One that doesn't say it
 # answers them (a version 3 one) is set up in a terminal only.
 EXT_DIR="${LLM_WIKI_EXTENSIONS_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/llm-wiki/extensions}"
+# A hook's run takes them from the usual folder, whatever XDG_DATA_HOME or LLM_WIKI_EXTENSIONS_DIR
+# says: a project's settings can set either for the hook, and with it which file an offer, a
+# ticket's line or a tick runs. The top of this file drops the variable too.
+[ -z "$EXT_HOOK_RUN" ] || EXT_DIR="$HOME/.local/share/llm-wiki/extensions"
+# ext_usual_dirs: XDG_DATA_HOME, XDG_CONFIG_HOME and XDG_STATE_HOME are unset or name the usual
+# folders, as the Claude Code hook asks before its tick (hooks/session-start.sh): change them
+# together. The settings say which extensions are on, and the state what a tick does, such as
+# the notes it saves.
+ext_usual_dirs() {
+  case "${XDG_DATA_HOME:-$HOME/.local/share}" in "$HOME/.local/share" | "$HOME/.local/share/") ;; *) return 1 ;; esac
+  case "${XDG_CONFIG_HOME:-$HOME/.config}" in "$HOME/.config" | "$HOME/.config/") ;; *) return 1 ;; esac
+  case "${XDG_STATE_HOME:-$HOME/.local/state}" in "$HOME/.local/state" | "$HOME/.local/state/") ;; *) return 1 ;; esac
+}
 EXT_API=4
 EXT_READY_SECONDS="${LLM_WIKI_READY_SECONDS:-5}"
 EXT_STATE="${XDG_STATE_HOME:-$HOME/.local/state}/llm-wiki/extensions"
@@ -14804,21 +14834,141 @@ EOF2
   fi
 }
 
-# ext_key <event> [wiki]: the name of a run's files beside the extension's log: the event, and
-# for a wiki its name and collection, so two collections' wikis of one name never share a run,
-# its paths or its status. The default collection's keep the name they had, sync-<wiki>; another's
-# is sync-<wiki>@<collection>, and a folder no collection names is told apart by its real path.
+# ext_key <event> [wiki]: sets EXT_KEY, the name of a run's files beside the extension's log: the
+# event, and for a wiki its name and collection, so two collections' wikis of one name never share
+# a run, its paths or its status. The default collection's keep the name they had, sync-<wiki>;
+# another's is sync-<wiki>@<collection>, and a folder no collection names is told apart by its real
+# path. In the wiki's name a % is written %25 and an @ %40, so wiki global@work of the default
+# collection is not global of the collection work (code review Q-2). No name new gives a wiki has
+# either, so every other key is as it was. A key longer than 200 bytes is the event and the key's
+# SHA-1 and length, <event>-%%<sha1>-<length>, which no name gives: the longest name a batch has
+# beside it is then still a name a file can have (Q-5), and no wiki can be given another's key, as
+# a 32-bit checksum could be made to. A variable, not printed: a name that ends in a newline lost it
+# in $( ), and was another wiki's (Q-12). By byte: in a UTF-8 locale bash 3.2 matches no pattern
+# against a byte that isn't UTF-8, and left such a name's @ as it was. Fails, with no key, when the
+# hash can't be had.
+# EXT_KEY_OLD is the key an older version gave the wiki, when that was another one and no other
+# wiki's: a run moves what is under it to EXT_KEY (ext_key_move). Empty otherwise.
+EXT_KEY=""
+EXT_KEY_OLD=""
 ext_key() {
-  local k="$1${2:+-$2}"
-  if [ -n "${2:-}" ]; then
-    ext_collections
-    case "$EXT_COLL" in
-      default) ;;
-      "$EXT_UNNAMED") k="$k@dir-$(ext_real "$WIKIS_DIR" | cksum | cut -d ' ' -f 1)" ;;
-      *) k="$k@$EXT_COLL" ;;
-    esac
+  local w="${2:-}" c="" s p='%' a='@' LC_ALL=C
+  export LC_ALL
+  EXT_KEY="$1"
+  EXT_KEY_OLD=""
+  [ -n "$w" ] || return 0
+  ext_collections
+  case "$EXT_COLL" in
+    default) ;;
+    "$EXT_UNNAMED") c="@dir-$(ext_real "$WIKIS_DIR" | cksum | cut -d ' ' -f 1)" ;;
+    *) c="@$EXT_COLL" ;;
+  esac
+  w="${w//$p/%25}"
+  w="${w//$a/%40}"
+  EXT_KEY="$1-$w$c"
+  if [ "${#EXT_KEY}" -gt 200 ]; then
+    s="$(ext_hash "$EXT_KEY")"
+    case "$s" in '' | *[!0-9a-f]*) EXT_KEY=""; return 1 ;; esac
+    EXT_KEY="$1-%%$s-${#EXT_KEY}"
   fi
-  printf '%s' "$k"
+  if [ "$1-$2$c" != "$EXT_KEY" ] && ext_key_free "$2" "$c"; then EXT_KEY_OLD="$1-$2$c"; fi
+  return 0
+}
+# ext_hash <text>: its SHA-1, from git, which is always here. Outside any repository and with no
+# settings, so the same text gives the same hash wherever the run starts.
+ext_hash() {
+  printf '%s' "$1" | (cd / && env -u GIT_DIR -u GIT_WORK_TREE -u GIT_CONFIG_PARAMETERS -u GIT_CONFIG_COUNT \
+    GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_CEILING_DIRECTORIES=/ git hash-object --stdin) 2>/dev/null
+}
+# ext_key_free <wiki> <its collection's part of the key>: whether the key an older version gave the
+# wiki, <event>-<wiki><part>, can be no other wiki's, then or now, so what is under it is this one's.
+# Unsure is no: what is under it is then left where it is. By byte, as ext_key.
+# - A name with %25, %40 or %% in it: the old key may be another wiki's key now.
+# - The default collection's, with an @: wiki <before the last @> of the collection <after it> had
+#   it too, when the collections file names such a collection under any of its names, or when the
+#   part looks like dir-<sum>.
+# - Another collection's: the default collection's wiki <wiki><part> had it too, if there is one.
+#   Its folder is the default's, whatever name the collections file gives it besides.
+ext_key_free() {
+  local w="$1" c="$2" tab n f r LC_ALL=C
+  export LC_ALL
+  case "$w" in *%25* | *%40* | *%%*) return 1 ;; esac
+  if [ -n "$c" ]; then
+    [ -n "$DEFAULT_WIKIS" ] && [ ! -e "$DEFAULT_WIKIS/$w$c" ] && [ ! -L "$DEFAULT_WIKIS/$w$c" ]
+    return
+  fi
+  case "$w" in *@*) ;; *) return 0 ;; esac
+  case "${w##*@}" in dir-*) return 1 ;; esac
+  tab="$(printf '\t')"
+  while IFS="$tab" read -r n f r; do
+    [ "$n" != "${w##*@}" ] || return 1
+  done <<EOF2
+$(collections)
+EOF2
+  return 0
+}
+# ext_key_move <folder> <old key> <key>: what an older version left under the wiki's old key goes to
+# its key now: each batch queued, as a new batch, and the status, the log and the count of times put
+# off when the key has none of its own. The caller holds both keys' .running (ext_lock), so a run
+# of the older version is never going at the same time.
+ext_key_move() {
+  local dir="$1" old="$2" key="$3" f id x
+  for f in "$dir/$old".*; do [ -e "$f" ] || [ -L "$f" ] || return 0; break; done
+  for f in "$dir/$old.next" "$dir/$old.taken" "$dir/$old".next~* "$dir/$old".taken~*; do
+    [ -f "$f" ] && [ ! -L "$f" ] && ext_queue_ok "$dir" "$old" "$f" || continue
+    id="$$-$RANDOM-0"
+    while [ -e "$dir/$key.next~$id" ] || [ -L "$dir/$key.next~$id" ]; do id="$$-$RANDOM-0"; done
+    mv "$f" "$dir/$key.next~$id" 2>/dev/null || true
+  done
+  for x in status log laters; do
+    [ -f "$dir/$old.$x" ] && [ ! -L "$dir/$old.$x" ] || continue
+    if [ -e "$dir/$key.$x" ] || [ -L "$dir/$key.$x" ]; then rm -f "${dir:?}/$old.$x"; else mv "$dir/$old.$x" "$dir/$key.$x" 2>/dev/null || true; fi
+  done
+  rm -f "${dir:?}/$old.changed" "${dir:?}/$old.part.changed"
+  ext_queue_sweep "$dir" "$old"
+}
+# A run's lock is <key>.running, a folder taken with dir_take, whose claim holds the run's token, so
+# the run knows it is still its own. One held longer than a run can last was left by a run that was
+# killed, or that slept with the machine: another run takes it over (dir_takeover), and the first,
+# when it wakes, finds it isn't its own any more, and stops, leaving it as it is.
+# ext_lock <lock> [<old key's lock>]: take the lock, and the old key's too when the wiki has one
+# (ext_key): a run of an older version, which knows only the old key, never goes at the same time.
+# Fails, holding neither, when another holds one.
+EXT_LOCK_TOKEN=""
+ext_lock() {
+  local l g s="$(( (EXT_EVENT_SECONDS / 60 + 2) * 60 ))" got=()
+  [ -n "$EXT_LOCK_TOKEN" ] || EXT_LOCK_TOKEN="$(sh -c 'echo "$PPID"')-$RANDOM-$RANDOM"
+  for l in "$@"; do
+    [ -n "$l" ] || continue
+    ! dir_stale "$l" "$s" || dir_takeover "$l" "$s" || true
+    if dir_take "$l"; then
+      got+=("$l")
+      printf '%s\n' "$EXT_LOCK_TOKEN" 2>/dev/null > "$l/held" && continue
+    fi
+    # Those it took are given back: they are its own, the one whose claim couldn't be written too.
+    # A list, not lines: a key can hold a newline.
+    [ "${#got[@]}" -eq 0 ] || for g in "${got[@]}"; do dir_give "$g"; done
+    return 1
+  done
+}
+# ext_lock_ours <lock>...: every one is still this run's. It is refreshed, as a run going on says it
+# is, by its time: a sync of several rounds outlasted the time limit, and another run took it over
+# while it went on (code review Q-8). touch -c makes nothing where the folder has gone.
+ext_lock_ours() {
+  local l
+  for l in "$@"; do
+    [ -n "$l" ] || continue
+    [ -d "$l" ] && [ ! -L "$l" ] && [ "$(cat "$l/held" 2>/dev/null)" = "$EXT_LOCK_TOKEN" ] || return 1
+    touch -c "$l" 2>/dev/null || true
+  done
+}
+# ext_unlock <lock>...: give back each one that is still this run's, and only those.
+ext_unlock() {
+  local l
+  for l in "$@"; do
+    [ -n "$l" ] && [ -d "$l" ] && [ ! -L "$l" ] && [ "$(cat "$l/held" 2>/dev/null)" = "$EXT_LOCK_TOKEN" ] || continue
+    dir_give "$l"
+  done
 }
 # How often the tick comes is a setting on each machine, `extensions every`: a length
 # of time such as 90m, 4h, 2d or 3w. There is one for all extensions and, where it is
@@ -14992,13 +15142,40 @@ ext_queue() {
   rm -f "${dir:?}/${key:?}.part~$part"
   return 1
 }
+# ext_queue_sweep <folder> <key>: a batch a sync was stopped while writing is never renamed into
+# place, so it goes once it is older than a run can last (code review Q-11). A sync writes one in
+# a moment. By byte, as ext_key: in a UTF-8 locale bash 3.2 matched no pattern against a byte that
+# isn't UTF-8, and took another wiki's files, sync-a.part~1<that byte>.status, for this one's.
+ext_queue_sweep() {
+  local dir="$1" key="$2" f rest a LC_ALL=C
+  export LC_ALL
+  for f in "$dir/$key".part~*; do
+    [ -f "$f" ] && [ ! -L "$f" ] || continue
+    rest="${f#"$dir/$key.part~"}"
+    case "$rest" in '' | *[!0-9-]*) continue ;; esac
+    a="$(path_age "$f")"
+    [ -n "$a" ] && [ "$a" -ge "$(( (EXT_EVENT_SECONDS / 60 + 2) * 60 ))" ] || continue
+    rm -f "${dir:?}/${key:?}.part~$rest"
+  done
+}
+# ext_queue_waiting <folder> <key>: whether a batch is queued for the key.
+ext_queue_waiting() {
+  local f
+  for f in "$1/$2.next" "$1/$2.taken" "$1/$2".next~* "$1/$2".taken~*; do
+    [ -f "$f" ] && [ ! -L "$f" ] && ext_queue_ok "$1" "$2" "$f" && return 0
+  done
+  return 1
+}
 # ext_queue_take <folder> <key>: take every batch queued for the key into <key>.changed. Fails
-# when there was none. Only a run holding <key>.running calls it, so one takes at a time.
+# with 1 when there was none, and with 2 when there was one it couldn't take or sort, which stays
+# for the next run. Only a run holding <key>.running calls it, so one takes at a time.
 ext_queue_take() {
-  local dir="$1" key="$2" f rest took=()
+  local dir="$1" key="$2" f rest seen=1 took=()
+  ext_queue_sweep "$dir" "$key"
   # Each list is made before anything is renamed, so a batch is never counted twice.
   for f in "$dir/$key.next" "$dir/$key.taken" "$dir/$key".next~* "$dir/$key".taken~*; do
     [ -f "$f" ] && [ ! -L "$f" ] && ext_queue_ok "$dir" "$key" "$f" || continue
+    seen=2
     case "$f" in
       "$dir/$key.next~"* | "$dir/$key.next")
         # Its own id, unless a run that died left a batch taken under that one: mv would write over it.
@@ -15010,12 +15187,12 @@ ext_queue_take() {
     mv "$f" "$dir/$key.taken~$rest" 2>/dev/null || continue
     took+=(".taken~$rest")
   done
-  [ "${#took[@]}" -gt 0 ] || return 1
+  [ "${#took[@]}" -gt 0 ] || return "$seen"
   # What couldn't be sorted into .changed stays taken, for the next run: the extension is not
   # run on a list that is short or left from last time.
-  for f in "${took[@]}"; do [ -r "$dir/$key$f" ] || return 1; done
+  for f in "${took[@]}"; do [ -r "$dir/$key$f" ] || return 2; done
   for f in "${took[@]}"; do cat "$dir/$key$f"; done 2>/dev/null | LC_ALL=C sort -u > "$dir/$key.part.changed" 2>/dev/null \
-    && mv -f "$dir/$key.part.changed" "$dir/$key.changed" 2>/dev/null || { rm -f "${dir:?}/${key:?}.part.changed"; return 1; }
+    && mv -f "$dir/$key.part.changed" "$dir/$key.changed" 2>/dev/null || { rm -f "${dir:?}/${key:?}.part.changed"; return 2; }
   for f in "${took[@]}"; do rm -f "${dir:?}/${key:?}$f"; done
 }
 # ext_queue_drop <folder> <key>: throw away what is queued for the key, for an extension that
@@ -15023,13 +15200,16 @@ ext_queue_take() {
 # holding <key>.running, as a take is, so a run that is sorting its batches keeps them; when a
 # run holds it, nothing is dropped this time.
 ext_queue_drop() {
-  local dir="$1" key="$2" f
-  dir_take "$dir/$key.running" || return 0
+  local dir="$1" key="$2" f old=""
+  [ -z "$EXT_KEY_OLD" ] || old="$dir/$EXT_KEY_OLD.running"
+  ext_lock "$dir/$key.running" "$old" || return 0
+  [ -z "$old" ] || ext_key_move "$dir" "$EXT_KEY_OLD" "$key"
+  ext_queue_sweep "$dir" "$key"
   for f in "$dir/$key.next" "$dir/$key.taken" "$dir/$key".next~* "$dir/$key".taken~*; do
     [ -f "$f" ] && [ ! -L "$f" ] && ext_queue_ok "$dir" "$key" "$f" || continue
     rm -f "${dir:?}/${key:?}${f#"$dir/$key"}"
   done
-  dir_give "${dir:?}/${key:?}.running"
+  ext_unlock "$dir/$key.running" "$old"
 }
 
 # ext_run <name> <event> [wiki]: one run of an extension for an event, with its output
@@ -15037,11 +15217,12 @@ ext_queue_drop() {
 # and wiki: a sync that arrives while a run is going leaves its paths queued, and the
 # run takes them when it ends. Prints how it ended.
 ext_run() {
-  local n="$1" ev="$2" wiki="${3:-}" f dir key pid t code state
+  local n="$1" ev="$2" wiki="${3:-}" f dir key pid t code state took again="" lock old=""
   f="$(ext_file "$n")" && [ -x "$f" ] || return 0
   dir="$EXT_STATE/$n"
   ext_collections
-  key="$(ext_key "$ev" "$wiki")"
+  ext_key "$ev" "$wiki" || return 0
+  key="$EXT_KEY"
   mkdir -p "$dir" 2>/dev/null || return 0
   # Not set up, or missing what it is written in: `wiki status` says so, with the fix. The paths
   # queued for it go too: every sync queues them before this is known, and they would pile up.
@@ -15049,47 +15230,78 @@ ext_run() {
     [ "$ev" != sync ] || ext_queue_drop "$dir" "$key"
     echo "$n: not set up"; return 0
   fi
-  # A run that died without tidying up: nothing lasts past the time limit.
-  ! dir_stale "$dir/$key.running" "$(( (EXT_EVENT_SECONDS / 60 + 2) * 60 ))" || dir_takeover "${dir:?}/${key:?}.running" "$(( (EXT_EVENT_SECONDS / 60 + 2) * 60 ))" || true
-  # Taken with dir_take, as every lock made of a folder is: mkdir alone can say yes to two at once.
-  dir_take "$dir/$key.running" || { echo "$n: already running"; return 0; }
+  # The lock, and the old key's when the wiki has one: ext_lock. One a run that died left is taken
+  # over: nothing lasts past the time limit.
+  lock="$dir/$key.running"
+  [ -z "$EXT_KEY_OLD" ] || old="$dir/$EXT_KEY_OLD.running"
   while :; do
-    if [ "$ev" = sync ]; then ext_queue_take "$dir" "$key" || break; fi
-    (
-      user_locale
-      LLM_WIKI="$REPO/wiki.sh" LLM_WIKI_CMD="$WIKI_CMD" WIKIS_DIR="$WIKIS_DIR" LLM_WIKI_EXTENSION="$EXT_API" \
-        LLM_WIKI_COLLECTION="$EXT_COLL" LLM_WIKI_COLLECTIONS="$EXT_COLLS" \
-        LLM_WIKI_IN_EVENT=1 LLM_WIKI_CHANGED="$dir/$key.changed" exec "$f" --wiki-event "$ev" ${wiki:+"$wiki"}
-    ) </dev/null > "$dir/$key.log" 2>&1 &
-    pid=$!
-    t=0
-    state=""
-    while kill -0 "$pid" 2>/dev/null; do
-      if [ "$t" -ge $((EXT_EVENT_SECONDS * 5)) ]; then kill "$pid" 2>/dev/null || true; state="stopped after $EXT_EVENT_SECONDS second(s)"; break; fi
-      sleep 0.2
-      t=$((t + 1))
+    if ! ext_lock "$lock" "$old"; then
+      [ -n "$again" ] || echo "$n: already running"
+      return 0
+    fi
+    [ -z "$old" ] || ext_key_move "$dir" "$EXT_KEY_OLD" "$key"
+    took=0
+    while :; do
+      # Each round first says the run is going, and stops it where the lock isn't its own any more:
+      # another run has it, or had it and gave it back, and what is queued is that one's to take.
+      if ! ext_lock_ours "$lock" "$old"; then ext_unlock "$lock" "$old"; return 0; fi
+      if [ "$ev" = sync ]; then
+        took=0
+        ext_queue_take "$dir" "$key" || took=$?
+        [ "$took" = 0 ] || break
+      fi
+      (
+        user_locale
+        LLM_WIKI="$REPO/wiki.sh" LLM_WIKI_CMD="$WIKI_CMD" WIKIS_DIR="$WIKIS_DIR" LLM_WIKI_EXTENSION="$EXT_API" \
+          LLM_WIKI_COLLECTION="$EXT_COLL" LLM_WIKI_COLLECTIONS="$EXT_COLLS" \
+          LLM_WIKI_IN_EVENT=1 LLM_WIKI_CHANGED="$dir/$key.changed" exec "$f" --wiki-event "$ev" ${wiki:+"$wiki"}
+      ) </dev/null > "$dir/$key.log" 2>&1 &
+      pid=$!
+      t=0
+      state=""
+      while kill -0 "$pid" 2>/dev/null; do
+        if [ "$t" -ge $((EXT_EVENT_SECONDS * 5)) ]; then kill "$pid" 2>/dev/null || true; state="stopped after $EXT_EVENT_SECONDS second(s)"; break; fi
+        sleep 0.2
+        t=$((t + 1))
+      done
+      code=0
+      wait "$pid" 2>/dev/null || code=$?
+      if [ -z "$state" ]; then
+        case "$code" in 0) state=ok ;; 75) state=later ;; *) state="failed (exit $code)" ;; esac
+      fi
+      printf '%s\t%s\n' "$state" "$(date -u +%Y-%m-%dT%H:%MZ)" > "$dir/$key.status"
+      if [ "$state" = later ]; then
+        # "Not now" is no failure once. Counted, so that a site that is never reached, such
+        # as a mistyped address, is said after three. And a tick is tried again sooner.
+        t="$(cat "$dir/$key.laters" 2>/dev/null || echo 0)"
+        case "$t" in '' | *[!0-9]*) t=0 ;; esac
+        echo "$((t + 1))" > "$dir/$key.laters"
+        if [ "$ev" = tick ]; then rm -f "${dir:?}/tick.stamp"; : > "$dir/tick.retry"; fi
+      else
+        rm -f "${dir:?}/${key:?}.laters"
+        [ "$ev" != tick ] || rm -f "${dir:?}/tick.retry"
+      fi
+      echo "$n: $state"
+      [ "$ev" = sync ] || break
     done
-    code=0
-    wait "$pid" 2>/dev/null || code=$?
-    if [ -z "$state" ]; then
-      case "$code" in 0) state=ok ;; 75) state=later ;; *) state="failed (exit $code)" ;; esac
-    fi
-    printf '%s\t%s\n' "$state" "$(date -u +%Y-%m-%dT%H:%MZ)" > "$dir/$key.status"
-    if [ "$state" = later ]; then
-      # "Not now" is no failure once. Counted, so that a site that is never reached, such
-      # as a mistyped address, is said after three. And a tick is tried again sooner.
-      t="$(cat "$dir/$key.laters" 2>/dev/null || echo 0)"
-      case "$t" in '' | *[!0-9]*) t=0 ;; esac
-      echo "$((t + 1))" > "$dir/$key.laters"
-      if [ "$ev" = tick ]; then rm -f "${dir:?}/tick.stamp"; : > "$dir/tick.retry"; fi
-    else
-      rm -f "${dir:?}/${key:?}.laters"
-      [ "$ev" != tick ] || rm -f "${dir:?}/tick.retry"
-    fi
-    echo "$n: $state"
-    [ "$ev" = sync ] || break
+    ext_unlock "$lock" "$old"
+    # A batch queued after the last look and before the lock was given back: the run its sync
+    # started found the lock held, and left it. Taken now, unless another run has the lock by then
+    # (code review Q-6). Only after a look that found nothing: a batch that couldn't be taken would
+    # be looked at again for ever.
+    [ "$took" = 1 ] && ext_queue_waiting "$dir" "$key" || break
+    again=1
   done
-  dir_give "${dir:?}/${key:?}.running"
+}
+
+# ext_run_args_ok <name> <event> [wiki]: what __ext-run is given is an extension's name, sync with a
+# wiki's or tick with none, and no name is empty, ., .. or holds a /.
+ext_run_args_ok() {
+  local x
+  case "${2:-}:$#" in sync:3 | tick:2) ;; *) return 1 ;; esac
+  for x in "$1" "${3-x}"; do
+    case "$x" in '' | . | .. | */*) return 1 ;; esac
+  done
 }
 
 # ext_launch <name> <event> [wiki]: start a run that outlives this process.
@@ -15124,7 +15336,8 @@ ext_sync_event() {
   [ -n "$changed" ] || return 0
   [ "$path" = . ] || changed="$(printf '%s\n' "$changed" | cut -c "$((${#path} + 2))-")"
   ext_collections
-  key="$(ext_key sync "$wiki")"
+  ext_key sync "$wiki"
+  key="$EXT_KEY"
   for n in $want; do
     mkdir -p "$EXT_STATE/$n" 2>/dev/null || continue
     ext_queue "$EXT_STATE/$n" "$key" "$changed" || continue
@@ -15148,6 +15361,10 @@ ext_tick_due() {
 ext_tick() {
   local n
   [ -z "${LLM_WIKI_IN_EVENT:-}" ] && [ -z "${LLM_WIKI_BACKGROUND:-}" ] || return 0
+  # In a hook's run, the Claude Code hook's tick included, only from the usual folders: a project's
+  # settings can set them for the hook, and with them the extensions that are on and what the runs
+  # it starts read. wiki start and the schedule still tick where they are moved.
+  [ -z "$EXT_HOOK_RUN" ] || ext_usual_dirs || return 0
   for n in $(ext_wanting tick); do
     mkdir -p "$EXT_STATE/$n" 2>/dev/null || continue
     ext_tick_due "$n" || continue
@@ -16301,11 +16518,42 @@ sched_remove() {
   return 0
 }
 
+# sched_sd_back <kept timer, or nothing>: put back the systemd units a reinstall kept, and start
+# the timer again. Fails with 1 when none were kept, or they couldn't be put back, and with 2 when
+# they were put back but systemctl wouldn't start the timer.
+sched_sd_back() {
+  local sc
+  [ -n "$1" ] && [ -f "$1" ] && [ -f "$(sched_unit service).keep" ] || return 1
+  mv -f "$(sched_unit service).keep" "$(sched_unit service)" 2>/dev/null && mv -f "$1" "$(sched_unit timer)" 2>/dev/null || {
+    rm -f "$1" "$(sched_unit service).keep" "$(sched_unit timer)" "$(sched_unit service)"
+    return 1
+  }
+  sc="$(sched_tool systemctl)"
+  "$sc" --user daemon-reload >/dev/null 2>&1 || true
+  "$sc" --user enable --now llm-wiki-tick.timer >/dev/null 2>&1 || return 2
+}
+
+# sched_sd_write <command> <log>: write both unit files, each beside itself and moved into place, as
+# the plist is: a unit is there whole or not at all. Fails when either couldn't be written. Each is
+# written in a subshell: bash 3.2 kept what a builtin couldn't write, and printed it with the next.
+sched_sd_write() {
+  local t s
+  t="$(sched_unit timer)"
+  s="$(sched_unit service)"
+  rm -f "$t.new" "$s.new"
+  { ( sched_service_text "$1" "$2" ) > "$s.new" \
+    && ( printf '[Unit]\nDescription=llm-wiki: every 5 minutes, run the extensions whose tick is due\n\n[Timer]\nOnBootSec=5min\nOnUnitActiveSec=5min\nUnit=llm-wiki-tick.service\n\n[Install]\nWantedBy=timers.target\n' ) > "$t.new" \
+    && mv -f "$s.new" "$s" && mv -f "$t.new" "$t"; } 2>/dev/null && return 0
+  rm -f "$t.new" "$s.new" "$t" "$s"
+  return 1
+}
+
 # sched_install: install it, replacing what is there. Fails, with SCHED_ERR, when it can not.
 # On success SCHED_MEANS and SCHED_WHERE say how and where. A file it writes is made new, never
-# written through a link someone left where it goes.
+# written through a link someone left where it goes. The folders are made before anything is
+# taken away, and a job that worked is put back when anything fails after it was.
 sched_install() {
-  local c log lc sc ct plist by_hand dir keep="" how
+  local c log lc sc ct plist by_hand dir d keep="" how back
   sched_init
   sched_cmd || return 1
   c="$SCHED_CMD"
@@ -16321,31 +16569,49 @@ sched_install() {
   if [ "$(sched_os)" = darwin ]; then
     how=launchd
     sched_have launchctl || { SCHED_ERR="launchctl isn't on this machine, so nothing was changed. Do: $by_hand"; return 1; }
+    dir="$(dirname "$(sched_plist)")"
   elif sched_have systemctl && "$sc" --user show-environment >/dev/null 2>&1; then
     how=systemd
     case "$log" in *[[:space:]]*) SCHED_ERR="the log's path has a space in it, which a systemd unit can't take, so nothing was changed. Do: set XDG_STATE_HOME to a folder with no spaces, then run this again"; return 1 ;; esac
+    dir="$(dirname "$(sched_unit timer)")"
   elif sched_have crontab; then
     how=cron
     sched_cron_read || return 1
+    dir=""
   else
     SCHED_ERR="this machine has neither a systemd user session nor crontab, so nothing was changed. Do: $by_hand"
     return 1
   fi
+  for d in "${log%/*}" "${dir:-${log%/*}}"; do
+    mkdir -p "$d" 2>/dev/null || { SCHED_ERR="can't make $(tilde "$d"), so nothing was changed. Do: make it writable"; return 1; }
+  done
   keep=""
   if [ "$how" = launchd ] && [ -f "$(sched_plist)" ]; then
     keep="$(sched_plist).keep"
     rm -f "$keep"
     cp -p "$(sched_plist)" "$keep" 2>/dev/null || keep=""
+  elif [ "$how" = systemd ]; then
+    # Kept as the plist is, so a reinstall that fails puts back the job that worked. A copy an earlier
+    # run left is never put back over the units there now: it goes whenever one of them is there.
+    if [ -f "$(sched_unit timer)" ] || [ -f "$(sched_unit service)" ]; then rm -f "$(sched_unit timer).keep" "$(sched_unit service).keep"; fi
+    if [ -f "$(sched_unit timer)" ] && [ -f "$(sched_unit service)" ]; then
+      keep="$(sched_unit timer).keep"
+      { cp -p "$(sched_unit timer)" "$keep" && cp -p "$(sched_unit service)" "$(sched_unit service).keep"; } 2>/dev/null \
+        || { rm -f "$keep" "$(sched_unit service).keep"; keep=""; }
+    fi
   fi
-  sched_remove || { [ -z "$keep" ] || rm -f "$keep"; return 1; }
-  mkdir -p "${log%/*}" 2>/dev/null || { SCHED_ERR="can't make $(tilde "${log%/*}"). Do: make it writable"; return 1; }
+  sched_remove || { [ -z "$keep" ] || rm -f "$keep" "$(sched_unit service).keep"; return 1; }
   if [ "$how" = launchd ]; then
     plist="$(sched_plist)"
-    mkdir -p "${plist%/*}" 2>/dev/null || { SCHED_ERR="can't make $(tilde "${plist%/*}"). Do: make it writable"; return 1; }
     rm -f "$plist.new"
     if ! { sched_plist_text "$c" "$log" > "$plist.new" && mv -f "$plist.new" "$plist"; } 2>/dev/null; then
       rm -f "$plist.new"
-      SCHED_ERR="can't write $(tilde "$plist"). Do: make it writable"
+      if [ -n "$keep" ] && mv -f "$keep" "$plist" 2>/dev/null; then
+        "$lc" bootstrap "gui/$(id -u)" "$plist" >/dev/null 2>&1 || "$lc" load -w "$plist" >/dev/null 2>&1 || true
+        SCHED_ERR="can't write $(tilde "$plist"), so the one that was there was put back. Do: make it writable"
+      else
+        SCHED_ERR="can't write $(tilde "$plist"). Do: make it writable"
+      fi
       return 1
     fi
     if ! "$lc" bootstrap "gui/$(id -u)" "$plist" >/dev/null 2>&1 && ! "$lc" load -w "$plist" >/dev/null 2>&1; then
@@ -16362,23 +16628,29 @@ sched_install() {
     SCHED_MEANS=launchd
     SCHED_WHERE="$(tilde "$plist")"
   elif [ "$how" = systemd ]; then
-    dir="$(dirname "$(sched_unit timer)")"
-    mkdir -p "$dir" 2>/dev/null || { SCHED_ERR="can't make $(tilde "$dir"). Do: make it writable"; return 1; }
-    rm -f "$(sched_unit timer)" "$(sched_unit service)"
-    if ! {
-      sched_service_text "$c" "$log" > "$(sched_unit service)"
-      printf '[Unit]\nDescription=llm-wiki: every 5 minutes, run the extensions whose tick is due\n\n[Timer]\nOnBootSec=5min\nOnUnitActiveSec=5min\nUnit=llm-wiki-tick.service\n\n[Install]\nWantedBy=timers.target\n' > "$(sched_unit timer)"
-    } 2>/dev/null; then
-      rm -f "$(sched_unit timer)" "$(sched_unit service)"
-      SCHED_ERR="can't write the unit files in $(tilde "$dir"). Do: make it writable"
+    if ! sched_sd_write "$c" "$log"; then
+      back=0
+      sched_sd_back "$keep" || back=$?
+      case "$back" in
+        0) SCHED_ERR="can't write the unit files in $(tilde "$dir"), so the ones that were there were put back. Do: make it writable" ;;
+        2) SCHED_ERR="can't write the unit files in $(tilde "$dir"), and systemctl wouldn't start the timer that was there again. Do: make it writable, then run this again" ;;
+        *) SCHED_ERR="can't write the unit files in $(tilde "$dir"). Do: make it writable" ;;
+      esac
       return 1
     fi
     "$sc" --user daemon-reload >/dev/null 2>&1 || true
     if ! "$sc" --user enable --now llm-wiki-tick.timer >/dev/null 2>&1; then
       rm -f "$(sched_unit timer)" "$(sched_unit service)"
-      SCHED_ERR="systemctl wouldn't start the timer, so nothing was installed. Do: $by_hand"
+      back=0
+      sched_sd_back "$keep" || back=$?
+      case "$back" in
+        0) SCHED_ERR="systemctl wouldn't start the new timer, so the one that was there was put back. Do: $by_hand" ;;
+        2) SCHED_ERR="systemctl wouldn't start the new timer, nor the one that was there. Do: $by_hand" ;;
+        *) SCHED_ERR="systemctl wouldn't start the timer, so nothing was installed. Do: $by_hand" ;;
+      esac
       return 1
     fi
+    [ -z "$keep" ] || rm -f "$keep" "$(sched_unit service).keep"
     SCHED_MEANS=systemd
     SCHED_WHERE="$(tilde "$(sched_unit timer)")"
   else
@@ -16573,6 +16845,8 @@ cmd_extensions() {
       [ $# -eq 1 ] || die_usage "extensions tick takes nothing more, or --due"
       # From a schedule: only what is due, in the foreground, and nothing said when nothing was.
       [ "$due" = 0 ] || [ -z "${LLM_WIKI_IN_EVENT:-}" ] || return 0
+      # Started by a hook, as the Claude Code hook starts it: only with the usual folders, as ext_tick.
+      [ -z "$EXT_HOOK_RUN" ] || ext_usual_dirs || return 0
       any=0
       bad=0
       for n in $(ext_wanting tick); do
@@ -21086,7 +21360,13 @@ case "$cmd" in
   # The session hook asks for the helper to be fetched if it's missing.
   __helper-auto) helper_auto >/dev/null 2>&1 || true; exit 0 ;;
   # A run of an extension for an event, started in the background by sync or start.
-  __ext-run) ext_run "$@" >/dev/null 2>&1 || true; exit 0 ;;
+  __ext-run)
+    # What a sync or a tick starts: an extension's name, sync or tick, and for sync a wiki's name.
+    # None may be a path, since each names files in the extension's state folder.
+    ext_run_args_ok "$@" || die_usage "usage: __ext-run <extension> sync <wiki> | __ext-run <extension> tick"
+    ext_run "$@" >/dev/null 2>&1 || true
+    exit 0
+    ;;
   # An extension leaves a line for the next session in a repository, and hooks take it.
   __notice) cmd_notice "$@"; exit 0 ;;
   __offer) [ $# -eq 1 ] || die_usage "usage: __offer <folder>"; offer_lines "$1"; exit 0 ;;

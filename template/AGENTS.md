@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Handbook version 47.
+Handbook version 48.
 
 This folder is a knowledge base maintained by an LLM agent. Any agent working here follows this file. It needs no vendor features. Plain markdown, plain files.
 
@@ -70,7 +70,7 @@ Capture at stopping points, not as you go. A stopping point is where a piece of 
 
 **Compile.** Ingest pending files on your own at two points: at a pause, the first one after session start included, and as soon as five notes are waiting in one wiki. The five-note rule holds in the middle of long work: finish the step you are on, compile, then carry on. All of this covers this wiki, any shared wiki, and any peer this session captured into. A pause is any point with no work in progress: a task just finished, or the user is reporting or chatting, not asking for work. A question the pending files bear on also counts: `wiki.sh find` searches notes not compiled yet, so answer it first and compile after. Don't stop work in progress to compile. If another session holds the lock, carry on. The files stay pending and a later pause picks them up.
 
-**Lint.** Due when the log shows 10 or more ingests since the last lint. Every compile ends by checking, so you don't have to remember.
+**Lint.** Due when the log shows 10 or more ingests since the last lint. Every compile ends by checking, so you don't have to remember. With background compile on, session start says when lint is due instead.
 
 **Feedback.** The user should never give the same correction twice. When the user corrects your work, you catch a mistake of your own that a rule would have prevented, review comments land on code an agent helped write, or you finish an operational job likely to come up again, such as a release, the first run included, add a `Feedback:` line to your next capture. `rules/patterns.md` has the format and where the note goes. When `patterns.md` shows a pattern is ready, propose a fix at a stopping point: a convention, a note in a library's wiki, a skill, or a small tool.
 

@@ -330,7 +330,7 @@ Everything in it came from GitHub, so it is stripped of control characters, cut 
 
 With `comments = yes`, the tick also looks at each of your open pull requests in a watched clone. When one has changed and someone else has commented on it, commented on its diff, or reviewed it since the last tick, the next session on that branch gets one line: how many, from whom, and `wiki github comments <number>`. The line never holds what they wrote, and a name that isn't a GitHub login is "someone". Bots, your own comments and a review that only holds diff comments don't count. The first look at a pull request only notes where it stands. It is off unless you turn it on.
 
-`wiki github comments [<folder>] [<number>] [--all]` prints what other people wrote since you last looked: who, when, the file and line for a comment on the diff, whether a review approved or asked for changes, and the text. The text is cut at twelve lines, with every line marked `  | ` under a line that says it is text from outside. `--all` shows the newest twenty, bots too. It reads only: `gh pr view`, and GETs of `issues/<number>/comments`, `pulls/<number>/comments`, `pulls/<number>/reviews` and `user`. GitHub's REST API doesn't say whether a thread is resolved, so resolved threads are shown.
+`wiki github comments [<folder>] [<number>] [--all]` prints what other people wrote since you last looked: who, when, the file and line for a comment on the diff, whether a review approved or asked for changes, and the text. The text is cut at twelve lines, with every line marked `  | ` under a line that says it is text from outside. `--all` shows the newest twenty, bots too. When `gh` can't say who is signed in, the command says so, and your own comments may be among them. It reads only: `gh pr view`, and GETs of `issues/<number>/comments`, `pulls/<number>/comments`, `pulls/<number>/reviews` and `user`. GitHub's REST API doesn't say whether a thread is resolved, so resolved threads are shown.
 
 ### GitHub's settings
 
@@ -375,7 +375,7 @@ The settings are in `~/.config/llm-wiki/gitlab`: `watch`, `remember`, `notice`, 
 
 **Comments on your merge requests.** With `comments = yes`, when someone else has commented on one of your open merge requests since the last tick, the next session on that branch gets one line: how many comments, from whom, and `wiki gitlab comments <number>`. The line never holds what they wrote, and a user name that isn't letters, digits and `._-` is "someone".
 
-`wiki gitlab comments [<folder>] [<number>] [--all]` prints what other people wrote since you last looked: who, when, the file and line for a comment on a diff, and the text, cut at twelve lines and marked as theirs, under a line that says it is text from outside. Your own comments, GitLab's own lines and resolved threads are left out. It shows the oldest twenty unread for a merge request, and says how many newer ones wait: they stay unread, and the next `comments` shows the next twenty. It reads at most three pages of a merge request's comments. `--all` shows the newest twenty regardless. It reads only: three more GET endpoints (`merge_requests/<number>`, its `notes`, and `user`).
+`wiki gitlab comments [<folder>] [<number>] [--all]` prints what other people wrote since you last looked: who, when, the file and line for a comment on a diff, and the text, cut at twelve lines and marked as theirs, under a line that says it is text from outside. Your own comments, GitLab's own lines and resolved threads are left out. When `glab` can't say who is signed in, the command says so, and your own comments may be among them. It shows the oldest twenty unread for a merge request, and says how many newer ones wait: they stay unread, and the next `comments` shows the next twenty. It reads at most three pages of a merge request's comments. `--all` shows the newest twenty regardless. It reads only: three more GET endpoints (`merge_requests/<number>`, its `notes`, and `user`).
 
 ## Jenkins
 
@@ -534,7 +534,7 @@ Three environment variables make llm-wiki run a program from somewhere other tha
 
 If you keep extensions in a folder of your own, set `LLM_WIKI_EXTENSIONS_DIR` in the shell where you run `wiki extensions schedule on`. The scheduled job keeps it, and runs your extensions on tick, when the folder passes the check for [a place the job is given](#running-on-a-schedule): a full path, in no temp folder, and not writable by other users. The hooks also drop the variables that name `launchctl`, `systemctl`, `crontab` and the notifiers, which the tests use.
 
-A session start runs the tick only when your settings and data folders are in their usual places, because a project's settings can set `XDG_CONFIG_HOME` and `XDG_DATA_HOME` for the hook. If you moved them, `wiki start` and the schedule run it.
+A session start runs the tick only when your settings, data and state folders are in their usual places, because a project's settings can set `XDG_CONFIG_HOME`, `XDG_DATA_HOME` and `XDG_STATE_HOME` for the hook. If you moved them, `wiki start` and the schedule run it.
 
 ## An unattended fix
 
