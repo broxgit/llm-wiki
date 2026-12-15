@@ -22236,6 +22236,7 @@ rlg tag v1.0.0
 relis 0 "may be released" "the release workflow's run, with the tag that was pushed, passes" check --tag v1.0.0
 relis 1 "v1.0.0 is already a release" "a version that has a tag is never released again" check
 relis 0 "version 1.0.0, newest release v1.0.0" "lint passes with main at the last release's version" lint
+check "and its line names the newest release once, with nothing after it" grep -qx 'version 1.0.0, newest release v1.0.0' "$RL/out"
 # main ahead of the last release with the same version: lint doesn't ask for a new one.
 rlset 1.0.0 "2026-01-03: Third" "2026-01-02: Second" "2026-01-01: First"
 rlcommit "more work"
