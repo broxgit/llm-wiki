@@ -426,10 +426,10 @@ A session on your most capable model doesn't need to spend it on a test run or a
 Your preferences live in `~/wikis/delegation.md`:
 
 - **mode:** `off` never hands off unless you ask. `ask`, the default, suggests each handoff and waits for a yes. `auto` hands off and tells you after.
-- **Who does what:** kinds of work, each with a model and effort. Rows marked `stay` never leave the session. Edit it to match the models you use.
+- **Who does what:** kinds of work, each with a model and effort. A kind listed here goes to that model by default, whatever its size. Rows marked `stay` never leave the session. Edit it to match the models you use.
 - **Auto:** kinds of work you've approved without asking. After you say yes to the same kind three times, the session offers to add it.
 
-`wiki setup delegation`, or `wiki delegation off|ask|auto`, sets the mode. `wiki delegation` shows how often each kind of handoff came back fine, needed fixing, or was redone. With the plugin, the start of each subagent or sub-session is logged for you, and shows under OPEN until the agent records how it went.
+`wiki setup delegation`, or `wiki delegation off|ask|auto`, sets the mode. `wiki delegation` shows how often each kind of handoff came back fine, needed fixing, or was redone. With the plugin, the start of each subagent or sub-session is logged for you, and shows under OPEN until the agent records how it went. One still without an outcome after a day is counted as unrecorded instead.
 
 ### Living with your other tools
 
