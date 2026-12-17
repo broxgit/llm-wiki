@@ -2704,6 +2704,13 @@ EOF2
     n="$(lint_since "$wiki")"
     [ "${n:-0}" -lt 10 ] || echo "$(tilde "$wiki"): lint due, $n ingests since the last, and background compile doesn't lint. Do: at the first pause, lint it as rules/lint.md says."
   fi
+  # The user's delegation choices, in every session: read once, they were gone after the
+  # first compaction. Nothing when there is no delegation.md or its mode is off.
+  d="$(deleg_brief "$wiki")"
+  if [ -n "$d" ]; then
+    echo
+    printf '%s\n' "$d"
+  fi
   # Feedback on llm-wiki, when the user turned it on. A wiki not yet upgraded has no
   # rules/feedback.md, so the template's copy stands in.
   if [ "$(feedback_mode)" != off ]; then
@@ -8664,6 +8671,99 @@ EOF2
   printf '%s\t%s\t%s\n' "$n" "$h" "${m%.}"
 }
 
+# The plugin's three Claude Code hooks each keep an empty file here whose time is their last run
+# (hooks/session-start.sh), and a wiki command run from a Claude Code session keeps one called
+# claude-session, and claude-session-first for the first such run (claude_session_seen). Some
+# apps run no plugin hooks, and then a session gets nothing from them without a word: these are
+# how wiki status can tell.
+LAST_RUN_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/llm-wiki/last-run"
+LAST_RUN_HOOKS="session-start user-prompt pre-tool-use"
+
+# last_run_dir_ok: that the folder is one these files may be written in or read from: an
+# absolute path, and not itself a link. A relative XDG_STATE_HOME would put it in whatever
+# folder the command runs in, and a link would lead the writes somewhere else.
+last_run_dir_ok() {
+  case "$LAST_RUN_DIR" in /*) ;; *) return 1 ;; esac
+  [ ! -L "$LAST_RUN_DIR" ]
+}
+
+# claude_session_seen: that this command was run from a Claude Code session's shell, which sets
+# CLAUDECODE, and not by a hook or a background compile, whose sessions run their hooks
+# headless. The file's time is the run's; it holds nothing. Written by the shell, never through
+# a link or into a pipe, and it never fails the command. claude-session-first is made by the
+# first such run and never touched again: on a machine where no hook has ever run, as in an app
+# that runs none, it is how long sessions have gone without them.
+claude_session_seen() {
+  local f="$LAST_RUN_DIR/claude-session"
+  [ -n "${CLAUDECODE:-}" ] && [ -z "${LLM_WIKI_HOOK_RUN:-}" ] && [ -z "${LLM_WIKI_BACKGROUND:-}" ] && [ -z "${LLM_WIKI_COMPILE_ROOT:-}" ] || return 0
+  last_run_dir_ok || return 0
+  [ -d "$LAST_RUN_DIR" ] || mkdir -p "$LAST_RUN_DIR" 2>/dev/null || return 0
+  if [ ! -L "$f" ] && { [ -f "$f" ] || [ ! -e "$f" ]; }; then true 2>/dev/null > "$f" || true; fi
+  if [ ! -e "$f-first" ] && [ ! -L "$f-first" ]; then true 2>/dev/null > "$f-first" || true; fi
+  return 0
+}
+
+# last_run_time <name>: the time of one of these files, in seconds since 1970: nothing when it
+# isn't a plain file or its time can't be read. A time ahead of the clock, as after the clock
+# was set back, is read as now.
+last_run_time() {
+  local f="$LAST_RUN_DIR/$1" m now
+  [ -f "$f" ] && [ ! -L "$f" ] || return 0
+  m="$(stat -c %Y "$f" 2>/dev/null || stat -f %m "$f" 2>/dev/null || true)"
+  case "$m" in '' | *[!0-9]*) return 0 ;; esac
+  now="$(date -u +%s)"
+  [ "$m" -le "$now" ] || m="$now"
+  printf '%s' "$m"
+}
+
+# hooks_quiet: "last <days> <date>": the days since the plugin's hooks last ran, and the day, in
+# UTC, of that run, when that is more than a day ago, a Claude Code session has run a wiki command
+# since, more than an hour after they last ran, in the last 7 days, and the plugin is installed for
+# Claude Code. Those sessions got nothing from the hooks. When no hook has ever run here, "since
+# <days> <date>" instead, from the first wiki command a Claude Code session ran, on the same
+# terms: an app that runs no hooks never leaves one. Nothing when all is well.
+hooks_quiet() {
+  local t="" m s f k=last now day
+  last_run_dir_ok || return 0
+  for f in $LAST_RUN_HOOKS; do
+    m="$(last_run_time "$f")"
+    [ -n "$m" ] || continue
+    if [ -z "$t" ] || [ "$m" -gt "$t" ]; then t="$m"; fi
+  done
+  if [ -z "$t" ]; then
+    k=since
+    t="$(last_run_time claude-session-first)"
+    [ -n "$t" ] || return 0
+  fi
+  s="$(last_run_time claude-session)"
+  [ -n "$s" ] || return 0
+  now="$(date -u +%s)"
+  [ $((now - t)) -gt 86400 ] || return 0
+  [ $((now - s)) -le 604800 ] && [ $((s - t)) -ge 3600 ] || return 0
+  [ -n "$(claude_plugin_rows)" ] || return 0
+  day="$(epoch_to_utc_stamp "$t" 2>/dev/null || true)"
+  case "$day" in [0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]*) ;; *) return 0 ;; esac
+  printf '%s %s %s-%s-%s\n' "$k" $(((now - t) / 86400)) "${day:0:4}" "${day:4:2}" "${day:6:2}"
+}
+
+# hooks_quiet_todo <last|since> <days> <date>: the to-do line for hooks_quiet, with what to do for
+# how this machine tells sessions to run start: the wiki line in CLAUDE.md, or the plugin alone.
+hooks_quiet_todo() {
+  local why st=plugin
+  if [ "$1" = since ]; then
+    why="hooks: no llm-wiki plugin hook has run in the $2 day(s) since $3, while Claude Code sessions here ran wiki commands. Some apps don't run plugin hooks."
+  else
+    why="hooks: the llm-wiki plugin's hooks last ran $2 day(s) ago, on $3, and Claude Code sessions here since then got nothing from them. Some apps don't run plugin hooks."
+  fi
+  from_plugin || st="$(claude_state)"
+  case "$st" in
+    current) printf '%s' "$why Do: check that each session runs $WIKI_CMD start first, as the wiki line in $(tilde "$CLAUDE_FILE") asks, and ask one that didn't to run it" ;;
+    old) printf '%s' "$why The wiki line in $(tilde "$CLAUDE_FILE") that has a session run start itself is out of date. Run: $WIKI_CMD claude" ;;
+    missing) printf '%s' "$why There is no wiki line in $(tilde "$CLAUDE_FILE") to have a session run start itself. Run: $WIKI_CMD claude" ;;
+    *) printf '%s' "$why Do: in such an app, ask each session to run $WIKI_CMD start first" ;;
+  esac
+}
+
 # status_todo_text <line>: one line of the to-do list, with what the reader can type in typed's
 # colour: what follows "Run: ", or the quoted request after "Ask an agent: ". Not a word changes.
 status_todo_text() {
@@ -9051,6 +9151,10 @@ EOF2
   if [ -n "$n" ]; then
     todo_add "hooks: $n failure(s) in the last 7 days, the last in $k: $d. Run: tail -n 5 $(tilde "$HOOKS_LOG")"
   fi
+  # Hooks that stopped running, where sessions went on: nothing else shows it.
+  n="$(hooks_quiet)"
+  # shellcheck disable=SC2086 # three words: the kind, the days and the date
+  [ -z "$n" ] || todo_add "$(hooks_quiet_todo $n)"
   n="$(news_unseen)"
   [ "$n" -eq 0 ] || todo_add "llm-wiki: $n new thing(s) to read about. Run: $WIKI_CMD news"
   n="$(TIP_REPO="$PWD" tips_due | wc -l | tr -d ' ')"
@@ -10010,7 +10114,7 @@ claude_line() {
   local dir w
   dir="$(rule_dir)"
   if from_plugin; then w="$(tilde "$(plugin_cmd)")"; else w="$(tilde "$REPO")/wiki.sh"; fi
-  printf '%s' "My knowledge wikis live in $dir, one folder per project, plus a shared one at $dir/$SHARED. Wherever their handbooks say \`wiki.sh\`, run \`$w\`. At session start, run \`$w start\` in the repository you are working in. It names the wiki that covers it, pulls, and prints what to read first. Read that wiki's AGENTS.md and follow it. If no wiki covers the repository, read $dir/$SHARED/AGENTS.md and follow that, and create the repository's wiki with \`$w new <repository-name>\` the first time you have something to file there. Outside any repository, use the shared wiki. If your tool can hand work to sub-agents on cheaper models, do it for large, self-contained work as $dir/delegation.md says, following $dir/$SHARED/rules/delegation.md."
+  printf '%s' "My knowledge wikis live in $dir, one folder per project, plus a shared one at $dir/$SHARED. Wherever their handbooks say \`wiki.sh\`, run \`$w\`. At session start, run \`$w start\` in the repository you are working in. It names the wiki that covers it, pulls, and prints what to read first. After the conversation is compacted or summarized, run it again if its output is no longer in front of you, hook or no hook. Read that wiki's AGENTS.md and follow it. If no wiki covers the repository, read $dir/$SHARED/AGENTS.md and follow that, and create the repository's wiki with \`$w new <repository-name>\` the first time you have something to file there. Outside any repository, use the shared wiki. If your tool can hand work to sub-agents on cheaper models, do it as $dir/delegation.md says, for the kinds of work it lists and for other large, self-contained work, following $dir/$SHARED/rules/delegation.md."
 }
 
 # command_skills_into <dir> <command>: the plugin's slash commands, as skills for
@@ -10091,9 +10195,9 @@ agy_rule() {
 
 My knowledge wikis live in $dir, one folder per project, plus a shared one at $dir/$SHARED. Wherever their handbooks say \`wiki.sh\`, run \`$w\`.
 
-At the start of each conversation, this plugin's SessionStart hook runs \`$w start\` for the open project and adds its output as a system message: the wiki that covers the project, a pull of the collection, the indexes, the agreements under For agents, and the notes waiting. When that message is there, don't run \`start\` again: read that wiki's AGENTS.md and follow it. When it's missing, run \`$w start\` in the repository yourself, then do the same. If no wiki covers the repository, create one with \`$w new <repository-name>\` the first time you have something to file there.
+At the start of each conversation, this plugin's SessionStart hook runs \`$w start\` for the open project and adds its output as a system message: the wiki that covers the project, a pull of the collection, the indexes, the agreements under For agents, and the notes waiting. When that message is there, don't run \`start\` again: read that wiki's AGENTS.md and follow it. When it's missing, run \`$w start\` in the repository yourself, then do the same. After the conversation is compacted or summarized, if that output is no longer in front of you, run \`$w start\` again yourself, hook or no hook. If no wiki covers the repository, create one with \`$w new <repository-name>\` the first time you have something to file there.
 
-If you can hand work to sub-agents on cheaper models, do it for large, self-contained work as $dir/delegation.md says, following $dir/$SHARED/rules/delegation.md. Its model names may be Claude's tiers: read sonnet as flash, haiku as flash_lite, and opus as pro.
+If you can hand work to sub-agents on cheaper models, do it as $dir/delegation.md says, for the kinds of work it lists and for other large, self-contained work, following $dir/$SHARED/rules/delegation.md. Its model names may be Claude's tiers: read sonnet as flash, haiku as flash_lite, and opus as pro.
 EOF2
 }
 
@@ -10764,7 +10868,7 @@ codex_rule() {
   [ -n "$hook" ] || hook="the llm-wiki plugin's hook"
   dir="$(rule_dir)"
   w="$(tilde "${2:-$(codex_cmd)}")"
-  printf '%s' "My knowledge wikis live in $dir, one folder per project, plus a shared one at $dir/$SHARED. Wherever their handbooks say \`wiki.sh\`, run \`$w\`. At the start of each session, $hook runs \`$w start\` for the repository and adds its output to the session: the wiki that covers it, a pull of the collection, the indexes, the agreements under For agents, and the notes waiting. When that output is there, don't run start again: read that wiki's AGENTS.md and follow it. When it's missing, run \`$w start\` in the repository yourself, then do the same. If no wiki covers the repository, create one with \`$w new <repository-name>\` the first time you have something to file there. If you can hand work to sub-agents on cheaper models, do it for large, self-contained work as $dir/delegation.md says, following $dir/$SHARED/rules/delegation.md."
+  printf '%s' "My knowledge wikis live in $dir, one folder per project, plus a shared one at $dir/$SHARED. Wherever their handbooks say \`wiki.sh\`, run \`$w\`. At the start of each session, $hook runs \`$w start\` for the repository and adds its output to the session: the wiki that covers it, a pull of the collection, the indexes, the agreements under For agents, and the notes waiting. When that output is there, don't run start again: read that wiki's AGENTS.md and follow it. When it's missing, run \`$w start\` in the repository yourself, then do the same. After the conversation is compacted or summarized, if that output is no longer in front of you, run \`$w start\` again yourself, hook or no hook. If no wiki covers the repository, create one with \`$w new <repository-name>\` the first time you have something to file there. If you can hand work to sub-agents on cheaper models, do it as $dir/delegation.md says, for the kinds of work it lists and for other large, self-contained work, following $dir/$SHARED/rules/delegation.md."
 }
 
 # codex_hooks: the plugin's hooks. Codex runs each command through a shell, so the path is one
@@ -17987,10 +18091,92 @@ Kinds of work you have approved for handoff without asking, even in `ask` mode. 
 EOF2
 }
 
+# deleg_mode: the mode the file's first "mode:" line gives, ask when there is none. The file is
+# edited by hand, so it is read byte by byte, whatever it holds, and a read that fails is ask:
+# sed in a UTF-8 locale stops at a byte that isn't UTF-8, with an error, before the line.
 deleg_mode() {
   local m=""
-  [ -f "$DELEG_FILE" ] && m="$(sed -n 's/^mode: *\([a-z]*\).*/\1/p' "$DELEG_FILE" | head -n 1)"
+  if [ -f "$DELEG_FILE" ]; then
+    m="$(LC_ALL=C awk '/^mode:/ { s = substr($0, 6); sub(/^ */, "", s); if (match(s, /^[a-z]+/)) print substr(s, 1, RLENGTH); exit }' "$DELEG_FILE" 2>/dev/null || true)"
+  fi
   printf '%s' "${m:-ask}"
+}
+
+# DELEG_AWK_CUT: cut(s, n), for awk run with LC_ALL=C, where a character is a byte: s, or its
+# first n bytes and "..." when it is longer, never ending inside a UTF-8 character: the bytes
+# 0x80 to 0xBF continue one, so the cut moves back past them.
+DELEG_AWK_CUT='
+  BEGIN { for (i = 128; i < 192; i++) CONT = CONT sprintf("%c", i) }
+  function cut(s, n,   p) {
+    if (length(s) <= n) return s
+    p = n + 1
+    while (p > 1 && index(CONT, substr(s, p, 1))) p--
+    return substr(s, 1, p - 1) "..."
+  }
+'
+
+# deleg_brief <wiki root>: the user's delegation choices in a few lines, for start and for the
+# session hook after a compaction. Read once at the first handoff, the rules were gone after the
+# next compaction, and a long session handed nothing off. Nothing when there is no delegation.md
+# or its mode is off. The file is edited by hand, so it is read defensively: no table, extra
+# columns, no Auto section, CRLF line ends and control characters all leave lines that still
+# read. A row whose model is stay, - or empty stays in the session and isn't named. The headings
+# must be "## Who does what" and "## Auto" as written, so "## Auto notes" lends its lines to
+# nothing, and any heading of level 1 or 2 ends them. Each list names 10 at most, and each cell
+# or item is cut to a length, never inside a UTF-8 character, so the block is at most about
+# 2.6 KB, besides the two paths in its last line.
+# deleg_brief <wiki root> line: one line instead, for the session hook after a compaction,
+# whose text is kept short: what to read again, and when.
+deleg_brief() {
+  local rule="$1/rules/delegation.md" mode rows auto
+  [ -f "$DELEG_FILE" ] && [ -r "$DELEG_FILE" ] || return 0
+  mode="$(deleg_mode)"
+  case "$mode" in off) return 0 ;; auto) ;; *) mode=ask ;; esac
+  [ -f "$rule" ] || rule="$TEMPLATE/rules/delegation.md"
+  if [ "${2:-}" = line ]; then
+    echo "Delegation is on, mode $mode: the compaction took what $(tilde "$DELEG_FILE") says. Read it again, and the wiki's rules/delegation.md, before the next piece of work of a kind it lists."
+    return 0
+  fi
+  case "$mode" in
+    auto) echo "===== Delegation, mode auto: hand off on your own, and say so in your reply" ;;
+    *) echo "===== Delegation, mode ask: suggest each handoff and wait for a yes, except for kinds under Auto" ;;
+  esac
+  # The rows of the table under "## Who does what": a row just above a |---| row is its header.
+  rows="$(LC_ALL=C tr -d '\000-\010\013-\037\177' < "$DELEG_FILE" 2>/dev/null | LC_ALL=C awk "$DELEG_AWK_CUT"'
+    function trim(s) { gsub(/^[ \t]+|[ \t]+$/, "", s); return s }
+    /^##? / { on = ($0 ~ /^## Who does what[ \t]*$/); next }
+    !on { next }
+    /^[ \t]*\|/ {
+      line = $0; sub(/^[ \t]*\|/, "", line); sub(/\|[ \t]*$/, "", line)
+      k = split(line, c, "|")
+      for (i = 1; i <= k; i++) c[i] = trim(c[i])
+      # A line of bars alone has no cells: it is no row, and no separator either.
+      if (k == 0) next
+      sep = 1; for (i = 1; i <= k; i++) if (c[i] !~ /^:?-+:?$/) sep = 0
+      if (sep) { if (n) head[n] = 1; next }
+      n++; work[n] = c[1]; model[n] = (k >= 2 ? c[2] : ""); effort[n] = (k >= 3 ? c[3] : "")
+      next
+    }
+    END {
+      for (i = 1; i <= n; i++) {
+        if (head[i] || work[i] == "") continue
+        m = tolower(model[i])
+        if (tolower(work[i]) == "work" && m == "model") continue
+        if (m == "" || m == "-" || m == "stay") continue
+        if (++shown > 10) { more++; continue }
+        e = (effort[i] == "" || effort[i] == "-") ? "" : ", " cut(effort[i], 20)
+        out = out (out == "" ? "" : "; ") cut(work[i], 80) " (" cut(model[i], 40) e ")"
+      }
+      if (more) out = out "; and " more " more"
+      print out
+    }' 2>/dev/null || true)"
+  auto="$(LC_ALL=C tr -d '\000-\010\013-\037\177' < "$DELEG_FILE" 2>/dev/null | LC_ALL=C awk "$DELEG_AWK_CUT"'
+    /^##? / { on = ($0 ~ /^## Auto[ \t]*$/); next }
+    on && /^- / { s = substr($0, 3); gsub(/^[ \t]+|[ \t]+$/, "", s); if (s != "" && ++n <= 10) out = out (out == "" ? "" : "; ") cut(s, 80) }
+    END { if (n > 10) out = out "; and " (n - 10) " more"; print out }' 2>/dev/null || true)"
+  [ -z "$rows" ] || echo "To another model by default, whatever the size: $rows."
+  [ -z "$auto" ] || echo "Under Auto, no need to ask: $auto."
+  echo "Read $(tilde "$DELEG_FILE") and $(tilde "$rule") before a handoff, and again after a compaction."
 }
 
 deleg_set_mode() {
@@ -18006,7 +18192,8 @@ deleg_set_mode() {
 deleg_mode_write() {
   deleg_file_make >/dev/null || return 1
   if grep -q '^mode:' "$DELEG_FILE" 2>/dev/null; then
-    state_rewrite "$DELEG_FILE" sed "s/^mode:.*/mode: $1/" "$DELEG_FILE"
+    # Byte by byte: sed in a UTF-8 locale stops at a byte that isn't UTF-8, and the file is the user's.
+    state_rewrite "$DELEG_FILE" env LC_ALL=C sed "s/^mode:.*/mode: $1/" "$DELEG_FILE"
   else
     printf '\nmode: %s\n' "$1" 2>/dev/null >> "$DELEG_FILE"
   fi
@@ -18065,7 +18252,9 @@ deleg_log_write() {
   # The plugin's hook wrote a "started" row when the handoff began. The outcome goes in
   # that row, the oldest one open for this project and model, or the handoff would be
   # counted twice and stay open. The hook knows no model when the call names none.
-  began="$(DP="$project" DM="$model" awk -F, 'NR > 1 && NF == 6 && $6 == "started" && $2 == ENVIRON["DP"] && ($4 == ENVIRON["DM"] || $4 == "") { print NR " " $1; exit }' "$DELEG_LOG")" || return 1
+  # A row from before yesterday is unrecorded, not open (deleg_open_since): its handoff is
+  # long over, and an outcome given now is for a later one.
+  began="$(DP="$project" DM="$model" DS="$(deleg_open_since)" awk -F, 'NR > 1 && NF == 6 && $6 == "started" && $1 >= ENVIRON["DS"] && $2 == ENVIRON["DP"] && ($4 == ENVIRON["DM"] || $4 == "") { print NR " " $1; exit }' "$DELEG_LOG")" || return 1
   if [ -n "$began" ]; then
     DN="${began%% *}" DK="$kind" DM="$model" DE="$effort" DR="$result" \
       state_rewrite "$DELEG_LOG" awk -F, 'NR == ENVIRON["DN"] { print $1 "," $2 "," ENVIRON["DK"] "," ENVIRON["DM"] "," ENVIRON["DE"] "," ENVIRON["DR"]; next } { print }' "$DELEG_LOG" \
@@ -18077,8 +18266,14 @@ deleg_log_write() {
   echo "logged: $kind on $model ($effort), $result, for $project"
 }
 
+# deleg_open_since: the first day, YYYY-MM-DD in UTC, whose "started" rows are still open:
+# yesterday. The hook dates a row by the day alone, so one from before yesterday began more than
+# a day ago, and nobody is coming back to record its outcome. It counts as unrecorded: not as
+# ok, and not as open. Read so, the log itself is left as it is.
+deleg_open_since() { days_ago 1; }
+
 cmd_delegation() {
-  local open
+  local open since stale
   case "${1:-show}" in
     off | ask | auto) deleg_set_mode "$1"; setup_mark delegation.mode; return 0 ;;
     log) shift; deleg_log "$@"; return 0 ;;
@@ -18090,22 +18285,27 @@ cmd_delegation() {
     return 0
   fi
   ui_stage DELEGATION "mode $(deleg_mode)" "$(tilde "$DELEG_FILE")"
-  sed -n '/^## Auto/,$p' "$DELEG_FILE" | grep '^- ' | sed 's/^- /auto: /' | while IFS= read -r l; do ui_detail "$l"; done || true
+  LC_ALL=C sed -n '/^## Auto/,$p' "$DELEG_FILE" 2>/dev/null | LC_ALL=C grep '^- ' | LC_ALL=C sed 's/^- /auto: /' | while IFS= read -r l; do ui_detail "$l"; done || true
   if [ ! -s "$DELEG_LOG" ]; then
     ui_detail "no handoffs logged yet"
     return 0
   fi
   echo
+  since="$(deleg_open_since)"
   { printf '%-44s %5s %5s %6s %7s %5s\n' "KIND (MODEL)" "RUNS" "OK" "FIXED" "REDONE" "OPEN"
-  awk -F, 'NR > 1 && NF >= 6 {
+  DS="$since" awk -F, 'NR > 1 && NF >= 6 {
       kind = $3; for (i = 4; i <= NF - 3; i++) kind = kind "," $i
       k = kind " (" $(NF - 2) ")"; n[k]++; r[k "|" $NF]++
+      if ($NF == "started" && $1 >= ENVIRON["DS"]) o[k]++
     }
-    END { for (k in n) printf "%-44s %5d %5d %6d %7d %5d\n", substr(k, 1, 44), n[k], r[k "|ok"], r[k "|fixed"], r[k "|redone"], r[k "|started"] }' "$DELEG_LOG" | sort; } | ui_table
+    END { for (k in n) printf "%-44s %5d %5d %6d %7d %5d\n", substr(k, 1, 44), n[k], r[k "|ok"], r[k "|fixed"], r[k "|redone"], o[k] }' "$DELEG_LOG" | sort; } | ui_table
   # A "started" row is written by the plugin's hook when a handoff begins. It has no
-  # outcome yet: the agent adds one, once it has checked the work.
-  open="$(awk -F, 'NR > 1 && NF >= 6 && $NF == "started" { n++ } END { print n + 0 }' "$DELEG_LOG")"
+  # outcome yet: the agent adds one, once it has checked the work. One from before yesterday
+  # never got one, and is counted on a line of its own, not as open.
+  open="$(DS="$since" awk -F, 'NR > 1 && NF >= 6 && $NF == "started" && $1 >= ENVIRON["DS"] { n++ } END { print n + 0 }' "$DELEG_LOG")"
+  stale="$(DS="$since" awk -F, 'NR > 1 && NF >= 6 && $NF == "started" && !($1 >= ENVIRON["DS"]) { n++ } END { print n + 0 }' "$DELEG_LOG")"
   [ "$open" -eq 0 ] || echo "OPEN is $open handoff(s) the plugin's hook saw start, with no outcome recorded yet. They aren't counted as ok. Record each with: $WIKI_CMD delegation log <kind> <model> <effort> <ok|fixed|redone>"
+  [ "$stale" -eq 0 ] || echo "unrecorded: $stale handoff(s) the plugin's hook saw start before $since never got an outcome. They count in RUNS, and not as ok or open."
 }
 
 # ---- plugin -----------------------------------------------------------------
@@ -20362,7 +20562,7 @@ UNEOF
   if un_inside "$REPO" "$d"; then printf 'this copy of llm-wiki is in it'; return 0; fi
   case "$2" in
     settings) set -- setup extensions-on collections theme palette tips completion.zsh completion.bash helper github gitlab jenkins jira confluence delegation compile feedback extensions-tick harvested atlassian trusted-certs.pem obsidian-command ;;
-    state) set -- notices offers extensions compile recall reminders news-seen feedback schedule.log history ;;
+    state) set -- notices offers extensions compile recall reminders news-seen feedback schedule.log history last-run ;;
     *) set -- helper extensions ;;
   esac
   for n in "$@"; do
@@ -21272,6 +21472,9 @@ cmd="$1"
 shift
 # Not during a background compile's run: its commands are the run's, not the person's.
 [ -n "${LLM_WIKI_COMPILE_ROOT:-}" ] || record_use "$cmd" "${1:-}"
+# A Claude Code session's run, for wiki status to tell when the plugin's hooks stopped running.
+# Not uninstall, which would leave the file it is about to move away.
+case "$cmd" in __* | completion | uninstall) ;; *) claude_session_seen ;; esac
 # Commands an agent or a program reads stay plain, even at a terminal or with the style
 # forced on: an agent's shell can be a pseudo-terminal. docs/conventions.md lists them.
 # journal is plain except the words it says to a person: its depth, and the answers to set, keep, on and off.
@@ -21372,6 +21575,13 @@ case "$cmd" in
   __offer) [ $# -eq 1 ] || die_usage "usage: __offer <folder>"; offer_lines "$1"; exit 0 ;;
   # A desktop notification, for an extension that has something to say now.
   __notify) cmd_notify "$@"; exit 0 ;;
+  # The session hook, after a compaction, asks for a line on the user's delegation choices: a
+  # session that was compacted lost them. Nothing when there are none to give.
+  __delegation-brief)
+    [ $# -eq 1 ] || die_usage "usage: __delegation-brief <wiki folder>"
+    deleg_brief "$1" line
+    exit 0
+    ;;
   # The session hook asks for a wiki's reminders, to hand out at tool calls.
   # Several wikis, for a session in a folder of clones: each one's, and the shared ones once.
   __reminders)

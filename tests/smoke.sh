@@ -356,6 +356,17 @@ assert d["hookEventName"] == "SessionStart"
 print(d["additionalContext"])'
 }
 mkskill() { mkdir -p "$1" && printf -- '---\nname: %s\ndescription: %s\n---\n\nSteps.\n' "${1##*/}" "$2" > "$1/SKILL.md"; }
+# old_wiki_line: the instruction text on stdin as it was before the sentence on running start
+# again after a compaction, and before the line named the kinds of work delegation.md lists:
+# what a machine set up before then has, which setup and the hooks must take for out of date.
+old_wiki_line() {
+  python3 -c '
+import re, sys
+s = sys.stdin.read()
+s = re.sub(r" After the conversation is compacted or summarized, (run it again if its output is no longer in front of you|if that output is no longer in front of you, run `[^`]*` again yourself), hook or no hook\.", "", s)
+s = re.sub(r"do it as (\S+) says, for the kinds of work it lists and for other large, self-contained work, following", r"do it for large, self-contained work as \1 says, following", s)
+sys.stdout.write(s)'
+}
 # racy_mkdir <folder> <seconds> <pattern>...: a stand-in mkdir in the folder, to put first on
 # PATH, that says yes to two at once, as the mkdir of the Rust coreutils does (Ubuntu 25.10 on):
 # it looks whether the folder is there, makes it, and when a second command made it in between
@@ -544,6 +555,17 @@ case "$out" in *"also in pages"*"deploy.md"*) bad "find doesn't repeat a page it
 expect "claude --print prints the line" "knowledge wikis live in" "$W" claude --print
 check "claude --print writes nothing" test ! -e "$HOME/.claude/CLAUDE.md"
 expect "the line says what wiki.sh means, for agents without the hook" "Wherever their handbooks say \`wiki.sh\`, run" "$W" claude --print
+# A hook isn't always there to bring start's output back after a compaction: the line says to run
+# it again. A machine set up before then has the line without that sentence, and is offered the new one.
+expect "the line says to run start again after a compaction, hook or no hook" "After the conversation is compacted or summarized, run it again if its output is no longer in front of you, hook or no hook." "$W" claude --print
+CL="$("$W" claude --print)"
+had_cd=0; [ ! -d "$HOME/.claude" ] || had_cd=1
+mkdir -p "$HOME/.claude"; printf '%s\n' "$CL" | old_wiki_line > "$HOME/.claude/CLAUDE.md"
+expect "a CLAUDE.md with the line from before that is out of date" "claude              old" "$W" setup --list
+out="$(printf 'y\n' | tty_run "$W" setup claude 2>&1)"
+case "$out" in *"has an older wiki line."*"Replace it with the current one?"*) ok "and setup offers the new one" ;; *) bad "and setup offers the new one" "$out" ;; esac
+check "and a yes puts it in" grep -qxF "$CL" "$HOME/.claude/CLAUDE.md"
+rm -f "$HOME/.claude/CLAUDE.md"; [ "$had_cd" = 1 ] || rmdir "$HOME/.claude"
 fi
 
 if section "What a new wiki gets"; then
@@ -1219,6 +1241,15 @@ expect "with no collection the hook says so" "no wiki collection" bash -c "$(dec
 expect "after compaction the hook asks for a capture" "just compacted" bash -c "$(declare -f hook context); T='$T' REPO='$REPO'; hook '$T/projects/web' '{\"source\":\"compact\"}' | context"
 expect "after compaction the capture comes before answering the user" "Before you answer anything, even the user's message" bash -c "$(declare -f hook context); T='$T' REPO='$REPO'; hook '$T/projects/web' '{\"source\":\"compact\"}' | context"
 lacks "at startup the hook doesn't" "just compacted" bash -c "$(declare -f hook context); T='$T' REPO='$REPO'; hook '$T/projects/web' '{\"source\":\"startup\"}' | context"
+# The user's delegation choices went with the compaction too: one line says to read them again.
+# The file init made, mode ask, and changed here by hand, as a person would: delegation <mode>
+# would also count as answering setup's step.
+cp "$WIKIS_DIR/delegation.md" "$T/delegation.keep"
+expect "after compaction the hook says to read delegation.md again, with the mode" "Delegation is on, mode ask: the compaction took what $WIKIS_DIR/delegation.md says. Read it again, and the wiki's rules/delegation.md, before the next piece of work of a kind it lists." bash -c "$(declare -f hook context); T='$T' REPO='$REPO'; hook '$T/projects/web' '{\"source\":\"compact\"}' | context"
+lacks "at startup it doesn't: wiki start prints them" "Delegation is on" bash -c "$(declare -f hook context); T='$T' REPO='$REPO'; hook '$T/projects/web' '{\"source\":\"startup\"}' | context"
+sed 's/^mode:.*/mode: off/' "$T/delegation.keep" > "$WIKIS_DIR/delegation.md"
+lacks "and with delegation off, nothing" "Delegation is on" bash -c "$(declare -f hook context); T='$T' REPO='$REPO'; hook '$T/projects/web' '{\"source\":\"compact\"}' | context"
+mv "$T/delegation.keep" "$WIKIS_DIR/delegation.md"
 set_version "$WIKIS_DIR/demo/AGENTS.md" 12
 expect "when the handbook is behind, the session upgrades after pulling" "First pull the collection if it has a remote" bash -c "$(declare -f hook context); T='$T' REPO='$REPO'; hook '$T/projects/web' | context"
 set_version "$WIKIS_DIR/demo/AGENTS.md" "$TV"
@@ -1231,8 +1262,10 @@ git -C "$T/projects/uncovered-docs" init -q && git -C "$T/projects/uncovered-doc
 out="$(hook "$T/projects/uncovered" '{"source":"compact"}' | context 2>&1)"
 set_version "$WIKIS_DIR/global/AGENTS.md" "$TV"
 case "$out" in *"seed"*) ok "in a repository with no wiki the hook offers seed" ;; *) bad "in a repository with no wiki the hook offers seed" "$out" ;; esac
+# 2000 until the line on delegation after a compaction, which added about 250 with the suite's
+# temp paths; the main measure is tests/budget.sh.
 n="$(printf '%s' "$out" | wc -c | tr -d ' ')"
-if [ "$n" -lt 2000 ]; then ok "the hook's longest context is short ($n chars)"; else bad "the hook's longest context is short ($n chars, limit 2000)"; fi
+if [ "$n" -lt 2300 ]; then ok "the hook's longest context is short ($n chars)"; else bad "the hook's longest context is short ($n chars, limit 2300)"; fi
 expect "the hook says to keep knowledge in the wiki, not the agent's memory" "not in your own memory" bash -c "$(declare -f hook context); T='$T' REPO='$REPO'; hook '$T/projects/web' | context"
 check "the hook writes the wiki command" test -x "$T/data/bin/wiki"
 expect "the wiki command runs wiki.sh" "WIKI" "$T/data/bin/wiki" status
@@ -4952,6 +4985,21 @@ if [ "$(id -u)" != 0 ]; then
 else
   skipped "a collection that can't be written (root can write anywhere)"
 fi
+# A "started" row from before yesterday never got its outcome: it counts as unrecorded, on one
+# line, not as open, and an outcome given now goes in a row from yesterday or today. The log is
+# read so, and left as it was.
+yday="$(day_add "$today" -1)"; dold="$(day_add "$today" -5)"
+printf 'date,project,kind,model,effort,result\n%s,rem,Long gone,sonnet,low,started\n%s,rem,Long gone,sonnet,low,started\n%s,rem,Long gone,sonnet,low,started\n%s,rem,Yesterday,sonnet,low,started\n%s,rem,Today,sonnet,low,started\n' "$dold" "$dold" "$dold" "$yday" "$today" > "$LD"
+out="$("$W" delegation 2>&1)"
+case "$out" in *"OPEN is 2 handoff(s)"*"unrecorded: 3 handoff(s) the plugin's hook saw start before $yday never got an outcome. They count in RUNS, and not as ok or open."*) ok "started rows from before yesterday are counted as unrecorded, on one line, not as open" ;; *) bad "started rows from before yesterday are counted as unrecorded, on one line, not as open" "$out" ;; esac
+case "$out" in *"Long gone (sonnet)"*"3     0      0       0     0"*) ok "and the table shows none of them open" ;; *) bad "and the table shows none of them open" "$out" ;; esac
+expect "an outcome goes in the open row from yesterday, not an unrecorded one" "logged: test run on sonnet (low), ok, for rem, the handoff started $yday" "$W" delegation log "test run" sonnet low ok --project rem
+check "and the unrecorded rows are as they were" test "$(grep -c "^$dold,rem,Long gone,sonnet,low,started\$" "$LD")" = 3
+"$W" delegation log "test run" sonnet low ok --project rem >/dev/null
+is "the next one closes today's" "$today,rem,test run,sonnet,low,ok" "$(tail -n 1 "$LD")"
+"$W" delegation log "test run" sonnet low ok --project rem >/dev/null
+is "and with only unrecorded rows left, an outcome is a row of its own" "$today,rem,test run,sonnet,low,ok" "$(tail -n 1 "$LD")"
+check "which leaves them as they were" test "$(grep -c "^$dold,rem,Long gone,sonnet,low,started\$" "$LD")" = 3
 rm -rf "$T/no-state" "$FMV"
 rm -f "$LD" "$LS"; [ ! -f "$LD.keep" ] || mv "$LD.keep" "$LD"
 touch -t 202001010000 "$RD/old-session.tsv"
@@ -6031,6 +6079,67 @@ else
   skipped "a conventions page start can't read (root can read anything)"
 fi
 rm -f "$WIKIS_DIR/demo/wiki/conventions.md"
+# The user's delegation choices, in every session's start: read once at the first handoff, they
+# were gone after the next compaction. The file is edited by hand, so it is read defensively.
+DLG="$WIKIS_DIR/delegation.md"
+[ ! -f "$DLG" ] || mv "$DLG" "$T/delegation.keep"
+"$W" delegation ask >/dev/null 2>&1
+printf -- '- test runs\n- file sweeps\n' >> "$DLG"
+out="$("$W" start web 2>&1)"
+case "$out" in *"===== Waiting to be compiled"*"===== Delegation, mode ask: suggest each handoff and wait for a yes, except for kinds under Auto"*) ok "start prints the delegation mode and what it means, after what waits" ;; *) bad "start prints the delegation mode and what it means, after what waits" "$out" ;; esac
+case "$out" in *"To another model by default, whatever the size: Searching or sweeping many files, gathering facts (sonnet / flash, low); Running tests or builds, summarizing failures (sonnet / flash, low);"*"First drafts of docs from code (sonnet / flash, medium)."*) ok "and the kinds of work its table gives to another model, with model and effort" ;; *) bad "and the kinds of work its table gives to another model, with model and effort" "$out" ;; esac
+case "$out" in *"Design, debugging"*) bad "but not the work it keeps in the session" "$out" ;; *) ok "but not the work it keeps in the session" ;; esac
+case "$out" in *"Under Auto, no need to ask: test runs; file sweeps."*) ok "and what its Auto section lists" ;; *) bad "and what its Auto section lists" "$out" ;; esac
+case "$out" in *"Read $DLG and $WIKIS_DIR/demo/rules/delegation.md before a handoff, and again after a compaction."*) ok "and where the full rule is, to read again after a compaction" ;; *) bad "and where the full rule is, to read again after a compaction" "$out" ;; esac
+printf 'mode: auto\r\n\r\n## Who does what\r\n\r\n| Work | Model | Effort | Why |\r\n|:--|--|--|--|\r\n| Link checks | haiku | low | quick |\r\n| Reviews | Stay | - | |\r\n| Lone cell |\r\n| Sweeps | sonnet |\r\n\r\n## Notes\r\n\r\n| Not | a | row |\r\n- not auto\r\n' > "$DLG"
+out="$("$W" start web 2>&1)"
+case "$out" in *"===== Delegation, mode auto: hand off on your own, and say so in your reply"*"To another model by default, whatever the size: Link checks (haiku, low); Sweeps (sonnet)."*) ok "a hand-edited file, with CRLF line ends, an extra column and a row short of cells, still reads" ;; *) bad "a hand-edited file, with CRLF line ends, an extra column and a row short of cells, still reads" "$out" ;; esac
+case "$out" in *"Reviews"* | *"Lone cell"* | *"Not (a"* | *"not auto"* | *"Under Auto"* | *"Work (Model"*) bad "and names no header, no work kept in the session, nothing outside the table, and no Auto line when it has no Auto section" "$out" ;; *) ok "and names no header, no work kept in the session, nothing outside the table, and no Auto line when it has no Auto section" ;; esac
+case "$out" in *"$(printf '\r')"*) bad "and no carriage return reaches the agent" "$out" ;; *) ok "and no carriage return reaches the agent" ;; esac
+printf 'mode: ask\n\nNo table here.\n' > "$DLG"
+out="$("$W" start web 2>&1)"
+case "$out" in *"===== Delegation, mode ask"*"before a handoff, and again after a compaction."*) case "$out" in *"To another model"*) bad "a file with no table gives the mode and where the rule is, and nothing more" "$out" ;; *) ok "a file with no table gives the mode and where the rule is, and nothing more" ;; esac ;; *) bad "a file with no table gives the mode and where the rule is, and nothing more" "$out" ;; esac
+# A line of bars alone is no separator, so the row above it stays a row. The headings are matched
+# as written: "## Auto notes" isn't the Auto list, whose lines tell a session to hand off without
+# asking, and a heading of level 1 ends a section. A long cell or item is cut, never inside a
+# character, so one paragraph in the file can't fill every session's start.
+# One byte ahead, so the 80th byte begins a two-byte é: the cut must go back before it.
+long="x$(printf 'Résumé %.0s' 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20)"
+printf '%s\n' 'mode: ask' '' '## Who does what (old)' '' '| Work | Model | Effort |' '|---|---|---|' '| Old kind | opus | high |' '' '## Who does what  ' '' '| Work | Model | Effort |' '|---|---|---|' '| Link checks | haiku | low |' '|' '||' "| $long | sonnet | low |" '' '## Auto notes' '' '- not this one' '' '## Auto (disabled)' '' '- nor this one' '' '## Auto' '' '- test runs' "- $long" '' '# Elsewhere' '' '- nor one after a heading of level 1' > "$DLG"
+out="$("$W" start web 2>&1)"
+case "$out" in *"To another model by default, whatever the size: Link checks (haiku, low); xRésumé"*) ok "a line of bars alone under the table leaves the row above it a row" ;; *) bad "a line of bars alone under the table leaves the row above it a row" "$out" ;; esac
+case "$out" in *"Old kind"* | *"not this one"* | *"nor this one"* | *"nor one after"*) bad "only the headings Who does what and Auto as written count, and a heading of level 1 ends them" "$out" ;; *) ok "only the headings Who does what and Auto as written count, and a heading of level 1 ends them" ;; esac
+case "$out" in *"Under Auto, no need to ask: test runs; xRésumé"*) ok "and ## Auto itself, after them, still does" ;; *) bad "and ## Auto itself, after them, still does" "$out" ;; esac
+blk="$(printf '%s\n' "$out" | sed -n '/^===== Delegation/,/before a handoff/p')"
+check "a long cell and a long Auto item are cut, ending in ..., with no character cut in two" python3 -c '
+import sys
+b = sys.argv[1].encode("utf-8", "surrogateescape")
+t = b.decode("utf-8")
+rows = [l for l in t.splitlines() if l.startswith("To another model")][0]
+auto = [l for l in t.splitlines() if l.startswith("Under Auto")][0]
+assert "Résum... (sonnet, low)" in rows and auto.endswith("Résum...."), t
+assert len(rows.encode()) < 300 and len(auto.encode()) < 150, t
+' "$blk"
+# A byte that isn't UTF-8, in a UTF-8 locale: sed stops at it with an error, and the mode was
+# read as ask, so a file set to off printed the block. Read byte by byte, nothing of it shows.
+U8="$(locale -a 2>/dev/null | grep -i -m 1 -E '^(en_US|C)\.utf-?8$' || true)"
+{ printf '# Delegation caf\351\n\nmode: off\n'; } > "$DLG"
+out="$(LC_ALL="${U8:-C}" "$W" start web 2>&1)"; code=$?
+[ "$code" = 0 ] && case "$out" in *"===== Delegation"* | *"illegal byte"* | *"RE error"*) false ;; *"===== Waiting to be compiled"*) true ;; *) false ;; esac && ok "a byte that isn't UTF-8 in delegation.md: start goes on, reads mode off, and prints no error" || bad "a byte that isn't UTF-8 in delegation.md: start goes on, reads mode off, and prints no error" "exit $code: $out"
+printf '# Delegation caf\351\n\nmode: auto\n\n## Auto\n\n- caf\351 runs\n' > "$DLG"
+out="$(LC_ALL="${U8:-C}" "$W" start web 2>&1)"
+case "$out" in *"===== Delegation, mode auto"*) case "$out" in *"illegal byte"* | *"RE error"*) bad "and with mode auto, it says auto" "$out" ;; *) ok "and with mode auto, it says auto" ;; esac ;; *) bad "and with mode auto, it says auto" "$out" ;; esac
+out="$(LC_ALL="${U8:-C}" "$W" delegation 2>&1)"; code=$?
+[ "$code" = 0 ] && case "$out" in *"illegal byte"* | *"RE error"*) false ;; *"mode auto"*) true ;; *) false ;; esac && ok "wiki delegation reads it too, with no error" || bad "wiki delegation reads it too, with no error" "exit $code: $out"
+out="$(LC_ALL="${U8:-C}" "$W" status 2>&1)"; code=$?
+[ "$code" = 0 ] && case "$out" in *"illegal byte"* | *"RE error"*) false ;; *) true ;; esac && ok "and wiki status" || bad "and wiki status" "exit $code: $out"
+LC_ALL="${U8:-C}" "$W" delegation ask >/dev/null 2>&1
+check "and wiki delegation ask changes its mode" bash -c "LC_ALL=C grep -a -q '^mode: ask\$' '$DLG' && LC_ALL=C grep -a -q 'caf' '$DLG'"
+printf 'mode: off\n' > "$DLG"
+lacks "with mode off, start says nothing of delegation" "===== Delegation" "$W" start web
+rm -f "$DLG"
+lacks "nor with no delegation.md" "===== Delegation" "$W" start web
+[ ! -f "$T/delegation.keep" ] || mv "$T/delegation.keep" "$DLG"
 expect "start with no wiki for the repository uses the shared one" "No wiki covers brand-new yet" "$W" start brand-new
 git -C "$WIKIS_DIR" remote set-url origin "$T/nowhere.git"
 out="$("$W" start web 2>&1)" && ok "a failed pull doesn't fail start" || bad "a failed pull doesn't fail start" "$out"
@@ -6101,6 +6210,13 @@ else
   skipped "an Antigravity plugin file that can't be read (root can read anything)"
 fi
 check "its rule names the wikis and the start hook" grep -q "SessionStart hook runs" "$HOME/.gemini/config/plugins/llm-wiki/rules/AGENTS.md"
+AR="$HOME/.gemini/config/plugins/llm-wiki/rules/AGENTS.md"
+check "and says to run start again after a compaction when its output is gone, hook or no hook" grep -q "After the conversation is compacted or summarized, if that output is no longer in front of you, run \`.*wiki.sh start\` again yourself, hook or no hook." "$AR"
+cp "$AR" "$T/agy-rule.now"; old_wiki_line < "$T/agy-rule.now" > "$AR"
+expect "a rule from before that is out of date" "antigravity         plugin old" fresh "$W" setup --list
+printf '{}' | fresh "$W" __agy-start >/dev/null
+check "and the next session's hook brings it up to date" cmp -s "$T/agy-rule.now" "$AR"
+rm -f "$T/agy-rule.now"
 check "its hooks.json is Antigravity's flat SessionStart format" python3 -c "import json,sys; h=json.load(open(sys.argv[1]))['llm-wiki']['SessionStart'][0]; assert h['type']=='command' and h['command'].endswith(' __agy-start')" "$HOME/.gemini/config/plugins/llm-wiki/hooks.json"
 check "its plugin.json has only fields Antigravity reads" python3 -c "import json,sys; assert set(json.load(open(sys.argv[1]))) <= {'name','description','logo','suggestedPrompts','displayName','version','disabled'}" "$HOME/.gemini/config/plugins/llm-wiki/plugin.json"
 check "it links the llm-wiki skill" test -f "$HOME/.gemini/config/plugins/llm-wiki/skills/llm-wiki/SKILL.md"
@@ -6388,6 +6504,12 @@ check "its hooks run __codex-start at SessionStart and PostCompact" python3 -c "
 check "for a path with nothing sh reads inside double quotes, each is in double quotes, as before, so Codex isn't asked to trust them again" python3 -c "import json,sys; h=json.load(open(sys.argv[1]))['hooks']['hooks']; assert [h[e][0]['hooks'][0]['command'] for e in ('SessionStart','PostCompact','UserPromptSubmit')] == ['\"%s\" __codex-start' % sys.argv[2]] * 2 + ['\"%s\" __codex-prompt' % sys.argv[2]]" "$HOME/.codex/llm-wiki/plugins/llm-wiki/.codex-plugin/plugin.json" "$W"
 check "and one at UserPromptSubmit that runs __codex-prompt, for the search of a message" python3 -c "import json,sys; h=json.load(open(sys.argv[1]))['hooks']['hooks']['UserPromptSubmit'][0]['hooks'][0]; assert h['command'].endswith(' __codex-prompt') and h['timeout'] == 10" "$HOME/.codex/llm-wiki/plugins/llm-wiki/.codex-plugin/plugin.json"
 check "the old line is replaced in place, and the rest of AGENTS.md stays" python3 -c "import sys; t=open(sys.argv[1]).read(); assert t.startswith('# Mine\n\nKeep this.\n\nMy knowledge wikis live in') and 'plugin' in t.split('\n')[4] and t.endswith('\n\nAnd this.\n') and 'old line' not in t" "$HOME/.codex/AGENTS.md"
+check "the rule says to run start again after a compaction when its output is gone, hook or no hook" grep -q "After the conversation is compacted or summarized, if that output is no longer in front of you, run \`.*wiki.sh start\` again yourself, hook or no hook." "$HOME/.codex/AGENTS.md"
+cp "$HOME/.codex/AGENTS.md" "$T/codex-rule.now"; old_wiki_line < "$T/codex-rule.now" > "$HOME/.codex/AGENTS.md"
+expect "a rule from before that is out of date" "codex               plugin old" "$W" setup --list
+printf 'y\n' | PATH="$T/bin:$PATH" tty_run "$W" setup codex >/dev/null 2>&1
+check "and setup codex puts the new one in its place" cmp -s "$T/codex-rule.now" "$HOME/.codex/AGENTS.md"
+rm -f "$T/codex-rule.now"
 check "it links the llm-wiki skill" test -f "$HOME/.codex/skills/llm-wiki/SKILL.md"
 check "and the slash commands as skills" test -f "$HOME/.codex/skills/wiki-compile/SKILL.md"
 rm "$HOME/.codex/skills/bump-proto"; "$W" upgrade --all >/dev/null 2>&1
@@ -19079,6 +19201,7 @@ out="$(unw uninstall --dry-run 2>&1)"; code=$?
 case "$out" in *"KEPT  What is left as it is"*"Your wikis in "*"untouched."*"This copy of llm-wiki, in "*"The line that puts ~/.local/bin on your PATH"*"A token in your keychain"*) ok "and what it leaves, with the wikis first" ;; *) bad "and what it leaves, with the wikis first" "$out" ;; esac
 [ "$(cd "$UNH" && find . | sort)" = "$tree_before" ] && ok "--dry-run changes nothing" || bad "--dry-run changes nothing"
 check "--dry-run works from an agent's shell" env CLAUDECODE=1 "$W" uninstall --dry-run
+check "and leaves no file of when a Claude Code session last ran, in the folder it would move" test ! -e "$UNH/.local/state/llm-wiki/last-run"
 # Who may run it.
 out="$(printf 'y\n' | env CLAUDECODE=1 "$TTYRUN" "$W" uninstall 2>&1)"; code=$?
 [ "$code" = 1 ] && case "$out" in *"uninstall is a person's decision, so it isn't taken from an agent's shell. Do: run it yourself in a terminal: wiki uninstall."*) true ;; *) false ;; esac && ok "from an agent's shell it is refused, with what to do" || bad "from an agent's shell it is refused, with what to do" "exit $code: $out"
@@ -19205,6 +19328,11 @@ mkdir -p "$UNH/llm-wiki"; printf 'my notes\n' > "$UNH/llm-wiki/notes.txt"
 out="$(printf 'y\n' | XDG_DATA_HOME="$UNH" unwt uninstall 2>&1)"
 case "$out" in *"~/llm-wiki: left where it is, because nothing in it is something llm-wiki keeps there."*) ok "a folder with that name and nothing of llm-wiki's in it is left, and it says why" ;; *) bad "a folder with that name and nothing of llm-wiki's in it is left, and it says why" "$out" ;; esac
 check "and it is untouched" bash -c "[ \"\$(cat '$UNH/llm-wiki/notes.txt')\" = 'my notes' ]"
+# A state folder that holds only the files of when the hooks last ran is llm-wiki's.
+unmake
+rm -rf "$UNH/.local/state/llm-wiki/notices"; mkdir -p "$UNH/.local/state/llm-wiki/last-run"; : > "$UNH/.local/state/llm-wiki/last-run/pre-tool-use"
+out="$(unw uninstall --dry-run 2>&1)"
+case "$out" in *"~/.local/state/llm-wiki, moved to"*) ok "a state folder holding only last-run is moved with the rest" ;; *) bad "a state folder holding only last-run is moved with the rest" "$out" ;; esac
 # Something that can't be undone is said, the rest goes on, and it ends as unfinished.
 unmake
 mkdir -p "$UN/ro"; chmod 500 "$UN/ro"
@@ -25057,6 +25185,104 @@ done
 : > "$HLOG"
 out="$(printf '{"source":"startup","session_id":"hk8"}' | env -u HOME -u WIKIS_DIR XDG_STATE_HOME="$HK/home/.local/state" CLAUDE_PLUGIN_ROOT="$REPO" CLAUDE_PROJECT_DIR="$HK/repo" bash "$REPO/hooks/session-start.sh" 2>&1)"; code=$?
 [ "$code:$out" = "0:" ] && ok "with no HOME, the session hook exits 0 and says nothing" || bad "with no HOME, the session hook exits 0 and says nothing" "exit $code: $out"
+# Some apps run no plugin hooks, and a session there got nothing from them without a word. Each
+# of the three hooks keeps an empty file whose time is its last run, and a wiki command run from a
+# Claude Code session keeps one too; wiki status says so when the hooks stopped and sessions went on.
+LRD="$HK/home/.local/state/llm-wiki/last-run"
+# lr_ago <path> <seconds>: set its time that long ago. The suite's TZ is UTC, as touch -t reads it.
+lr_ago() { touch -t "$(date -u -d "@$(( $(date -u +%s) - $2 ))" +%Y%m%d%H%M.%S 2>/dev/null || date -u -r "$(( $(date -u +%s) - $2 ))" +%Y%m%d%H%M.%S)" "$1"; }
+check "the session hook, the hook at a message and the tool-call hook each leave a last-run file, holding nothing" bash -c "for f in session-start user-prompt pre-tool-use; do [ -f '$LRD/'\$f ] && [ ! -s '$LRD/'\$f ] && [ ! -L '$LRD/'\$f ] || exit 1; done"
+lr_ago "$LRD/pre-tool-use" 200000; : > "$HK/lr-ref"; lr_ago "$HK/lr-ref" 100000
+printf '{"tool_name":"Glob","session_id":"hk1"}' | hw sh "$REPO/hooks/pre-tool-use.sh" >/dev/null
+check "a tool call the hook passes over at once still renews its file" test "$LRD/pre-tool-use" -nt "$HK/lr-ref"
+for f in session-start user-prompt pre-tool-use; do lr_ago "$LRD/$f" 200000; done
+printf '{"source":"startup","session_id":"hkb"}' | hw LLM_WIKI_BACKGROUND=1 CLAUDE_PLUGIN_ROOT="$REPO" CLAUDE_PROJECT_DIR="$HK/repo" bash "$REPO/hooks/session-start.sh" >/dev/null
+printf '{"prompt":"hello","session_id":"hkb","cwd":"%s"}' "$HK/repo" | hw LLM_WIKI_BACKGROUND=1 CLAUDE_PLUGIN_ROOT="$REPO" sh "$REPO/hooks/user-prompt.sh" >/dev/null
+printf '{"tool_name":"Bash","session_id":"hkb"}' | hw LLM_WIKI_BACKGROUND=1 sh "$REPO/hooks/pre-tool-use.sh" >/dev/null
+check "a background compile's hooks renew none: they run headless, and would hide an app that runs none" bash -c "for f in session-start user-prompt pre-tool-use; do [ ! '$LRD/'\$f -nt '$HK/lr-ref' ] || exit 1; done"
+printf '{"tool_name":"Bash","session_id":"hkx"}' | hw XDG_STATE_HOME="$HK/xdg" sh "$REPO/hooks/pre-tool-use.sh" >/dev/null
+check "the file goes in XDG_STATE_HOME when it is set" test -f "$HK/xdg/llm-wiki/last-run/pre-tool-use"
+mv "$LRD/user-prompt" "$HK/lr-keep"; ln -s "$HK/lr-target" "$LRD/user-prompt"
+printf '{"prompt":"hello","session_id":"hk1","cwd":"%s"}' "$HK/repo" | hw CLAUDE_PLUGIN_ROOT="$REPO" sh "$REPO/hooks/user-prompt.sh" >/dev/null; code=$?
+[ "$code" = 0 ] && [ ! -e "$HK/lr-target" ] && ok "a link in the file's place isn't written through, and the hook still exits 0" || bad "a link in the file's place isn't written through, and the hook still exits 0" "exit $code"
+rm -f "$LRD/user-prompt"; mv "$HK/lr-keep" "$LRD/user-prompt"
+rm -f "$LRD/claude-session"
+hw LLM_WIKI_HOOK_RUN=1 CLAUDECODE=1 "$W" list >/dev/null 2>&1
+hw "$W" list >/dev/null 2>&1
+check "a wiki command a hook runs, or run outside Claude Code, leaves no claude-session file" test ! -e "$LRD/claude-session"
+hw CLAUDECODE=1 "$W" list >/dev/null 2>&1
+check "one run from a Claude Code session's shell leaves it, holding nothing" bash -c "[ -f '$LRD/claude-session' ] && [ ! -s '$LRD/claude-session' ]"
+# The hooks last ran three days ago, and a Claude Code session ran a wiki command since.
+for f in session-start user-prompt pre-tool-use; do lr_ago "$LRD/$f" 259300; done
+QUIET="hooks: the llm-wiki plugin's hooks last ran 3 day(s) ago, on $(date -u -d '3 days ago' +%Y-%m-%d 2>/dev/null || date -u -v-3d +%Y-%m-%d), and Claude Code sessions here since then got nothing from them. Some apps don't run plugin hooks."
+lacks "with no llm-wiki plugin installed for Claude Code, status says nothing of it" "plugin's hooks last ran" hw "$W" status
+mkdir -p "$HK/home/.claude/plugins"
+printf '{"version":2,"plugins":{"llm-wiki@llm-wiki":[{"scope":"user","installPath":"%s","version":"1.0.0"}]}}\n' "$HK/root" > "$HK/home/.claude/plugins/installed_plugins.json"
+rm -f "$HK/home/.claude/CLAUDE.md"
+expect "with it installed, status says when the hooks last ran, that sessions since got nothing, and to add the wiki line" "$QUIET There is no wiki line in ~/.claude/CLAUDE.md to have a session run start itself. Run: " hw "$W" status
+hw "$W" claude >/dev/null 2>&1
+expect "with the line there, it says to check that sessions run start" "$QUIET Do: check that each session runs " hw "$W" status
+printf 'My knowledge wikis live in ~/old.\n' > "$HK/home/.claude/CLAUDE.md"
+expect "with an older line, it says to bring it up to date" "is out of date. Run: " hw "$W" status
+hw "$W" claude >/dev/null 2>&1
+: > "$LRD/user-prompt"
+lacks "a hook that ran since says nothing" "plugin's hooks last ran" hw "$W" status
+lr_ago "$LRD/user-prompt" 259300; lr_ago "$LRD/claude-session" 400000
+lacks "no Claude Code session since the hooks last ran says nothing" "plugin's hooks last ran" hw "$W" status
+for f in session-start user-prompt pre-tool-use; do lr_ago "$LRD/$f" 900000; done; lr_ago "$LRD/claude-session" 700000
+lacks "nor one more than a week ago" "plugin's hooks last ran" hw "$W" status
+# The day is the stamp's own, in UTC, not today less the whole days: a stamp ten minutes before
+# yesterday began is a day and some hours old, and from the day before yesterday.
+now="$(date -u +%s)"; lr_age=$((86400 + now % 86400 + 600))
+for f in session-start user-prompt pre-tool-use; do lr_ago "$LRD/$f" "$lr_age"; done; : > "$LRD/claude-session"
+lr_day="$(date -u -d "@$((now - lr_age))" +%Y-%m-%d 2>/dev/null || date -u -r "$((now - lr_age))" +%Y-%m-%d)"
+expect "the day it says the hooks last ran on is the day of their file, in UTC" "hooks: the llm-wiki plugin's hooks last ran $((lr_age / 86400)) day(s) ago, on $lr_day, and" hw "$W" status
+# A time ahead of the clock, as after the clock was set back, is now: a hook that just ran.
+lr_ago "$LRD/session-start" -3600
+lacks "a hook whose file's time is ahead of the clock counts as having just run" "plugin's hooks last ran" hw "$W" status
+for f in session-start user-prompt pre-tool-use; do lr_ago "$LRD/$f" 259300; done; lr_ago "$LRD/claude-session" -3600
+expect "and a session whose file's time is ahead of the clock as one now" "plugin's hooks last ran 3 day(s) ago" hw "$W" status
+: > "$LRD/claude-session"
+# Only in an absolute folder that is no link: a relative XDG_STATE_HOME would put the files in
+# whatever folder the command runs in, and a link would lead them elsewhere.
+mkdir -p "$HK/relcwd"
+(cd "$HK/relcwd" && printf '{"tool_name":"Bash","session_id":"hkr"}' | hw XDG_STATE_HOME=st sh "$REPO/hooks/pre-tool-use.sh" >/dev/null 2>&1)
+(cd "$HK/relcwd" && printf '{"prompt":"hello","session_id":"hkr","cwd":"%s"}' "$HK/repo" | hw XDG_STATE_HOME=st CLAUDE_PLUGIN_ROOT="$REPO" sh "$REPO/hooks/user-prompt.sh" >/dev/null 2>&1)
+(cd "$HK/relcwd" && printf '{"source":"startup","session_id":"hkr"}' | hw XDG_STATE_HOME=st CLAUDE_PLUGIN_ROOT="$REPO" CLAUDE_PROJECT_DIR="$HK/repo" bash "$REPO/hooks/session-start.sh" >/dev/null 2>&1)
+(cd "$HK/relcwd" && hw XDG_STATE_HOME=st CLAUDECODE=1 "$W" list >/dev/null 2>&1)
+check "with a relative XDG_STATE_HOME, no hook and no wiki command writes these files in the folder it runs in" test ! -e "$HK/relcwd/st/llm-wiki/last-run"
+mv "$LRD" "$HK/lr-real"; mkdir -p "$HK/lr-elsewhere"; ln -s "$HK/lr-elsewhere" "$LRD"
+printf '{"tool_name":"Bash","session_id":"hkl"}' | hw sh "$REPO/hooks/pre-tool-use.sh" >/dev/null 2>&1
+printf '{"prompt":"hello","session_id":"hkl","cwd":"%s"}' "$HK/repo" | hw CLAUDE_PLUGIN_ROOT="$REPO" sh "$REPO/hooks/user-prompt.sh" >/dev/null 2>&1
+printf '{"source":"startup","session_id":"hkl"}' | hw CLAUDE_PLUGIN_ROOT="$REPO" CLAUDE_PROJECT_DIR="$HK/repo" bash "$REPO/hooks/session-start.sh" >/dev/null 2>&1
+hw CLAUDECODE=1 "$W" list >/dev/null 2>&1
+check "when last-run is a link, nothing is written through it" test -z "$(ls -A "$HK/lr-elsewhere")"
+rm -f "$LRD"; mv "$HK/lr-real" "$LRD"
+mv "$LRD" "$HK/lr-dir"; mkdir -p "$LRD"; : > "$LRD/claude-session"
+lacks "nor hooks that never ran here, before a session's first wiki command is known" "plugin hook" hw "$W" status
+# In an app that runs no plugin hooks, none ever leaves a file. The first wiki command a Claude
+# Code session runs leaves claude-session-first, once, and the days since then stand in for the
+# hooks' last run: the line says only what is known.
+hw CLAUDECODE=1 "$W" list >/dev/null 2>&1
+check "a Claude Code session's first wiki command also leaves claude-session-first, holding nothing" bash -c "[ -f '$LRD/claude-session-first' ] && [ ! -s '$LRD/claude-session-first' ] && [ ! -L '$LRD/claude-session-first' ]"
+lr_ago "$LRD/claude-session-first" 259300; : > "$HK/lr-ref"; lr_ago "$HK/lr-ref" 200000
+hw CLAUDECODE=1 "$W" list >/dev/null 2>&1
+check "and later ones leave its time as it was" test ! "$LRD/claude-session-first" -nt "$HK/lr-ref"
+SINCE="hooks: no llm-wiki plugin hook has run in the 3 day(s) since $(date -u -d '3 days ago' +%Y-%m-%d 2>/dev/null || date -u -v-3d +%Y-%m-%d), while Claude Code sessions here ran wiki commands. Some apps don't run plugin hooks."
+expect "with no hook ever run, sessions for three days and one now, status says no hook has run since the first" "$SINCE Do: check that each session runs " hw "$W" status
+lacks "and doesn't say when the hooks last ran, which nothing knows" "plugin's hooks last ran" hw "$W" status
+mv "$HK/home/.claude/plugins/installed_plugins.json" "$HK/lr-plugins"
+lacks "nothing without the plugin installed for Claude Code" "plugin hook" hw "$W" status
+mv "$HK/lr-plugins" "$HK/home/.claude/plugins/installed_plugins.json"
+lr_ago "$LRD/claude-session-first" 80000
+lacks "nothing when the first was less than a day ago" "plugin hook" hw "$W" status
+lr_ago "$LRD/claude-session-first" 259300; : > "$LRD/session-start"; lr_ago "$LRD/session-start" 172900
+expect "once a hook has run, the line says when it last did" "hooks: the llm-wiki plugin's hooks last ran 2 day(s) ago" hw "$W" status
+rm -f "$LRD/session-start" "$LRD/claude-session-first"; ln -s "$HK/lr-first-target" "$LRD/claude-session-first"
+hw CLAUDECODE=1 "$W" list >/dev/null 2>&1; code=$?
+[ "$code" = 0 ] && [ ! -e "$HK/lr-first-target" ] && ok "a link in claude-session-first's place isn't written through, and the command still works" || bad "a link in claude-session-first's place isn't written through, and the command still works" "exit $code"
+rm -rf "$LRD"; mv "$HK/lr-dir" "$LRD"
+for f in session-start user-prompt pre-tool-use; do lr_ago "$LRD/$f" 259300; done; : > "$LRD/claude-session"
 # 12. The compiled helper and the Bash print the same status, the hooks line included.
 date -u +%Y-%m-%dT%H:%M:%SZ | sed 's/$/	session-start	3	wiki.sh __reminders: made to fail/' > "$HLOG"
 date -u +%Y-%m-%dT%H:%M:%SZ | sed 's/$/	user-prompt	4	wiki.sh __prompt-hook: made to fail/' >> "$HLOG"
@@ -25065,6 +25291,7 @@ if [ -x "$T/bin/llm-wiki" ]; then
   a="$(hw "$W" status 2>&1)"
   b="$(env -u WIKIS_DIR HOME="$HK/home" LLM_WIKI_GO="$T/bin/llm-wiki" "$W" status 2>&1)"
   [ "$a" = "$b" ] && case "$a" in *"- hooks: "*" the last in user-prompt: wiki.sh __prompt-hook: made to fail. Run: "*) true ;; *) false ;; esac && ok "status, helper and Bash: the same, with the hooks line" || bad "status, helper and Bash: the same, with the hooks line" "$(printf 'Bash: %s\nhelper: %s' "$a" "$b")"
+  [ "$a" = "$b" ] && case "$a" in *"- hooks: the llm-wiki plugin's hooks last ran 3 day(s) ago"*) true ;; *) false ;; esac && ok "and with the line for hooks that stopped running" || bad "and with the line for hooks that stopped running" "$(printf 'Bash: %s\nhelper: %s' "$a" "$b")"
 else
   skipped "status from the helper beside the Bash (go isn't installed)"
 fi

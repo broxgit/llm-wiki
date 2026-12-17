@@ -17,9 +17,20 @@
 
 # A background compile's own session gets its instructions in its prompt.
 [ -z "${LLM_WIKI_BACKGROUND:-}" ] || exit 0
-command -v python3 >/dev/null 2>&1 || exit 0
 # With no home and no state folder named, there are no reminders to read.
 [ -n "${XDG_STATE_HOME:-}" ] || [ -n "${HOME:-}" ] || exit 0
+# That this hook ran, for wiki status: an empty file whose time is the last run, written by the
+# shell itself, with no process started. Not through a link, and not into a pipe, which would
+# block. Only in an absolute folder that is no link. See hooks/session-start.sh.
+ran="${XDG_STATE_HOME:-${HOME:-}/.local/state}/llm-wiki/last-run"
+case "$ran" in
+  /*)
+    if [ ! -L "$ran" ] && { [ -d "$ran" ] || mkdir -p "$ran" 2>/dev/null; }; then
+      if [ ! -L "$ran/pre-tool-use" ] && { [ -f "$ran/pre-tool-use" ] || [ ! -e "$ran/pre-tool-use" ]; }; then true 2>/dev/null > "$ran/pre-tool-use"; fi
+    fi
+    ;;
+esac
+command -v python3 >/dev/null 2>&1 || exit 0
 dir="${XDG_STATE_HOME:-${HOME:-}/.local/state}/llm-wiki/reminders"
 input="$(cat 2>/dev/null)" || input=""
 # The call's tool and session, a line each: the first "tool_name" and "session_id" keys, with
