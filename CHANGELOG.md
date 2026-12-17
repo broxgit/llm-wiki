@@ -4,6 +4,16 @@ What changed in each handbook version, written for the person upgrading. `./wiki
 
 Format: one `## vN (date)` section per version. Lines starting `- ` say what changed. Lines starting `- Do:` say what to do about it. Newest first. Bumping the handbook version means adding a section here.
 
+## v49 (2026-12-17)
+
+Delegation survives a compaction, and the kinds of work the user's table lists are handed off whatever their size.
+
+- `AGENTS.md` says to read a rules file again after a compaction when the work still calls for it. It used to say at most once per session, so a session that was compacted kept working without rules it had read and lost.
+- `rules/delegation.md`: a kind of work the user's table lists goes to that row's model by default, whatever its size, as the mode says. The "big" test now decides only work the table doesn't list. The work must still be self-contained and checkable, and you still check it and log it.
+- `rules/delegation.md` says to read `delegation.md` again after a compaction, before the next piece of work of a kind it lists, and that a `started` row from before yesterday counts as unrecorded. `wiki start` now prints the mode, the kinds the table lists and the Auto list.
+- Do: run `wiki upgrade --all`.
+- Do: run `wiki setup`, and say yes when it offers the new wiki line for `~/.claude/CLAUDE.md` and the other agents' instruction files. The new line says to run `wiki start` again after a compaction, hook or no hook.
+
 ## v48 (2026-12-14)
 
 With background compile on, session start says when a wiki is due for lint, and a renew of the compile lock from another folder needs the token.

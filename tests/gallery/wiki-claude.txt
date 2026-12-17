@@ -3,11 +3,14 @@
 [100m[97m  one at ~/wikis/global. Wherever their handbooks say `wiki.sh`, run            [0m
 [100m[97m  `~/llm-wiki/wiki.sh`. At session start, run `~/llm-wiki/wiki.sh start` in     [0m
 [100m[97m  the repository you are working in. It names the wiki that covers it, pulls,   [0m
-[100m[97m  and prints what to read first. Read that wiki's AGENTS.md and follow it. If   [0m
-[100m[97m  no wiki covers the repository, read ~/wikis/global/AGENTS.md and follow       [0m
-[100m[97m  that, and create the repository's wiki with `~/llm-wiki/wiki.sh new           [0m
-[100m[97m  <repository-name>` the first time you have something to file there. Outside   [0m
-[100m[97m  any repository, use the shared wiki. If your tool can hand work to            [0m
-[100m[97m  sub-agents on cheaper models, do it for large, self-contained work as         [0m
-[100m[97m  ~/wikis/delegation.md says, following ~/wikis/global/rules/delegation.md.     [0m
+[100m[97m  and prints what to read first. After the conversation is compacted or         [0m
+[100m[97m  summarized, run it again if its output is no longer in front of you, hook or  [0m
+[100m[97m  no hook. Read that wiki's AGENTS.md and follow it. If no wiki covers the      [0m
+[100m[97m  repository, read ~/wikis/global/AGENTS.md and follow that, and create the     [0m
+[100m[97m  repository's wiki with `~/llm-wiki/wiki.sh new <repository-name>` the first   [0m
+[100m[97m  time you have something to file there. Outside any repository, use the        [0m
+[100m[97m  shared wiki. If your tool can hand work to sub-agents on cheaper models, do   [0m
+[100m[97m  it as ~/wikis/delegation.md says, for the kinds of work it lists and for      [0m
+[100m[97m  other large, self-contained work, following                                   [0m
+[100m[97m  ~/wikis/global/rules/delegation.md.                                           [0m
 [100m[97m                                                                                [0m

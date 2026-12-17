@@ -151,7 +151,7 @@ There are five modules: the `wiki.sh` command, the Go helper that shadows part o
 
 ### The handbook
 
-`template/AGENTS.md` (version 48) is the core every session loads. It names when to query, capture, compile and lint, and points to `template/rules/` for the rest. Each rules file is read only when the work calls for it: `compile`, `conflicts`, `lint`, `peers`, `sync`, `journal`, `patterns`, `open`, `delegation`, `workflows`, `extensions`, `dependencies`, `feedback`.
+`template/AGENTS.md` (version 49) is the core every session loads. It names when to query, capture, compile and lint, and points to `template/rules/` for the rest. Each rules file is read only when the work calls for it: `compile`, `conflicts`, `lint`, `peers`, `sync`, `journal`, `patterns`, `open`, `delegation`, `workflows`, `extensions`, `dependencies`, `feedback`.
 
 ### Extensions
 
@@ -249,7 +249,7 @@ Every write to `.compile-lock` itself happens under a guard folder, `.compile-lo
 | Folder | Holds |
 | --- | --- |
 | `~/.config/llm-wiki/` | Settings: `collections`, `setup` (which setup steps were answered), `compile`, `helper`, `feedback`, `tips`, `palette`, `theme`, `extensions-on`, `extensions-tick`, shell completion, and each extension's settings such as `atlassian` and `jira`. |
-| `~/.local/state/llm-wiki/` | State that is never synced: `hooks.log`, `reminders/` (per session), `recall/`, `compile/` (run logs and `runs.csv`), `history/` (snapshots for wikis with no git), `notices/` and `offers/` (lines waiting for a session), `feedback/`, `extensions/`, `news-seen`, `schedule.log`. |
+| `~/.local/state/llm-wiki/` | State that is never synced: `hooks.log`, `last-run/` (an empty file per Claude Code hook, and `claude-session` for a wiki command run from a Claude Code session, whose times say when each last ran, and `claude-session-first`, made by the first such command and never touched again), `reminders/` (per session), `recall/`, `compile/` (run logs and `runs.csv`), `history/` (snapshots for wikis with no git), `notices/` and `offers/` (lines waiting for a session), `feedback/`, `extensions/`, `news-seen`, `schedule.log`. |
 | `~/.local/share/llm-wiki/` | `helper/` (downloaded helper binaries, each with a `.verified` note of what was checked) and `extensions/` (the user's own extensions). |
 | `~/.claude/plugins/data/<plugin>/bin/wiki` | A stable `wiki` command for plugin users. It survives plugin updates, which replace the plugin's own folder. |
 | Other tools' own files | What `wiki setup` puts there: the wiki line in `~/.claude/CLAUDE.md`, allow rules in `~/.claude/settings.json`, links to team skills in `~/.claude/skills`, a plugin under `~/.codex/llm-wiki` and under `~/.gemini/config/plugins/llm-wiki`, a hook in `~/.cursor/hooks.json`, the MCP entry in the Claude app's `claude_desktop_config.json`, the `wiki` link and a completion line in the shell profile, a `pre-commit` hook in the collection's `.git/hooks`, and the tick's LaunchAgent, timer or crontab line. `wiki uninstall` undoes these and says what it leaves. Wikis are kept. |
@@ -456,6 +456,7 @@ Function names are given instead of line numbers, because `wiki.sh` moves every 
 | What a user's message recalls | `cmd_prompt_hook` and `prompt_recall` in `wiki.sh`, `hooks/user-prompt.sh` | |
 | Reminders, lookup logging, handoff logging | `hooks/reminders.py`, `session_reminders` in `wiki.sh` | |
 | A hook that failed without a word | `hooks/hook-note.sh`, and `hooks.log` in the state folder | Every hook exits 0, so a session never breaks. A failure is one line in `hooks.log`, which keeps its last 200, and `wiki status` counts the week's. `hooks/reminders.py` writes the same line: change them together. |
+| Hooks that stopped running | `last-run/` in the state folder, written by the three hooks and `claude_session_seen`; `hooks_quiet` in `wiki.sh` | Some apps run no plugin hooks. `wiki status` says so when the hooks haven't run for a day and a Claude Code session has run a wiki command since, or, where no hook has ever run, for a day since the first such command. |
 | Which wiki covers a repository | `which_wiki` in `wiki.sh`, `internal/routing` | |
 | Saving a note | `cmd_capture` and `capture_note` in `wiki.sh`, `internal/capture` | |
 | The compile lock | `cmd_lock` and `lock_write` in `wiki.sh` | |

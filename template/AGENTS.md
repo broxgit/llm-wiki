@@ -1,12 +1,12 @@
 # AGENTS.md
 
-Handbook version 48.
+Handbook version 49.
 
 This folder is a knowledge base maintained by an LLM agent. Any agent working here follows this file. It needs no vendor features. Plain markdown, plain files.
 
 The idea: compile knowledge once into small linked pages, then answer from the pages. Reading a compiled page is cheap. Re-reading raw sources on every question is not.
 
-This file holds what every session needs. The rest is in `rules/`. Read a rules file only when the work calls for it, and at most once per session.
+This file holds what every session needs. The rest is in `rules/`. Read a rules file only when the work calls for it: once per session, and again after a compaction if the work still calls for it.
 
 | Before you | Read |
 |---|---|
@@ -82,7 +82,7 @@ Capture at stopping points, not as you go. A stopping point is where a piece of 
 
 **Conventions.** Before you call code done, check it against the conventions pages that apply: this wiki's, the shared wiki's `wiki/conventions.md`, and those of the internal libraries the change calls.
 
-**Delegate.** When a large, self-contained task comes up whose result you can check, and your tool can run a sub-agent on a cheaper model, follow the user's `delegation.md` in the folder above this wiki: suggest the handoff, or make it, as its mode says.
+**Delegate.** When work of a kind the user's `delegation.md` lists comes up, or a large, self-contained task whose result you can check, and your tool can run a sub-agent on a cheaper model, follow that file, in the folder above this wiki: suggest the handoff, or make it, as its mode says.
 
 **Journal.** If the folder above this wiki has a `journal/config` with `enabled=yes`, the user keeps a work journal. Read `rules/journal.md` at your first stopping point, or when the user asks what they did, such as for a standup.
 

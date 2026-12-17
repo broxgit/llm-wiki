@@ -13,6 +13,17 @@
 
 # A background compile's own session gets its instructions in its prompt.
 [ -z "${LLM_WIKI_BACKGROUND:-}" ] || exit 0
+# That this hook ran, for wiki status, as hooks/pre-tool-use.sh records it.
+if [ -n "${XDG_STATE_HOME:-}" ] || [ -n "${HOME:-}" ]; then
+  ran="${XDG_STATE_HOME:-${HOME:-}/.local/state}/llm-wiki/last-run"
+  case "$ran" in
+    /*)
+      if [ ! -L "$ran" ] && { [ -d "$ran" ] || mkdir -p "$ran" 2>/dev/null; }; then
+        if [ ! -L "$ran/user-prompt" ] && { [ -f "$ran/user-prompt" ] || [ ! -e "$ran/user-prompt" ]; }; then true 2>/dev/null > "$ran/user-prompt"; fi
+      fi
+      ;;
+  esac
+fi
 # No program the environment names is run from a hook: see hooks/session-start.sh.
 unset LLM_WIKI_GO LLM_WIKI_EXTENSIONS_DIR LLM_WIKI_HELPER_DIR
 LLM_WIKI_HOOK_RUN=1

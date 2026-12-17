@@ -117,10 +117,26 @@ emit() {
   exit 0
 }
 
-[ -x "$WIKI_SH" ] || exit 0
 # A background compile's own session gets its instructions in its prompt. Starting
 # another run from it would never end.
 [ -z "${LLM_WIKI_BACKGROUND:-}" ] || exit 0
+# That this hook ran: an empty file in the state folder, whose time is the last run. Each of the
+# plugin's three hooks keeps one, and wiki status reads them: an app that runs no plugin hooks
+# gives its sessions nothing from them, and nothing else on the machine shows it (hooks.log
+# records failures only). Written by the shell, with no process started, never through a link
+# or into a pipe, and holding nothing. Not for a background compile's run, above, whose hooks
+# run headless and would hide an app that runs none.
+# Only in an absolute folder that is no link: a relative XDG_STATE_HOME would put it in whatever
+# folder the hook runs in, and a link would lead the write elsewhere.
+hook_ran="${XDG_STATE_HOME:-$HOME/.local/state}/llm-wiki/last-run"
+case "$hook_ran" in
+  /*)
+    if [ ! -L "$hook_ran" ] && { [ -d "$hook_ran" ] || mkdir -p "$hook_ran" 2>/dev/null; }; then
+      if [ ! -L "$hook_ran/session-start" ] && { [ -f "$hook_ran/session-start" ] || [ ! -e "$hook_ran/session-start" ]; }; then true 2>/dev/null > "$hook_ran/session-start"; fi
+    fi
+    ;;
+esac
+[ -x "$WIKI_SH" ] || exit 0
 # The compiled helper for this version, fetched in the background if it isn't here: a
 # plugin updates without anyone running `wiki update`. wiki.sh decides and stays quiet.
 "$WIKI_SH" __helper-auto >/dev/null 2>"$E" || noted __helper-auto $?
@@ -455,6 +471,14 @@ if [ "$compacted" = 1 ]; then
   ctx="$ctx
 
 This session was just compacted. Before you answer anything, even the user's message, capture whatever in the summary the wiki doesn't hold yet, as the handbook's Capture section says. It can't wait for a stopping point: the summary is all that's left."
+  # One line on the user's delegation choices: read once at the session's start, they went with
+  # the compaction, and nothing brought them back. Nothing when there are none.
+  deleg="$("$WIKI_SH" __delegation-brief "$wiki" 2>"$E")" || noted __delegation-brief $?
+  if [ -n "$deleg" ]; then
+    ctx="$ctx
+
+$deleg"
+  fi
 fi
 # With background compile on, a headless run takes them, and this session leaves them. With
 # several wikis, each one's are said with its name. The hook has ten seconds, and each ask is a

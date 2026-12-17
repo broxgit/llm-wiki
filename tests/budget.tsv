@@ -21,16 +21,16 @@ mcp: INSTRUCTIONS	1559
 setup: the guide for Jira, on and not set up	2004
 setup: the whole guide	6033
 skill: the description	197
-start: a branch named for a ticket, no wiki	1022
-start: a clone with a wiki	765
-start: a clone with two notes waiting	871
-start: a ticket folder with pages that mention it	1342
-start: a ticket folder, the Jira extension set up	1441
-start: a ticket folder, two wikis, no pattern	1466
-template/AGENTS.md	16202
+start: a branch named for a ticket, no wiki	1627
+start: a clone with a wiki	1374
+start: a clone with two notes waiting	1480
+start: a ticket folder with pages that mention it	1947
+start: a ticket folder, the Jira extension set up	2046
+start: a ticket folder, two wikis, no pattern	2070
+template/AGENTS.md	16287
 template/rules/compile.md	13316
 template/rules/conflicts.md	1581
-template/rules/delegation.md	4985
+template/rules/delegation.md	5740
 template/rules/dependencies.md	3612
 template/rules/extensions.md	1996
 template/rules/feedback.md	2202
