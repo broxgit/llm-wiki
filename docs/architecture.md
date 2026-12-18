@@ -23,7 +23,7 @@ The mental model has three layers:
 | Obsidian plugin | `obsidian-plugin/` | JavaScript |
 | The guided tour | `tour/` | Markdown and sample code |
 
-llm-wiki has a release version, set in `.claude-plugin/plugin.json`. A release is a tag `v<version>`, which CI checks, tests and publishes before it moves the branch `stable` to it. Claude Code installs the plugin again only when that version changes, so a commit on `main` reaches people who follow `main` only when it changes the version, and people who follow `stable` only at a release.
+llm-wiki has a release version, set in `.claude-plugin/plugin.json`. A release is a tag `v<version>`, which CI checks, tests (or finds already tested on `main`) and publishes before it moves the branch `stable` to it. Claude Code installs the plugin again only when that version changes, so a commit on `main` reaches people who follow `main` only when it changes the version, and people who follow `stable` only at a release.
 
 ## Repository layout
 
@@ -394,9 +394,9 @@ Every job's token can only read, except `release`'s, which can write, and `chang
 
 | Job | Runs on | Does |
 | --- | --- | --- |
-| `check` | Linux | First, that the tag still names the commit the run was started for. Then `scripts/release.sh check --tag <tag>`, which refuses a shallow clone: the tag names the version in `plugin.json`, which is MAJOR.MINOR.PATCH, has no tag of its own yet and is above every release tag; the commit is on `main`'s own line, is the one that set the version, and no earlier commit of that line had the version (set, taken back, set again); `NEWS.md` has entries since the last release, which become the notes. The last release is the newest release tag below the version that `stable` holds, so a tag whose release failed isn't one. Then: the release isn't published yet, and `stable` can move to the tag without force. Validates the plugin as `ci.yml`'s lint does. Nothing else runs until it passes. |
-| `go`, `helper`, `smoke part 1..4` | Linux, and macOS for the suite | As in `ci.yml`, on the tag's commit: the whole suite on both systems, and the helper built and compared with `helper.lock`. |
-| `publish` | Linux | Once all of them passed, and with nothing checked out: that the tag, read from GitHub now and followed through an annotated tag to its commit, still names the commit that was tested; the helper release, if CI on `main` hasn't made it yet; the GitHub release `v<version>` with the notes, or, run again, a check of the one already published; and only then `stable`, matched as exactly `refs/heads/stable`, moved to the tag through the API with force off, so only forward. It can be re-run. |
+| `check` | Linux | First, that the tag still names the commit the run was started for. Then `scripts/release.sh check --tag <tag>`, which refuses a shallow clone: the tag names the version in `plugin.json`, which is MAJOR.MINOR.PATCH, has no tag of its own yet and is above every release tag; the commit is on `main`'s own line, is the one that set the version, and no earlier commit of that line had the version (set, taken back, set again); `NEWS.md` has entries since the last release, which become the notes. The last release is the newest release tag below the version that `stable` holds, so a tag whose release failed isn't one. Then: the release isn't published yet, and `stable` can move to the tag without force. Validates the plugin as `ci.yml`'s lint does. Last, `scripts/release.sh tested --commit <sha>`, which says whether CI already tested the commit: `ci.yml` passed on it as a push to `main` of this repository, with `lint`, `go`, `helper`, `release` and exactly the smoke parts its matrix names passed (skipped is not passed), and the helper release its `helper.lock` names is published. Anything it can't show, a `gh` that fails included, is no. Its token can read Actions runs for this. Nothing else runs until it passes. |
+| `go`, `helper`, `smoke part 1..4` | Linux, and macOS for the suite | Only when `check` couldn't show that CI tested the commit; skipped when it could, which, `main` being protected, is the usual case. As in `ci.yml`, on the tag's commit: the whole suite on both systems, and the helper built and compared with `helper.lock`. |
+| `publish` | Linux | Once `check` passed and the other three all passed, or CI had tested the commit and all three were skipped; a failure or cancellation anywhere, and it doesn't run. With nothing checked out: that the tag, read from GitHub now and followed through an annotated tag to its commit, still names the commit that was tested; the helper release, published from `helper`'s build if CI on `main` hasn't made it yet, or, when CI tested the commit, read again to be sure it is there; the GitHub release `v<version>` with the notes, or, run again, a check of the one already published; and only then `stable`, matched as exactly `refs/heads/stable`, moved to the tag through the API with force off, so only forward. It can be re-run. |
 
 ## Release and distribution
 
@@ -404,7 +404,7 @@ A release is a tag `v<version>` on the commit of `main` that set the version in 
 
 Claude Code follows the ref a marketplace was added at: `owner/repo` follows `main`, `owner/repo@stable` follows `stable`, and `owner/repo@v1.2.0` stays on that release. It installs the plugin again only when the version in the manifest changes, and keeps the files it cached for a version it has seen. So:
 
-- **Following `stable`**: a release reaches them when the workflow moves `stable`, after every test has passed on the tag. Moving `stable` back to an older release takes them back.
+- **Following `stable`**: a release reaches them when the workflow moves `stable`, after every test has passed on the tag's commit, in CI on `main` or in the release workflow. Moving `stable` back to an older release takes them back.
 - **Following `main`** (everyone who installed before stable existed): a change reaches them only when the version on `main` changes, at the merge that changes it, before the release workflow runs. Commits after it under the same version reach nobody until the next version. That is why `scripts/release.sh` only lets the commit that set a version be released as it.
 
 ### How a change reaches a user
@@ -472,6 +472,6 @@ Function names are given instead of line numbers, because `wiki.sh` moves every 
 | A to-do line in `wiki status` | `todo_add` in `wiki.sh` | Every item ends with its fix: `Run:`, `Ask an agent:` or `Do:`. |
 | The list of git variables that are cleared | Top of `wiki.sh`, `cmd/llm-wiki/main.go`, `mcp/server.py`, `hooks/session-start.sh`, `hooks/reminders.py`, `scripts/migrate-to-plugin.sh` | Six copies. A smoke test checks they agree. |
 | A smoke test | Its `if section "<name>"` block in `tests/smoke.sh`, and its line in the table at the top | A new part also goes in the CI matrix. |
-| What CI runs or skips | `.github/workflows/ci.yml`, `scripts/ci-changes.sh`, `scripts/ci-news-merge.sh` | |
+| What CI runs or skips | `.github/workflows/ci.yml`, `scripts/ci-changes.sh`, `scripts/ci-news-merge.sh` | A release reuses CI's run on `main`: `scripts/release.sh tested` names its jobs and reads its smoke matrix. A smoke test checks the names. |
 | Cutting a release | `scripts/release.sh`, `.github/workflows/release.yml`, the "Releases" section of `tests/smoke.sh` | The workflow's smoke matrix and pinned Claude Code are `ci.yml`'s: a smoke test checks they agree. |
 | The tour | `tour/guide.md`, `cmd_tour` in `wiki.sh` | It runs on the real handbook, so check it after a handbook change. |

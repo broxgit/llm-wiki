@@ -22596,8 +22596,196 @@ check "the check job goes on when the tag names the commit the run started for" 
 expect "and stops when the tag was moved after the run started" "the tag moved" bash -c "cd '$RLD' && GITHUB_SHA=\$(git rev-parse HEAD~1) TAG=v1.0.0 bash -e '$RL/step.sh'"
 check "it runs before the release check reads the tag" bash -c "a=\$(grep -n 'name: $RLS' '$RLY' | cut -d: -f1); b=\$(grep -n 'run: scripts/release.sh check --tag' '$RLY' | cut -d: -f1); [ -n \"\$a\" ] && [ \"\$a\" -lt \"\$b\" ]"
 check "CI's lint job checks the version, with the tags fetched" bash -c "sed -n '/^  lint:/,/^  go:/p' '$CIY' | grep -q 'run: scripts/release.sh lint\$' && sed -n '/^  lint:/,/^  go:/p' '$CIY' | grep -q 'fetch-depth: 0'"
-unset RL RLD RLB RLY RLA RLS RLTAB
-unset -f rlg rlnew rlset rlcommit rel relis rl_pasted rl_step rl_gh
+# tested: whether CI already tested a commit as a push to main, so the release needn't test it
+# again. A made-up repository with ci.yml and a helper.lock, and a fake gh that serves canned
+# JSON through the --jq filter, as gh does. The fake never runs another gh, and GH_HOST names a
+# host that can't exist, so no check can reach GitHub.
+RLT="$RL/tested"; mkdir -p "$RLT/bin"
+cat > "$RLT/bin/gh" <<'EOF'
+#!/usr/bin/env bash
+# A fake gh: answers runs, jobs and the helper release from $RLT/*.json, and logs every call.
+printf '%s\n' "$*" >> "$RLT/gh.log"
+[ ! -e "$RLT/fail" ] || { echo 'HTTP 502: Bad Gateway' >&2; exit 1; }
+f="" q=""
+case "$1 $2 $3" in
+  "api --paginate repos/o/r/actions/workflows/ci.yml/runs?"*) f=runs ;;
+  "api --paginate repos/o/r/actions/runs/42/jobs?filter=latest"*) f=jobs ;;
+  "release view helper-0123456789ab") f=release ;;
+esac
+[ -n "$f" ] && [ -e "$RLT/$f.json" ] || { echo 'HTTP 404: Not Found' >&2; exit 1; }
+while [ $# -gt 0 ]; do if [ "$1" = --jq ]; then q="$2"; break; fi; shift; done
+[ -n "$q" ] || exit 1
+jq -r "$q" "$RLT/$f.json"
+EOF
+chmod +x "$RLT/bin/gh"
+rlnew tested
+mkdir -p "$RLD/.github/workflows"
+cp "$CIY" "$RLD/.github/workflows/ci.yml"
+printf 'toolchain go1.0\nsource 0123456789ab\n' > "$RLD/helper.lock"
+rlset 1.0.0 "2026-07-01: One"
+rlcommit one
+RLC="$(rlg rev-parse HEAD)"
+# The jobs of a run of ci.yml that passed: its own, and a smoke part for each part and system
+# its matrix names. A line is name, conclusion and, if not 42, the run it belongs to.
+RLTPARTS="$(sed -n '/^  smoke:/,/^  [a-z]/p' "$CIY" | sed -n 's/^        part: \[\(.*\)\]$/\1/p' | tr -d ' ' | tr ',' ' ')"
+RLTOS="$(sed -n '/^  smoke:/,/^  [a-z]/p' "$CIY" | sed -n 's/^        os: \[\(.*\)\]$/\1/p' | tr -d ' ' | tr ',' ' ')"
+RLTJOBS="$(printf 'changes\tsuccess\nlint\tsuccess\ngo\tsuccess\nhelper\tsuccess\n'
+  for p in $RLTPARTS; do for s in $RLTOS; do printf 'smoke part %s (%s)\tsuccess\n' "$p" "$s"; done; done
+  printf 'release\tsuccess\nsmoke (ubuntu-latest)\tsuccess\nsmoke (macos-latest)\tsuccess\n')"
+# rlt_runs [<sed script>]: the runs answer, one run of ci.yml that passed, changed by the script.
+rlt_runs() { printf '{"total_count":1,"workflow_runs":[{"id":42,"head_sha":"%s","event":"push","head_branch":"main","status":"completed","conclusion":"success","path":".github/workflows/ci.yml","head_repository":{"full_name":"o/r"},"repository":{"full_name":"o/r"}}]}\n' "$RLC" | sed "${1:-}" > "$RLT/runs.json"; }
+# rlt_jobs [<lines>]: the jobs answer.
+rlt_jobs() { printf '%s\n' "${1:-$RLTJOBS}" | awk -F '\t' -v sha="$RLC" 'BEGIN { printf "{\"jobs\":[" } NF { printf "%s{\"name\":\"%s\",\"status\":\"completed\",\"conclusion\":\"%s\",\"run_id\":%s,\"head_sha\":\"%s\"}", (n++ ? "," : ""), $1, $2, ($3 == "" ? 42 : $3), sha } END { print "]}" }' > "$RLT/jobs.json"; }
+rlt_good() { rlt_runs; rlt_jobs; printf '{"tagName":"helper-0123456789ab","isDraft":false}\n' > "$RLT/release.json"; rm -f "$RLT/fail"; : > "$RLT/gh.log"; }
+# rlt <answer> <why> <name> [<commit>]: what tested says, through the fake gh. One line of why.
+rlt() {
+  local want="$1" why="$2" name="$3" got code
+  got="$(cd "$RLD" && env PATH="$RLT/bin:$PATH" RLT="$RLT" GH_REPO=o/r GH_HOST=github.invalid GH_TOKEN=none bash "$REPO/scripts/release.sh" tested --commit "${4:-$RLC}" 2>"$RL/err")"; code=$?
+  if [ "$code" = 0 ] && [ "$got" = "$want" ] && grep -qF -- "$why" "$RL/err" && [ "$(wc -l < "$RL/err" | tr -d ' ')" = 1 ]; then ok "$name"; else bad "$name" "exit $code, said ${got:-nothing}: $(cat "$RL/err")"; fi
+}
+if command -v jq >/dev/null 2>&1; then
+  rlt_good
+  rlt true "CI run 42 passed every job the release would run" "a commit CI's push to main passed, every job and smoke part, with its helper published, is tested"
+  check "it asked for ci.yml's successful push runs on main for the commit, then that run's latest jobs, then the helper release" bash -c "[ \"\$(cut -d ' ' -f 1-3 '$RLT/gh.log')\" = \"\$(printf 'api --paginate repos/o/r/actions/workflows/ci.yml/runs?head_sha=$RLC&event=push&branch=main&status=success&per_page=100\napi --paginate repos/o/r/actions/runs/42/jobs?filter=latest&per_page=100\nrelease view helper-0123456789ab')\" ]"
+  rlt_good; printf '{"total_count":0,"workflow_runs":[]}\n' > "$RLT/runs.json"
+  rlt false "GitHub has no run of ci.yml that passed on" "with no run of ci.yml, it isn't"
+  rlt_good; rlt_runs 's/"head_sha":"[0-9a-f]*"/"head_sha":"0000000000000000000000000000000000000000"/'
+  rlt false "no run of ci.yml that passed" "nor with a run for another commit"
+  rlt_good; rlt_runs 's/"event":"push"/"event":"pull_request"/'
+  rlt false "no run of ci.yml that passed" "nor a pull request's run"
+  rlt_good; rlt_runs 's/"event":"push"/"event":"workflow_dispatch"/'
+  rlt false "no run of ci.yml that passed" "nor a run started by hand"
+  rlt_good; rlt_runs 's/"head_branch":"main"/"head_branch":"topic"/'
+  rlt false "no run of ci.yml that passed" "nor a push to another branch"
+  rlt_good; rlt_runs 's/"conclusion":"success"/"conclusion":"failure"/'
+  rlt false "no run of ci.yml that passed" "nor a run that failed"
+  rlt_good; rlt_runs 's#"path":".github/workflows/ci.yml"#"path":".github/workflows/other.yml"#'
+  rlt false "no run of ci.yml that passed" "nor a run of another workflow"
+  rlt_good; rlt_runs 's#"head_repository":{"full_name":"o/r"}#"head_repository":{"full_name":"fork/r"}#'
+  rlt false "no run of ci.yml that passed" "nor a run of a fork's push"
+  rlt_good; rlt_runs 's/"head_repository":{"full_name":"o\/r"}/"head_repository":null/'
+  rlt false "no run of ci.yml that passed" "nor a run whose head repository GitHub left out"
+  rlt_good; rlt_runs 's/\[\({.*}\)\]/[\1,\1]/'
+  rlt false "GitHub has 2 runs of ci.yml that passed" "nor when two runs claim it"
+  rlt_good; rlt_jobs "$(printf '%s\n' "$RLTJOBS" | sed '/^smoke part 2 (macos-latest)/s/success$/skipped/')"
+  rlt false "the smoke parts that passed in CI run 42 aren't the" "a smoke part that was skipped didn't pass"
+  rlt_good; rlt_jobs "$(printf '%s\n' "$RLTJOBS" | sed '/^smoke part 3 (ubuntu-latest)/d')"
+  rlt false "the smoke parts that passed in CI run 42 aren't the" "nor one that is missing"
+  rlt_good; rlt_jobs "$(printf '%s\nsmoke part 9 (ubuntu-latest)\tsuccess\n' "$RLTJOBS")"
+  rlt false "the smoke parts that passed in CI run 42 aren't the" "nor one more than ci.yml names"
+  rlt_good; rlt_jobs "$(printf '%s\n' "$RLTJOBS" | sed "/^go${RLTAB}/s/success\$/skipped/")"
+  rlt false "the job go didn't pass in CI run 42" "go skipped, as for a change to the guides alone, didn't pass"
+  rlt_good; rlt_jobs "$(printf '%s\n' "$RLTJOBS" | sed "/^release${RLTAB}/s/success\$/skipped/")"
+  rlt false "the job release didn't pass in CI run 42" "nor the release job, skipped"
+  rlt_good; rlt_jobs "$(printf '%s\n' "$RLTJOBS" | sed "/^lint${RLTAB}/s/\$/${RLTAB}43/")"
+  rlt false "CI run 42 lists a job that isn't its own" "nor a job of another run"
+  rlt_good; rm -f "$RLT/release.json"
+  rlt false "the helper release helper-0123456789ab isn't published" "a helper release that isn't there makes it untested"
+  rlt_good; printf '{"tagName":"helper-0123456789ab","isDraft":true}\n' > "$RLT/release.json"
+  rlt false "helper-0123456789ab is there, but not as a published release" "and so does a draft of it"
+  rlt_good; printf '<html>Something went wrong</html>\n' > "$RLT/runs.json"
+  rlt false "GitHub's runs of ci.yml for" "an answer that isn't JSON is a no"
+  rlt_good; printf '{"workflow_runs":{"id":42}}\n' > "$RLT/runs.json"
+  rlt false "GitHub's runs of ci.yml for" "and so is JSON of another shape"
+  # ci.yml's matrix, as the commit has it, says which parts must have passed.
+  rlt_good
+  sed 's/^        part: \[\(.*\)\]$/        part: [\1, 9]/' "$CIY" > "$RLD/.github/workflows/ci.yml"
+  rlcommit "a fifth part"
+  RLTC="$RLC"; RLC="$(rlg rev-parse HEAD)"; rlt_good
+  rlt false "the smoke parts that passed in CI run 42 aren't the" "the parts are those of the commit's ci.yml: one more there, and the run's aren't enough"
+  RLC="$RLTC"
+  rlt_good
+else
+  skipped "what tested says for each answer GitHub gives (jq isn't installed, so the fake gh can't run gh's --jq)"
+fi
+rlt_good; : > "$RLT/fail"
+rlt false "GitHub's runs of ci.yml for" "a gh that fails is a no"
+rlt_good
+out="$(cd "$RLD" && env PATH="$RLT/bin:$PATH" RLT="$RLT" GH_HOST=github.invalid GH_TOKEN=none bash "$REPO/scripts/release.sh" tested --commit "$RLC" 2>&1)"
+case "$out" in *"GH_REPO doesn't name a repository"*false) ok "without GH_REPO, it is a no" ;; *) bad "without GH_REPO, it is a no" "$out" ;; esac
+check "and it asked GitHub nothing" test ! -s "$RLT/gh.log"
+# rlt_wrong <text> <name> <args>...: called wrongly, it says so and exits 2, asking GitHub nothing.
+rlt_wrong() {
+  local text="$1" name="$2" got code
+  shift 2
+  : > "$RLT/gh.log"
+  got="$(cd "$RLD" && env PATH="$RLT/bin:$PATH" RLT="$RLT" GH_REPO=o/r GH_HOST=github.invalid GH_TOKEN=none bash "$REPO/scripts/release.sh" "$@" 2>&1)"; code=$?
+  if [ "$code" = 2 ] && [ ! -s "$RLT/gh.log" ] && case "$got" in *"$text"*) true ;; *) false ;; esac; then ok "$name"; else bad "$name" "exit $code: $got"; fi
+}
+for a in "${RLC:0:12}" "$(printf '%s' "$RLC" | tr 'a-f' 'A-F')" "${RLC}0" HEAD; do
+  rlt_wrong "40 hex digits" "tested refuses the commit \"$a\": only a whole id is taken" tested --commit "$a"
+done
+rlt_wrong "usage: scripts/release.sh" "and --commit with nothing after it" tested --commit
+rlt_wrong "usage: scripts/release.sh" "and no --commit at all" tested
+check "the jobs it wants passed are jobs of ci.yml" bash -c "j=\$(sed -n 's/^TESTED_JOBS=\"\(.*\)\"\$/\1/p' '$REPO/scripts/release.sh'); [ -n \"\$j\" ] && for x in \$j; do grep -qx \"  \$x:\" '$CIY' || { echo \"no job \$x\"; exit 1; }; done"
+check "and ci.yml names its smoke parts as tested reads them" bash -c "sed -n '/^  smoke:/,/^  [a-z]/p' '$CIY' | grep -qxF '    name: smoke part \${{ matrix.part }} (\${{ matrix.os }})'"
+# In the workflow: check reads CI's runs and says whether CI tested the commit, the tests are
+# skipped when it did, and publish runs on that or on their passing, never on a failure.
+check "check may read Actions runs, and no other job may" bash -c "[ \"\$(grep -c '^ *actions: read\$' '$RLY')\" = 1 ] && sed -n '/^  check:/,/^  [a-z]/p' '$RLY' | grep -qx '      actions: read'"
+check "no job but publish may write" bash -c "[ \"\$(grep -c '^ *[a-z-]*: write\$' '$RLY')\" = 1 ] && sed -n '/^  publish:/,\$p' '$RLY' | grep -qx '      contents: write'"
+for j in go helper smoke; do
+  check "$j runs only when check couldn't show CI tested the commit" bash -c "sed -n '/^  $j:/,/^  [a-z]/p' '$RLY' | grep -qxF \"    if: needs.check.outputs.tested != 'true'\""
+done
+check "check's last step asks tested, of the tag's commit, through the environment" bash -c "[ \"\$(sed -n '/^  check:/,/^  [a-z]/p' '$RLY' | grep -- '- name: ' | tail -n 1)\" = '      - name: Did CI already test this commit on main?' ] && grep -qF 'scripts/release.sh tested --commit \"\$SHA\"' '$RLY' && grep -qF 'tested: \${{ steps.tested.outputs.tested }}' '$RLY'"
+RLPIF="$(sed -n '/^  publish:/,/^    runs-on:/p' "$RLY" | sed -n '/^    if: /,/^    runs-on:/p' | sed '$d')"
+# rl_pif_names: publish's if starts with !cancelled() and names each result and tested.
+rl_pif_names() {
+  local w
+  [ "$(printf '%s\n' "$RLPIF" | sed -n 1p)" = '    if: >-' ] || { echo "not a folded if: $RLPIF"; return 1; }
+  [ "$(printf '%s\n' "$RLPIF" | sed -n 2p | sed 's/^ *//' | cut -c 1-12)" = '!cancelled()' ] || { echo "doesn't start with !cancelled()"; return 1; }
+  for w in "needs.check.result == 'success'" "needs.go.result == 'success'" "needs.helper.result == 'success'" "needs.smoke.result == 'success'" \
+    "needs.go.result == 'skipped'" "needs.helper.result == 'skipped'" "needs.smoke.result == 'skipped'" "needs.check.outputs.tested == 'true'"; do
+    case "$RLPIF" in *"$w"*) ;; *) echo "no $w"; return 1 ;; esac
+  done
+}
+check "publish's if starts with !cancelled() and names check, go, helper and smoke's results, and tested" rl_pif_names
+# Every combination of results, run through publish's if as GitHub would read it.
+if command -v python3 >/dev/null 2>&1; then
+  check "publish runs exactly when check passed and the tests passed, or CI tested the commit and they were all skipped" python3 - "$RLPIF" <<'EOF'
+import itertools, re, sys
+text = " ".join(l.strip() for l in sys.argv[1].splitlines()[1:])
+py = text.replace("!cancelled()", "(not cancelled)").replace("&&", " and ").replace("||", " or ")
+py = re.sub(r"needs\.(check|go|helper|smoke)\.result", r"R['\1']", py).replace("needs.check.outputs.tested", "T")
+left = re.sub(r"R\['[a-z]+'\]|'[a-z]*'|\b(T|and|or|not|cancelled)\b|==|!=|[() ]", "", py)
+if left:
+    sys.exit("publish's if has more than this check reads: " + left)
+results = ["success", "failure", "cancelled", "skipped"]
+for check, go, helper, smoke, tested, cancelled in itertools.product(results, results, results, results, ["true", "false", ""], [False, True]):
+    R = {"check": check, "go": go, "helper": helper, "smoke": smoke}
+    got = eval(py, {"__builtins__": {}}, {"R": R, "T": tested, "cancelled": cancelled})
+    three = [go, helper, smoke]
+    want = (not cancelled and check == "success"
+            and (all(r == "success" for r in three) or (tested == "true" and all(r == "skipped" for r in three))))
+    if got != want:
+        sys.exit("check %s, go %s, helper %s, smoke %s, tested %r, cancelled %s: publish %s" % (check, go, helper, smoke, tested, cancelled, "runs" if got else "doesn't run"))
+EOF
+else
+  skipped "every combination of job results through publish's if (python3 isn't installed)"
+fi
+RLPUB="$(sed -n '/^  publish:/,$p' "$RLY")"
+check "publish downloads the helper job's build only when the tests ran" test "$(printf '%s\n' "$RLPUB" | grep -B3 -x '          name: helper' | sed -n 1,2p)" = "$(printf "      - uses: actions/download-artifact@v4\n        if: needs.check.outputs.tested != 'true'")"
+check "and publishes it only then" bash -c "printf '%s\n' \"\$1\" | grep -A1 -F 'name: Publish the helper release, if' | grep -qxF \"        if: needs.check.outputs.tested != 'true'\"" _ "$RLPUB"
+check "when CI tested the commit, it reads the helper release instead, before the release is published" bash -c "printf '%s\n' \"\$1\" | grep -A1 -F 'name: The helper release CI published is there' | grep -qxF \"        if: needs.check.outputs.tested == 'true'\" && a=\$(grep -n 'name: The helper release CI published' '$RLY' | cut -d: -f1) && b=\$(grep -n 'name: Publish the release, or check' '$RLY' | cut -d: -f1) && [ \"\$a\" -lt \"\$b\" ]" _ "$RLPUB"
+RLS="The helper release CI published is there"
+rl_gh "$RLS" 0 "that read passes when the helper release is published" HELPER=0123456789ab "RLGH_RELEASE=helper-0123456789ab${RLTAB}false"
+check "and only reads" bash -c "[ \"\$(cat '$RL/gh.log')\" = \"release view helper-0123456789ab --json tagName,isDraft --jq [.tagName, (.isDraft | tostring)] | @tsv\" ]"
+rl_gh "$RLS" 1 "it stops when the helper release is gone" HELPER=0123456789ab
+rl_gh "$RLS" 1 "or is a draft" HELPER=0123456789ab "RLGH_RELEASE=helper-0123456789ab${RLTAB}true"
+rl_gh "$RLS" 1 "or check named no helper" HELPER= "RLGH_RELEASE=helper-${RLTAB}false"
+# check's step, run in the made-up repository with the fake gh: its outputs.
+RLS="Did CI already test this commit on main?"
+rl_step "$RLY" "$RLS" > "$RL/step.sh"
+mkdir -p "$RLD/scripts"; cp "$REPO/scripts/release.sh" "$RLD/scripts/release.sh"
+rlt_tested_step() { : > "$RL/gh-output"; [ -s "$RL/step.sh" ] && (cd "$RLD" && env PATH="$RLT/bin:$PATH" RLT="$RLT" GH_REPO=o/r GH_HOST=github.invalid GH_TOKEN=none SHA="$RLC" GITHUB_OUTPUT="$RL/gh-output" bash -e "$RL/step.sh" >/dev/null 2>&1); }
+rlt_good; : > "$RLT/fail"; rlt_tested_step
+check "check's step says tested=false, and names no helper, when CI's run can't be read" test "$(cat "$RL/gh-output")" = tested=false
+if command -v jq >/dev/null 2>&1; then
+  rlt_good; rlt_tested_step
+  check "and tested=true, with the helper's source hash, when CI tested the commit" test "$(cat "$RL/gh-output")" = "$(printf 'tested=true\nhelper=0123456789ab')"
+fi
+rm -rf "$RLD/scripts"
+unset RL RLD RLB RLY RLA RLS RLTAB RLT RLC RLTC RLTPARTS RLTOS RLTJOBS RLPIF RLPUB
+unset -f rlg rlnew rlset rlcommit rel relis rl_pasted rl_step rl_gh rlt_runs rlt_jobs rlt_good rlt rlt_wrong rl_pif_names rlt_tested_step
 fi
 
 if section "Guided setup"; then

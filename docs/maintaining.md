@@ -163,9 +163,9 @@ A release is a version number, a `v<version>` tag on `main`, and the `stable` br
 
 To release:
 
-1. In a pull request, raise `version` in `.claude-plugin/plugin.json`, above every `v*` tag there is. A number is never used twice, even one whose release failed. `NEWS.md` needs at least one entry since the last release: they become the release's notes.
+1. In a pull request, raise `version` in `.claude-plugin/plugin.json`, above every `v*` tag there is. The last pull request of the work being released can carry it, so the number needs no pull request of its own. A number is never used twice, even one whose release failed. `NEWS.md` needs at least one entry since the last release: they become the release's notes.
 2. When it is merged, run `scripts/release.sh check` on `main`. It says what a release of that commit would be refused for, and prints the notes.
-3. Tag that merge `v<version>` and push the tag. `.github/workflows/release.yml` does the rest: the same check, the Go tests, the helper build, the whole suite on Linux and macOS, and then one job with write access that confirms the tag still names the commit that was tested, publishes the release, and moves `stable` forward to it, never by force.
+3. Tag that merge `v<version>` and push the tag. `.github/workflows/release.yml` does the rest: the same check, then whether CI already tested the commit as a push to `main` (`scripts/release.sh tested`). If it did, with every job passed and the helper release published, which `main`'s protection makes the usual case, the release doesn't test it again. Otherwise it runs the Go tests, the helper build and the whole suite on Linux and macOS. Then one job with write access confirms the tag still names the commit that was tested, publishes the release, and moves `stable` forward to it, never by force.
 4. If the last job fails after the release is published, re-run that failed job, not the whole workflow: the first job refuses a release that already exists.
 
 A tag whose release failed stays a used number: fix `main`, raise the number, and tag again. A tag made by mistake can be deleted, and `scripts/release.sh lint` names it when it is above the manifest. The script needs the whole history, and refuses a shallow clone.
