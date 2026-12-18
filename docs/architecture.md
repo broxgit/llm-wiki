@@ -420,7 +420,7 @@ Either way `wiki update` then pulls every collection, upgrades each wiki's handb
 
 | Thing | Version today | Where it is set | Bump it when |
 | --- | --- | --- | --- |
-| llm-wiki, a release | 1.0.1 | `"version"` in `.claude-plugin/plugin.json`, read by `llm_release` in `wiki.sh` and checked by `scripts/release.sh` | A release: MAJOR.MINOR.PATCH, for fixes, additions, and "read this first". Then tag the merge that set it `v<version>`. Never reuse one. |
+| llm-wiki, a release | 1.0.2 | `"version"` in `.claude-plugin/plugin.json`, read by `llm_release` in `wiki.sh` and checked by `scripts/release.sh` | A release: MAJOR.MINOR.PATCH, for fixes, additions, and "read this first". Then tag the merge that set it `v<version>`. Never reuse one. |
 | The handbook | 46 | Top of `template/AGENTS.md` | Any change to `template/AGENTS.md` or `template/rules/`. At most one a day. |
 | The helper protocol | 28 | `cmd/llm-wiki/main.go` and `GO_PROTOCOL` in `wiki.sh` | A ported command's arguments or output change. |
 | The helper release | `helper-<source hash>` | `helper.lock` | Any non-test change under `cmd/` or `internal/`, or to `scripts/helper.sh`. |
