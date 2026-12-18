@@ -1,6 +1,10 @@
-# A release: a tag v<version> pushed on a commit of main. It checks the tag, runs the tests CI
-# runs on a change, publishes the GitHub release with its notes from NEWS.md, and only then
+# A release: a tag v<version> pushed on a commit of main. It checks the tag, makes sure the
+# commit was tested, publishes the GitHub release with its notes from NEWS.md, and only then
 # moves the branch stable to the tag. People who follow stable get the release from there.
+# main is protected, so CI (ci.yml) has almost always just tested the commit as a push to main:
+# when it shows that it did, with every job the release would run passed and the helper release
+# published, the release doesn't run them again. When it can't show that, the release runs the
+# tests CI runs on a change, as it always did.
 # scripts/release.sh has the rules a release must meet; docs/maintaining.md has the steps.
 #
 # It runs with nobody watching and its last job can write, so: no secret but the built-in
@@ -25,13 +29,17 @@ jobs:
   # started for, which is the one checked out and validated; the tag names the version in plugin.json, that
   # version is new and above every release, the commit is on main and set the version, NEWS.md
   # has entries since the last release, the release isn't published yet, and stable can move
-  # to the tag without force. Its notes are kept for publish.
+  # to the tag without force. Its notes are kept for publish. Last, whether CI already tested
+  # the commit on main, which reads CI's runs, hence actions: read.
   check:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      actions: read
     outputs:
       commit: ${{ steps.commit.outputs.sha }}
+      tested: ${{ steps.tested.outputs.tested }}
+      helper: ${{ steps.tested.outputs.helper }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -83,10 +91,28 @@ jobs:
       # The same pinned Claude Code as ci.yml's lint job: tests/smoke.sh checks they agree.
       - name: Validate the plugin and marketplace
         run: npx --yes @anthropic-ai/claude-code@2.1.170 plugin validate .
+      # true only when CI's run for a push of this commit to main passed lint, go, helper,
+      # release and every smoke part, and the helper release helper.lock names is published:
+      # scripts/release.sh has the rules. Then go, helper and smoke are skipped, and publish
+      # checks that helper release instead of publishing one. Anything else is false.
+      - name: Did CI already test this commit on main?
+        id: tested
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SHA: ${{ steps.commit.outputs.sha }}
+        run: |
+          tested="$(scripts/release.sh tested --commit "$SHA")"
+          [ "$tested" = true ] || tested=false
+          echo "tested=$tested" >> "$GITHUB_OUTPUT"
+          if [ "$tested" = true ]; then
+            echo "helper=$(git show "$SHA:helper.lock" | sed -n 's/^source //p')" >> "$GITHUB_OUTPUT"
+          fi
 
-  # As ci.yml's go job, on the tag's commit.
+  # As ci.yml's go job, on the tag's commit, unless CI already ran it there.
   go:
     needs: check
+    if: needs.check.outputs.tested != 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -108,9 +134,11 @@ jobs:
       - name: go test
         run: go test ./cmd/... ./internal/...
 
-  # As ci.yml's helper job: every platform built and compared with helper.lock.
+  # As ci.yml's helper job: every platform built and compared with helper.lock. Unless CI
+  # already did, and published the helper release.
   helper:
     needs: check
+    if: needs.check.outputs.tested != 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -138,10 +166,11 @@ jobs:
           path: dist/
 
   # The whole suite on both systems, as ci.yml's smoke job runs it. The parts are the ones the
-  # table at the top of tests/smoke.sh has, as in ci.yml.
+  # table at the top of tests/smoke.sh has, as in ci.yml. Unless CI already ran every part.
   smoke:
     name: smoke part ${{ matrix.part }} (${{ matrix.os }})
     needs: check
+    if: needs.check.outputs.tested != 'true'
     permissions:
       contents: read
     strategy:
@@ -190,15 +219,22 @@ jobs:
           locale
           SMOKE_TIMES=1 tests/smoke.sh --part ${{ matrix.part }}
 
-  # Once everything above passed: a check that the tag still names the commit that was tested;
-  # the helper release this commit names, if CI on main hasn't published it yet; the GitHub
-  # release, with the notes; then stable, moved to the tag. It checks out nothing and runs none
-  # of the repository's code: it holds the one token that can write. stable moves by the API
-  # with force off, so only forward: if it moved meanwhile to a commit the tag doesn't have,
-  # GitHub refuses, and the release stands without it. It can be run again: a release that is
-  # already published is checked and kept, and stable moved to where it already is is no change.
+  # Once check passed, and go, helper and smoke all passed, or check found CI had tested the
+  # commit and all three were skipped. Anything failed or cancelled, and it doesn't run. Then:
+  # a check that the tag still names the commit that was tested; the helper release this
+  # commit names, published from the helper job's build if CI on main hasn't yet, or, when CI
+  # tested the commit, read to be sure it is there; the GitHub release, with the notes; then
+  # stable, moved to the tag. It checks out nothing and runs none of the repository's code: it
+  # holds the one token that can write. stable moves by the API with force off, so only
+  # forward: if it moved meanwhile to a commit the tag doesn't have, GitHub refuses, and the
+  # release stands without it. It can be run again: a release that is already published is
+  # checked and kept, and stable moved to where it already is is no change.
   publish:
     needs: [check, go, helper, smoke]
+    if: >-
+      !cancelled() && needs.check.result == 'success'
+      && ((needs.go.result == 'success' && needs.helper.result == 'success' && needs.smoke.result == 'success')
+      || (needs.check.outputs.tested == 'true' && needs.go.result == 'skipped' && needs.helper.result == 'skipped' && needs.smoke.result == 'skipped'))
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -208,6 +244,7 @@ jobs:
           name: notes
           path: notes
       - uses: actions/download-artifact@v4
+        if: needs.check.outputs.tested != 'true'
         with:
           name: helper
           path: dist
@@ -232,6 +269,7 @@ jobs:
             exit 1
           }
       - name: Publish the helper release, if it isn't there yet
+        if: needs.check.outputs.tested != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -248,6 +286,22 @@ jobs:
             --title "Helper $SOURCE" \
             --notes "The llm-wiki helper built from source $SOURCE. wiki update downloads it and keeps it only if it matches helper.lock. There is nothing to install by hand." \
             || gh release view "$tag" >/dev/null
+      # When CI tested the commit, its release job published the helper, and check saw it.
+      # Read again here, and only read: nothing was built to publish.
+      - name: The helper release CI published is there
+        if: needs.check.outputs.tested == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          HELPER: ${{ needs.check.outputs.helper }}
+        run: |
+          [ -n "$HELPER" ] || { echo "error: check found CI had tested the commit, but named no helper source hash. Do: re-run the release workflow."; exit 1; }
+          got="$(gh release view "helper-$HELPER" --json tagName,isDraft --jq '[.tagName, (.isDraft | tostring)] | @tsv' 2>/dev/null || true)"
+          [ "$got" = "$(printf 'helper-%s\tfalse' "$HELPER")" ] || {
+            echo "error: the helper release helper-$HELPER, which CI published and check saw, isn't a published release now. Do: look at who removed it, then re-run the release workflow; it tests and publishes the helper itself when CI's can't be used. Nothing was published."
+            exit 1
+          }
+          echo "helper-$HELPER is published"
       - name: Publish the release, or check the one already published
         env:
           GH_TOKEN: ${{ github.token }}

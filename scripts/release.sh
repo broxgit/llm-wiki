@@ -11,6 +11,22 @@
 #       with --tag on the tag that was pushed. Each problem is a line on standard error.
 #       main is origin/main when there is one, and the branch main otherwise. stable is
 #       origin/stable: where it exists, the previous release is the newest one it holds.
+#   scripts/release.sh tested --commit <40-hex commit>
+#       Whether CI already tested the commit as a push to main, so a release of it needn't
+#       test it again. Prints true or false on standard output, and why on standard error,
+#       in one line. Exit 0 either way, 2 called wrongly. The release workflow's check job
+#       runs it on the tag's commit; it reads GitHub with gh, in GH_REPO, and needs
+#       actions: read. Anything it can't be sure of is false, and the release tests as before.
+#       True only when all of these hold:
+#         - GitHub has a run of .github/workflows/ci.yml for the commit, a push to main in
+#           GH_REPO itself, completed and successful. A run started by hand or for a pull
+#           request is not one;
+#         - in that run's latest attempt the jobs lint, go, helper and release passed, and
+#           the smoke parts that passed are exactly the ones ci.yml's matrix names, read from
+#           the commit. A job that was skipped, as the suite is for a change to the guides
+#           alone, didn't pass;
+#         - the helper release the commit's helper.lock names is published: CI's release job
+#           publishes it, and the release workflow then has no build of its own to publish.
 #
 # The version is set in one place, .claude-plugin/plugin.json, and a release is a tag
 # v<version> on a commit of main. Claude Code installs a plugin again only when its version
@@ -41,7 +57,7 @@ NL='
 '
 
 usage() {
-  echo "usage: scripts/release.sh lint | check [--tag v<version>] [--main <ref>] [--stable <ref>]" >&2
+  echo "usage: scripts/release.sh lint | check [--tag v<version>] [--main <ref>] [--stable <ref>] | tested --commit <40-hex commit>" >&2
   exit 2
 }
 
@@ -116,9 +132,115 @@ manifest_version() {
   printf '%s' "$v"
 }
 
+# What gh prints for each run of ci.yml, for each job of a run, and for a release: a line each,
+# tab-separated. A field GitHub left out is empty, and then the line matches nothing.
+RUNS_JQ='.workflow_runs[] | [(.id | tostring), .head_sha, .event, .head_branch, .status, .conclusion, .path, .head_repository.full_name, .repository.full_name] | @tsv'
+JOBS_JQ='.jobs[] | [.name, .status, .conclusion, (.run_id | tostring), .head_sha] | @tsv'
+RELEASE_JQ='[.tagName, (.isDraft | tostring)] | @tsv'
+# The jobs of ci.yml that must have passed besides the smoke parts. tests/smoke.sh checks each
+# is a job of ci.yml.
+TESTED_JOBS="lint go helper release"
+SHA_RE='^[0-9a-f]{40}$'
+REPO_RE='^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$'
+SYSTEMS_RE='^[a-z0-9.-]+(, *[a-z0-9.-]+)*$'
+PARTS_RE='^[0-9]+(, *[0-9]+)*$'
+
+# untested <why>: the answer false, and why, in one line.
+untested() {
+  printf 'tested: %s, so the release runs the tests itself.\n' "$1" >&2
+  echo false
+  exit 0
+}
+
+# tested --commit <sha>: true when CI's run for a push of the commit to main passed every job
+# the release would run, and the helper release it names is published; otherwise false. What
+# GitHub says is compared, never run, and a gh that fails is a no.
+tested() {
+  local commit="" repo ci src systems parts want p s runs run="" n=0 joblist passed="" j c got short
+  local id sha event branch status conclusion path head base more name rid
+  local TAB
+  TAB="$(printf '\t')"
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --commit) [ $# -ge 2 ] && [ -n "$2" ] || usage; commit="$2"; shift 2 ;;
+      *) usage ;;
+    esac
+  done
+  [ -n "$commit" ] || usage
+  if ! [[ "$commit" =~ $SHA_RE ]]; then
+    echo "error: --commit takes a commit's whole id, 40 hex digits, as git rev-parse prints it. Do: give that." >&2
+    exit 2
+  fi
+  short="${commit:0:12}"
+  repo="${GH_REPO:-}"
+  [[ "$repo" =~ $REPO_RE ]] || untested "GH_REPO doesn't name a repository as owner/name"
+  command -v gh >/dev/null 2>&1 || untested "gh isn't installed"
+  git rev-parse -q --verify "$commit^{commit}" >/dev/null 2>&1 || untested "$short isn't a commit here"
+
+  # The smoke parts ci.yml's matrix runs, as the commit has it, each by its job's name.
+  ci="$(at "$commit" .github/workflows/ci.yml)"
+  systems="$(printf '%s\n' "$ci" | sed -n '/^  smoke:$/,/^  [a-z]/p' | sed -n 's/^        os: \[\(.*\)\]$/\1/p')"
+  parts="$(printf '%s\n' "$ci" | sed -n '/^  smoke:$/,/^  [a-z]/p' | sed -n 's/^        part: \[\(.*\)\]$/\1/p')"
+  [[ "$systems" =~ $SYSTEMS_RE ]] && [[ "$parts" =~ $PARTS_RE ]] \
+    || untested "ci.yml at $short has no smoke matrix of systems and parts that this can read"
+  want=""
+  for p in $(printf '%s' "$parts" | tr -d ' ' | tr ',' ' '); do
+    for s in $(printf '%s' "$systems" | tr -d ' ' | tr ',' ' '); do
+      want="${want}smoke part $p ($s)$NL"
+    done
+  done
+  want="$(printf '%s' "$want" | sort -u)"
+
+  src="$(at "$commit" helper.lock | sed -n 's/^source //p')"
+  [[ "$src" =~ ^[0-9a-f]+$ ]] || untested "helper.lock at $short names no source hash"
+
+  runs="$(gh api --paginate "repos/$repo/actions/workflows/ci.yml/runs?head_sha=$commit&event=push&branch=main&status=success&per_page=100" --jq "$RUNS_JQ" 2>/dev/null)" \
+    || untested "GitHub's runs of ci.yml for $short can't be read"
+  while IFS="$TAB" read -r id sha event branch status conclusion path head base more; do
+    if [[ "$id" =~ ^[1-9][0-9]*$ ]] && [ "$sha" = "$commit" ] && [ "$event" = push ] && [ "$branch" = main ] \
+      && [ "$status" = completed ] && [ "$conclusion" = success ] && [ "$path" = .github/workflows/ci.yml ] \
+      && [ "$head" = "$repo" ] && [ "$base" = "$repo" ] && [ -z "$more" ]; then
+      run="$id"
+      n=$((n + 1))
+    fi
+  done <<EOF
+$runs
+EOF
+  [ "$n" -gt 0 ] || untested "GitHub has no run of ci.yml that passed on $short as a push to main of $repo"
+  [ "$n" = 1 ] || untested "GitHub has $n runs of ci.yml that passed on $short as a push to main, and one was expected"
+
+  joblist="$(gh api --paginate "repos/$repo/actions/runs/$run/jobs?filter=latest&per_page=100" --jq "$JOBS_JQ" 2>/dev/null)" \
+    || untested "the jobs of CI run $run can't be read"
+  while IFS="$TAB" read -r name status conclusion rid sha more; do
+    [ -n "$name$status$conclusion$rid$sha$more" ] || continue
+    { [ "$rid" = "$run" ] && [ "$sha" = "$commit" ] && [ -z "$more" ]; } || untested "CI run $run lists a job that isn't its own"
+    if [ "$status" = completed ] && [ "$conclusion" = success ]; then passed="$passed$name$NL"; fi
+  done <<EOF
+$joblist
+EOF
+  for j in $TESTED_JOBS; do
+    c="$(printf '%s' "$passed" | grep -cxF -- "$j" || true)"
+    [ "$c" = 1 ] || untested "the job $j didn't pass in CI run $run"
+  done
+  got="$(printf '%s' "$passed" | grep '^smoke part ' | sort || true)"
+  [ -n "$want" ] && [ "$got" = "$want" ] || untested "the smoke parts that passed in CI run $run aren't the $(printf '%s\n' "$want" | grep -c .) ci.yml names"
+
+  got="$(gh release view "helper-$src" --json tagName,isDraft --jq "$RELEASE_JQ" 2>/dev/null)" \
+    || untested "the helper release helper-$src isn't published"
+  [ "$got" = "helper-$src${TAB}false" ] || untested "helper-$src is there, but not as a published release"
+
+  printf 'tested: CI run %s passed every job the release would run on %s, as a push to main, and helper-%s is published, so the release doesn'"'"'t test it again.\n' "$run" "$short" "$src" >&2
+  echo true
+}
+
 [ $# -ge 1 ] || usage
 mode="$1"
 shift
+# tested reads files from the commit and the rest from GitHub, so a shallow clone is no matter.
+if [ "$mode" = tested ]; then
+  tested "$@"
+  exit 0
+fi
 top="$(git rev-parse --show-toplevel 2>/dev/null)" || { echo "error: this isn't a git checkout. Do: run it in an llm-wiki checkout." >&2; exit 1; }
 cd "$top"
 # A shallow clone has neither the history nor, often, the tags: every check would pass on
